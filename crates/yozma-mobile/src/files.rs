@@ -57,7 +57,7 @@ impl PcmSink {
         if rate == 0 || channels == 0 {
             return true;
         }
-        let samples: Vec<f32> = pcm.chunks_exact(2).map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32_768.0).collect();
+        let samples: Vec<f32> = pcm.as_chunks::<2>().0.iter().map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32_768.0).collect();
         let sender = self.blocks.lock().unwrap().clone();
         sender.is_some_and(|sender| sender.send((samples, rate, channels as usize)).is_ok())
     }
