@@ -1,0 +1,100 @@
+export const IS_MAC = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
+
+/** The dictation key, as the settings keep it: `vk:<code>` for a key, `mouse:x1` or `mouse:x2`. */
+export const DEFAULT_HOTKEY = IS_MAC ? "vk:63" : "vk:20";
+
+/** Keys held together for a transform, then the one to undo with. */
+export const TRANSFORM_KEYS = IS_MAC ? ["⌘", "⌥"] : ["Win", "Alt"];
+export const UNDO_KEYS = IS_MAC ? ["⌘", "Z"] : ["Ctrl", "Z"];
+
+const MAC_KEYS: Record<number, string> = {
+  54: "Right ⌘",
+  61: "Right ⌥",
+  62: "Right Ctrl",
+  63: "Fn",
+  105: "F13",
+  107: "F14",
+  113: "F15",
+  106: "F16",
+  64: "F17",
+  79: "F18",
+  80: "F19",
+  90: "F20",
+};
+
+const MAC_CODES: Record<string, number> = { MetaRight: 54, AltRight: 61, ControlRight: 62, F13: 105, F14: 107, F15: 113, F16: 106, F17: 64, F18: 79, F19: 80, F20: 90 };
+
+const KEY_NAMES: Record<number, string> = {
+  8: "Backspace",
+  9: "Tab",
+  19: "Pause",
+  20: "Caps Lock",
+  32: "Space",
+  33: "Page Up",
+  34: "Page Down",
+  35: "End",
+  36: "Home",
+  45: "Insert",
+  46: "Delete",
+  91: "Win",
+  92: "Win",
+  93: "Menu",
+  144: "Num Lock",
+  145: "Scroll Lock",
+  160: "Left Shift",
+  161: "Right Shift",
+  162: "Left Ctrl",
+  163: "Right Ctrl",
+  164: "Left Alt",
+  165: "Right Alt",
+};
+
+/** What the key is called on screen. The side buttons are named by a message, not here. */
+export function shortcutLabel(hotkey: string): string {
+  if (IS_MAC) return MAC_KEYS[Number(hotkey.replace("vk:", ""))] ?? "Fn";
+  if (hotkey === "mouse:x1") return "Mouse 4";
+  if (hotkey === "mouse:x2") return "Mouse 5";
+  const code = Number(hotkey.replace("vk:", ""));
+  if (KEY_NAMES[code]) return KEY_NAMES[code];
+  if (code >= 112 && code <= 135) return `F${code - 111}`;
+  if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90)) return String.fromCharCode(code);
+  return `#${code}`;
+}
+
+/**
+ * Letters, digits and Enter would stop being usable for typing, Esc already cancels a dictation,
+ * and the Win key belongs to Windows. What is left is safe to take over: Caps Lock, the function
+ * keys, Pause, Scroll Lock and the right-hand modifiers nobody leans on.
+ */
+export function isUsableKey(code: number): boolean {
+  if (IS_MAC) return code in MAC_KEYS;
+  if (code === 20 || code === 19 || code === 145) return true;
+  if (code >= 112 && code <= 135) return true;
+  return code === 163 || code === 165 || code === 93;
+}
+
+/** The keyboard hook's code for Esc, which ends choosing a key without choosing one. */
+export const ESCAPE_CODE = IS_MAC ? 53 : 27;
+
+/** The hook numbers the side buttons past every key code. */
+const HOOK_MOUSE: Record<number, string> = { 0x10001: "mouse:x1", 0x10002: "mouse:x2" };
+
+/** A press the keyboard hook noted while choosing, as the settings keep it, or null if unusable. */
+export function hotkeyFromHook(code: number): string | null {
+  if (!IS_MAC && HOOK_MOUSE[code]) return HOOK_MOUSE[code];
+  return isUsableKey(code) ? `vk:${code}` : null;
+}
+
+/** From a browser key event to the Windows code the hook sees. Null for anything unknown. */
+export function virtualKey(code: string): number | null {
+  if (IS_MAC) return MAC_CODES[code] ?? null;
+  if (code === "CapsLock") return 20;
+  if (code === "Pause") return 19;
+  if (code === "ScrollLock") return 145;
+  if (code === "ControlRight") return 163;
+  if (code === "AltRight") return 165;
+  if (code === "ContextMenu") return 93;
+  const fn = /^F(\d{1,2})$/.exec(code);
+  if (fn) return 111 + Number(fn[1]);
+  return null;
+}

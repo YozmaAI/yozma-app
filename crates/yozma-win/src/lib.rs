@@ -1,0 +1,47 @@
+//! Windows platform layer. The gesture and insertion decisions are plain logic so they
+//! can be tested anywhere; only the thin Win32 wrappers need a real desktop.
+
+pub mod gesture;
+pub mod insert;
+
+#[cfg(windows)]
+pub mod clipboard;
+#[cfg(windows)]
+pub mod credentials;
+#[cfg(windows)]
+pub mod hook;
+#[cfg(windows)]
+pub mod sound;
+#[cfg(windows)]
+pub mod system;
+#[cfg(windows)]
+pub mod target;
+#[cfg(windows)]
+pub mod typing;
+
+#[cfg(target_os = "macos")]
+#[path = "mac/ffi.rs"]
+mod mac_ffi;
+#[cfg(target_os = "macos")]
+pub use mac_ffi::PlatformError;
+#[cfg(target_os = "macos")]
+#[path = "mac/clipboard.rs"]
+pub mod clipboard;
+#[cfg(target_os = "macos")]
+#[path = "mac/credentials.rs"]
+pub mod credentials;
+#[cfg(target_os = "macos")]
+#[path = "mac/hook.rs"]
+pub mod hook;
+#[cfg(target_os = "macos")]
+#[path = "mac/sound.rs"]
+pub mod sound;
+#[cfg(target_os = "macos")]
+#[path = "mac/system.rs"]
+pub mod system;
+#[cfg(target_os = "macos")]
+#[path = "mac/target.rs"]
+pub mod target;
+#[cfg(target_os = "macos")]
+#[path = "mac/typing.rs"]
+pub mod typing;

@@ -1,0 +1,193 @@
+//! The safety ladder on the real Windows desktop: every decision comes from
+//! `yozma_win::insert::decide`, which can be tested without any of this.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+#[cfg(windows)]
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, WIN32_ERROR};
+use yozma_core::ports::{Cue, Desktop, InsertOutcome, Target};
+use yozma_core::record::InsertMethod;
+use yozma_core::{ErrorCode, Recovery};
+use yozma_win::clipboard::{copy_selection, copy_text, paste_text};
+use yozma_win::hook::HookControl;
+use yozma_win::insert::{FocusKind, InsertContext, InsertDecision, RefusalReason, decide, prefers_typing};
+use yozma_win::sound::{self, Sound};
+use yozma_win::system::{MIC_SETTINGS, SOUND_SETTINGS, open_uri};
+use yozma_win::target::{FocusInspector, foreground_window};
+use yozma_win::typing::{send_undo, type_unicode};
+
+/// Long enough for a browser that was warmed up when the dictation began.
+const FOCUS_DEADLINE: Duration = Duration::from_millis(400);
+
+/// Whatever opens the Hub. Only the shell around the core knows how.
+pub(crate) type HubOpener = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
+
+pub struct WinDesktop {
+    inspector: FocusInspector,
+    control: Arc<HookControl>,
+    open_hub: HubOpener,
+    /// Set when the bar asks the Hub to show the plans. The Hub takes it once it is in front.
+    wants_plans: Arc<AtomicBool>,
+    learner: crate::learn::Learner,
+}
+
+impl WinDesktop {
+    pub(crate) fn new(
+        control: Arc<HookControl>,
+        open_hub: HubOpener,
+        wants_plans: Arc<AtomicBool>,
+        learner: crate::learn::Learner,
+    ) -> Self {
+        Self { inspector: FocusInspector::default(), control, open_hub, wants_plans, learner }
+    }
+
+    fn open_hub(&self) {
+        if let Some(open) = self.open_hub.lock().unwrap().as_ref() {
+            open();
+        }
+    }
+}
+
+fn refusal_code(reason: RefusalReason) -> ErrorCode {
+    match reason {
+        RefusalReason::FocusChanged => ErrorCode::TargetFocusChanged,
+        RefusalReason::TargetElevated => ErrorCode::TargetElevated,
+        RefusalReason::PasswordField => ErrorCode::TargetPassword,
+        RefusalReason::NotEditable => ErrorCode::TargetNotEditable,
+        RefusalReason::Uncertain => ErrorCode::TargetUncertain,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn clipboard_code(_error: &yozma_win::PlatformError) -> ErrorCode {
+    ErrorCode::InsertFailed
+}
+
+#[cfg(windows)]
+fn clipboard_code(error: &windows::core::Error) -> ErrorCode {
+    if error.code() == WIN32_ERROR(ERROR_ACCESS_DENIED.0).to_hresult() {
+        // Another program holds the clipboard open right now.
+        ErrorCode::ClipboardBusy
+    } else {
+        ErrorCode::InsertFailed
+    }
+}
+
+impl Desktop for WinDesktop {
+    fn capture_target(&mut self) -> Option<Target> {
+        // Lets a browser build its accessibility tree while the user is still speaking.
+        self.inspector.prewarm();
+        foreground_window().map(|window| Target { hwnd: window.hwnd, process_name: window.process_name })
+    }
+
+    fn insert(&mut self, target: Option<&Target>, text: &str) -> InsertOutcome {
+        let Some(window) = foreground_window() else {
+            return InsertOutcome::Refused(ErrorCode::TargetNotEditable);
+        };
+        let same_window = target.is_none_or(|target| target.hwnd == window.hwnd);
+        let checking = Instant::now();
+        let focus = if window.minimized {
+            FocusKind::NotEditable
+        } else if same_window {
+            self.inspector.query(FOCUS_DEADLINE)
+        } else {
+            // A window we are going to refuse anyway is not worth waiting on.
+            FocusKind::Unknown
+        };
+        log::info!(
+            "insert check: same_window={same_window} elevated={} focus={focus:?} took={}ms",
+            window.elevated,
+            checking.elapsed().as_millis()
+        );
+
+        let decision = decide(InsertContext {
+            same_window,
+            target_elevated: window.elevated,
+            focus,
+            prefers_typing: prefers_typing(&window.process_name),
+        });
+        match decision {
+            InsertDecision::Paste => match paste_text(text) {
+                Ok(at) => {
+                    self.learner.inserted(text);
+                    InsertOutcome::Inserted { method: InsertMethod::Paste, at }
+                }
+                Err(error) => {
+                    log::warn!("paste failed: {error}");
+                    InsertOutcome::Failed(clipboard_code(&error))
+                }
+            },
+            InsertDecision::Type => match type_unicode(text) {
+                Ok(()) => {
+                    self.learner.inserted(text);
+                    InsertOutcome::Inserted { method: InsertMethod::Type, at: Instant::now() }
+                }
+                Err(error) => {
+                    log::warn!("typing failed: {error}");
+                    InsertOutcome::Failed(ErrorCode::InsertFailed)
+                }
+            },
+            InsertDecision::Refuse(reason) => InsertOutcome::Refused(refusal_code(reason)),
+        }
+    }
+
+    fn copy(&mut self, text: &str) -> Result<(), ErrorCode> {
+        copy_text(text).map_err(|error| {
+            log::warn!("copy failed: {error}");
+            ErrorCode::ClipboardBusy
+        })
+    }
+
+    fn undo(&mut self, target: &Target, input_stamp: u64) -> bool {
+        let same_window = foreground_window().is_some_and(|window| window.hwnd == target.hwnd);
+        // Ctrl+Z after anything else the user did would undo their work, not ours.
+        if !same_window || self.control.input_stamp() != input_stamp {
+            return false;
+        }
+        send_undo().is_ok()
+    }
+
+    fn input_stamp(&self) -> u64 {
+        self.control.input_stamp()
+    }
+
+    fn set_cancel_armed(&self, armed: bool) {
+        self.control.set_cancel_armed(armed);
+    }
+
+    fn reset_gesture(&self) {
+        self.control.reset_gesture();
+    }
+
+    fn latch_gesture(&self) {
+        self.control.latch_gesture();
+    }
+
+    fn open_settings(&self, code: ErrorCode) {
+        match code.recovery() {
+            Recovery::OpenMicPrivacySettings => open_uri(MIC_SETTINGS),
+            Recovery::OpenSoundSettings => open_uri(SOUND_SETTINGS),
+            Recovery::SignIn => self.open_hub(),
+            Recovery::ShowPlans => {
+                self.wants_plans.store(true, Ordering::SeqCst);
+                self.open_hub();
+            }
+            _ => {}
+        }
+    }
+
+    fn selected_text(&mut self) -> Option<String> {
+        copy_selection().unwrap_or_else(|error| {
+            log::warn!("could not read the selection: {error}");
+            None
+        })
+    }
+
+    fn play_cue(&self, cue: Cue) {
+        sound::play(match cue {
+            Cue::Start => Sound::Start,
+            Cue::Stop => Sound::Stop,
+        });
+    }
+}

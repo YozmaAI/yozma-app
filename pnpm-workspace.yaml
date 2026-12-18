@@ -1,0 +1,6 @@
+packages:
+  - "apps/desktop"
+
+allowBuilds:
+  # Ships its binaries as platform packages; the install script only re-checks them.
+  esbuild: false

@@ -1,0 +1,32 @@
+[package]
+name = "yozma-stt"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Speech providers: Gemini Live over a WebSocket with short-lived tokens, Gemini file as fallback"
+
+[dependencies]
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+log = "0.4"
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+yozma-core = { path = "../yozma-core" }
+
+# The system's TLS on the desktop; rustls on Android, which has none Rust can reach (see net.rs).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+webpki-roots = "0.26"
+
+[dev-dependencies]
+yozma-audio = { path = "../yozma-audio" }
+
+[lints]
+workspace = true

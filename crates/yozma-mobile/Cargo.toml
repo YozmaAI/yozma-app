@@ -1,0 +1,35 @@
+[package]
+name = "yozma-mobile"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The Android app's way into the Rust core, through UniFFI"
+
+[lib]
+name = "yozma_mobile"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+# Only the host needs the generator; the phone's library leaves it out.
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+log = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+uniffi = "0.29"
+yozma-cloud = { path = "../yozma-cloud" }
+yozma-core = { path = "../yozma-core" }
+yozma-store = { path = "../yozma-store" }
+yozma-text = { path = "../yozma-text" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+
+[lints]
+workspace = true

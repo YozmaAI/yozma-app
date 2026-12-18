@@ -1,0 +1,577 @@
+//! Watches the keyboard through an event tap on its own thread. macOS asks once for Accessibility
+//! permission, and until it is given this keeps trying, so nothing needs restarting afterwards.
+//!
+//! The dictation key is Fn (Globe) by default: Caps Lock cannot be held on a Mac. What macOS itself
+//! does on Fn is a system setting that nothing here changes; the app shows where to turn it off.
+
+use crate::gesture::{Gesture, GestureAction};
+use crate::mac_ffi::{
+    CFMachPortCreateRunLoopSource, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRunInMode, CGEventGetFlags,
+    CGEventGetIntegerValueField, CGEventRef, CGEventTapCreate, CGEventTapEnable, FLAG_COMMAND, FLAG_OPTION, FLAG_SHIFT,
+    K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
+    K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_HEAD_INSERT_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE,
+    K_CG_SESSION_EVENT_TAP, PlatformError, ask_for_accessibility, kCFAllocatorDefault, kCFRunLoopDefaultMode,
+};
+use crate::typing::{INJECTED_MARKER, MouseSide, tap_key};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+const RIGHT_OPTION: u32 = 61;
+const RIGHT_COMMAND: u32 = 54;
+const RIGHT_CONTROL: u32 = 62;
+const FN_KEY: u32 = 63;
+const KEY_ESCAPE: u32 = 53;
+const KEY_Z: u32 = 6;
+const KEY_X: u32 = 7;
+
+/// As the settings keep it, when nobody has chosen another.
+pub const DEFAULT_HOTKEY: &str = "vk:63";
+
+const TICK: Duration = Duration::from_millis(15);
+const IDLE_WAIT: Duration = Duration::from_millis(250);
+const PERMISSION_RETRY: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookEvent {
+    Gesture(GestureAction),
+    /// The dictation key has been held long enough that it may become push-to-talk (`true`), or
+    /// that is over (`false`). See `Gesture::take_prime_change`.
+    Prime(bool),
+    /// Esc, only while a dictation is running.
+    Cancel,
+    /// Option+Shift+Z.
+    InsertLast,
+    /// Option+Shift+X.
+    CopyLast,
+    /// Command+Option and a digit that has a transform on it.
+    Transform(u8),
+}
+
+/// What dictation is held on. In the settings: `vk:61`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hotkey {
+    Key(u32),
+    Mouse(MouseSide),
+}
+
+impl Hotkey {
+    pub fn parse(value: &str) -> Option<Self> {
+        let code: u32 = value.strip_prefix("vk:")?.parse().ok()?;
+        is_usable_key(code).then_some(Self::Key(code))
+    }
+}
+
+/// The right-hand modifiers and the function keys nothing else uses.
+fn is_usable_key(code: u32) -> bool {
+    matches!(code, RIGHT_OPTION | RIGHT_COMMAND | RIGHT_CONTROL | FN_KEY | 105 | 107 | 113 | 106 | 64 | 79 | 80 | 90)
+}
+
+/// The bit that says this modifier is down, apart from its twin on the left.
+fn modifier_bit(code: u32) -> Option<u64> {
+    match code {
+        RIGHT_OPTION => Some(0x40),
+        RIGHT_COMMAND => Some(0x10),
+        RIGHT_CONTROL => Some(0x2000),
+        FN_KEY => Some(0x80_0000),
+        _ => None,
+    }
+}
+
+/// The digit of a number-row key. They are not in order on this keyboard layout's codes.
+fn digit_of(code: u32) -> Option<u32> {
+    match code {
+        18 => Some(1),
+        19 => Some(2),
+        20 => Some(3),
+        21 => Some(4),
+        23 => Some(5),
+        22 => Some(6),
+        26 => Some(7),
+        28 => Some(8),
+        25 => Some(9),
+        _ => None,
+    }
+}
+
+/// First-run "try the key": while on, the key only moves a light on the screen.
+#[derive(Debug, Default)]
+pub struct KeyProbe {
+    active: AtomicBool,
+    held: AtomicBool,
+    presses: AtomicU32,
+}
+
+impl KeyProbe {
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::SeqCst)
+    }
+
+    pub fn presses(&self) -> u32 {
+        self.presses.load(Ordering::SeqCst)
+    }
+}
+
+/// Shared with the rest of the app. Plain atomics, because the tap callback may not wait.
+#[derive(Default)]
+pub struct HookControl {
+    cancel_armed: AtomicBool,
+    reset_requested: AtomicBool,
+    latch_requested: AtomicBool,
+    input_stamp: AtomicU64,
+    probe: KeyProbe,
+    /// The key's code, or 0 for the default.
+    hotkey: AtomicU32,
+    transform_digits: AtomicU32,
+    stop: AtomicBool,
+    capturing: AtomicBool,
+    /// The code of the key pressed while capturing, or 0.
+    captured: AtomicU32,
+}
+
+impl HookControl {
+    pub fn set_transform_digits(&self, digits: u32) {
+        self.transform_digits.store(digits, Ordering::SeqCst);
+    }
+
+    pub fn hotkey(&self) -> Hotkey {
+        match self.hotkey.load(Ordering::SeqCst) {
+            0 => Hotkey::Key(FN_KEY),
+            code => Hotkey::Key(code),
+        }
+    }
+
+    pub fn set_hotkey(&self, hotkey: Hotkey) {
+        if let Hotkey::Key(code) = hotkey {
+            self.hotkey.store(code, Ordering::SeqCst);
+        }
+        self.reset_gesture();
+    }
+
+    pub fn start_key_test(&self) {
+        self.probe.held.store(false, Ordering::SeqCst);
+        self.probe.presses.store(0, Ordering::SeqCst);
+        self.probe.active.store(true, Ordering::SeqCst);
+        self.reset_gesture();
+    }
+
+    pub fn stop_key_test(&self) {
+        self.probe.active.store(false, Ordering::SeqCst);
+        self.probe.held.store(false, Ordering::SeqCst);
+    }
+
+    pub fn key_test(&self) -> &KeyProbe {
+        &self.probe
+    }
+
+    /// Only Windows has an order among its hooks.
+    pub fn go_first(&self) {}
+
+    pub fn set_cancel_armed(&self, armed: bool) {
+        self.cancel_armed.store(armed, Ordering::SeqCst);
+    }
+
+    pub fn reset_gesture(&self) {
+        self.reset_requested.store(true, Ordering::SeqCst);
+    }
+
+    pub fn latch_gesture(&self) {
+        self.latch_requested.store(true, Ordering::SeqCst);
+    }
+
+    pub fn input_stamp(&self) -> u64 {
+        self.input_stamp.load(Ordering::SeqCst)
+    }
+
+    /// The next key pressed is only noted, for choosing the dictation key: it reaches no app and
+    /// starts nothing. Keys a web page never sees, like Fn, come through this way too.
+    pub fn start_capture(&self) {
+        self.captured.store(0, Ordering::SeqCst);
+        self.capturing.store(true, Ordering::SeqCst);
+        self.reset_gesture();
+    }
+
+    pub fn stop_capture(&self) {
+        self.capturing.store(false, Ordering::SeqCst);
+    }
+
+    /// The key pressed since `start_capture`, once. Capturing stops with it.
+    pub fn take_capture(&self) -> Option<u32> {
+        match self.captured.swap(0, Ordering::SeqCst) {
+            0 => None,
+            code => Some(code),
+        }
+    }
+
+    /// Notes a press, if one is wanted. True when the press was taken.
+    fn capture(&self, code: u32) -> bool {
+        if self.capturing.swap(false, Ordering::SeqCst) {
+            self.captured.store(code, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+type OnEvent = Box<dyn Fn(HookEvent) + Send>;
+
+struct HookState {
+    gesture: Gesture,
+    started: Instant,
+    on_event: OnEvent,
+    control: Arc<HookControl>,
+    is_down: bool,
+    /// A key whose press we swallowed: its release must go the same way.
+    swallowed_key: Option<u32>,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<HookState>> = const { RefCell::new(None) };
+}
+
+static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+fn begin_event(state: &mut HookState) -> u64 {
+    if state.control.reset_requested.swap(false, Ordering::SeqCst) {
+        state.gesture.reset();
+    }
+    if state.control.latch_requested.swap(false, Ordering::SeqCst) {
+        state.gesture.latch_hands_free();
+    }
+    state.started.elapsed().as_millis() as u64
+}
+
+/// Whether the plain tap has to be sent on, because the gesture decided that is all it was.
+fn deliver(state: &mut HookState, action: Option<GestureAction>) -> bool {
+    let replay = match action {
+        Some(GestureAction::Tap) => true,
+        Some(action) => {
+            (state.on_event)(HookEvent::Gesture(action));
+            false
+        }
+        None => false,
+    };
+    // After the action, so a start takes the primed microphone over before it would be let go.
+    if let Some(primed) = state.gesture.take_prime_change() {
+        (state.on_event)(HookEvent::Prime(primed));
+    }
+    replay
+}
+
+fn on_hotkey(state: &mut HookState, now: u64, is_press: bool) -> bool {
+    if state.control.probe.active.load(Ordering::SeqCst) {
+        if is_press && !state.is_down {
+            state.is_down = true;
+            state.control.probe.held.store(true, Ordering::SeqCst);
+            state.control.probe.presses.fetch_add(1, Ordering::SeqCst);
+        } else if !is_press {
+            state.is_down = false;
+            state.control.probe.held.store(false, Ordering::SeqCst);
+        }
+        return false;
+    }
+    if is_press {
+        if state.is_down {
+            return false;
+        }
+        state.is_down = true;
+        let action = state.gesture.on_down(now);
+        deliver(state, action)
+    } else {
+        state.is_down = false;
+        let action = state.gesture.on_up(now);
+        deliver(state, action)
+    }
+}
+
+/// `true` when the event stops here. The second value is a tap to send on afterwards.
+fn on_key(state: &mut HookState, code: u32, flags: u64, is_press: bool) -> (bool, Option<u32>) {
+    let now = begin_event(state);
+    if is_press {
+        state.control.input_stamp.fetch_add(1, Ordering::SeqCst);
+    }
+    if !is_press && state.swallowed_key == Some(code) {
+        state.swallowed_key = None;
+        return (true, None);
+    }
+    if is_press && state.control.capture(code) {
+        state.swallowed_key = Some(code);
+        return (true, None);
+    }
+    if state.control.hotkey() == Hotkey::Key(code) {
+        if state.gesture.is_combo() {
+            // Part of a shortcut: its repeats and release belong to whatever it was pressed with.
+            if !is_press {
+                state.is_down = false;
+                let _ = state.gesture.on_up(now);
+            }
+            return (false, None);
+        }
+        let replay = on_hotkey(state, now, is_press);
+        return (true, replay.then_some(code));
+    }
+    if !is_press && state.swallowed_key == Some(code) {
+        state.swallowed_key = None;
+        return (true, None);
+    }
+    if is_press && !state.control.probe.active.load(Ordering::SeqCst) {
+        let digits = state.control.transform_digits.load(Ordering::SeqCst);
+        if flags & FLAG_COMMAND != 0
+            && flags & FLAG_OPTION != 0
+            && let Some(digit) = digit_of(code).filter(|digit| digits & (1 << digit) != 0)
+        {
+            (state.on_event)(HookEvent::Transform(digit as u8));
+            state.swallowed_key = Some(code);
+            return (true, None);
+        }
+        let event = if code == KEY_ESCAPE && state.control.cancel_armed.load(Ordering::SeqCst) {
+            Some(HookEvent::Cancel)
+        } else if flags & FLAG_OPTION != 0 && flags & FLAG_SHIFT != 0 && code == KEY_Z {
+            Some(HookEvent::InsertLast)
+        } else if flags & FLAG_OPTION != 0 && flags & FLAG_SHIFT != 0 && code == KEY_X {
+            Some(HookEvent::CopyLast)
+        } else {
+            None
+        };
+        if let Some(event) = event {
+            (state.on_event)(event);
+            state.swallowed_key = Some(code);
+            return (true, None);
+        }
+        // Another key with the dictation key down, like Fn+F or Right ⌘+C: it was meant as a
+        // shortcut. The key goes on as usual; dictation keeps out of it, or drops what just began.
+        if state.is_down
+            && let Some(action) = state.gesture.on_other_key(now)
+        {
+            deliver(state, Some(action));
+        }
+    }
+    (false, None)
+}
+
+/// A modifier says nothing but "flags changed", and only its own bit tells which way it went. It
+/// always goes on to the app: a swallowed modifier leaves macOS thinking it is still held.
+fn on_modifier(state: &mut HookState, code: u32, flags: u64) {
+    let Some(bit) = modifier_bit(code) else { return };
+    let is_press = flags & bit != 0;
+    // Noted, not swallowed: a modifier swallowed halfway would stay held as far as macOS knows.
+    if is_press && state.control.capture(code) {
+        return;
+    }
+    if state.control.hotkey() != Hotkey::Key(code) {
+        return;
+    }
+    let now = begin_event(state);
+    if is_press {
+        state.control.input_stamp.fetch_add(1, Ordering::SeqCst);
+    }
+    on_hotkey(state, now, is_press);
+}
+
+unsafe extern "C" fn tap_callback(_proxy: *mut c_void, kind: u32, event: CGEventRef, _refcon: *mut c_void) -> CGEventRef {
+    if kind == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || kind == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
+        let tap = TAP.load(Ordering::SeqCst);
+        if !tap.is_null() {
+            unsafe { CGEventTapEnable(tap, true) };
+        }
+        return event;
+    }
+    if unsafe { CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA) } == INJECTED_MARKER {
+        return event;
+    }
+    let code = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) } as u32;
+    let flags = unsafe { CGEventGetFlags(event) };
+    // try_borrow: dropping one key beats a panic across this boundary, which would end the app.
+    let decided = STATE.with(|cell| {
+        cell.try_borrow_mut().ok().and_then(|mut slot| {
+            slot.as_mut().map(|state| match kind {
+                K_CG_EVENT_FLAGS_CHANGED => {
+                    on_modifier(state, code, flags);
+                    (false, None)
+                }
+                K_CG_EVENT_KEY_DOWN => on_key(state, code, flags, true),
+                K_CG_EVENT_KEY_UP => on_key(state, code, flags, false),
+                _ => (false, None),
+            })
+        })
+    });
+    match decided {
+        Some((swallow, replay)) => {
+            if let Some(code) = replay {
+                let _ = tap_key(code);
+            }
+            if swallow { std::ptr::null_mut() } else { event }
+        }
+        None => event,
+    }
+}
+
+fn run(control: Arc<HookControl>, on_event: OnEvent) {
+    STATE.with(|cell| {
+        *cell.borrow_mut() = Some(HookState {
+            gesture: Gesture::default(),
+            started: Instant::now(),
+            on_event,
+            control: control.clone(),
+            is_down: false,
+            swallowed_key: None,
+        });
+    });
+    if !ask_for_accessibility() {
+        log::warn!("waiting for Accessibility permission");
+    }
+    let mask = (1_u64 << K_CG_EVENT_KEY_DOWN) | (1_u64 << K_CG_EVENT_KEY_UP) | (1_u64 << K_CG_EVENT_FLAGS_CHANGED);
+    let tap = loop {
+        if control.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let tap = unsafe {
+            CGEventTapCreate(
+                K_CG_SESSION_EVENT_TAP,
+                K_CG_HEAD_INSERT_EVENT_TAP,
+                K_CG_EVENT_TAP_OPTION_DEFAULT,
+                mask,
+                tap_callback,
+                std::ptr::null_mut(),
+            )
+        };
+        if !tap.is_null() {
+            break tap;
+        }
+        std::thread::sleep(PERMISSION_RETRY);
+    };
+    TAP.store(tap, Ordering::SeqCst);
+    log::info!("keyboard tap installed");
+    unsafe {
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+        CGEventTapEnable(tap, true);
+    }
+    while !control.stop.load(Ordering::SeqCst) {
+        let needs_tick = STATE
+            .with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|state| state.gesture.needs_tick())).unwrap_or(false));
+        let wait = if needs_tick { TICK } else { IDLE_WAIT };
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait.as_secs_f64(), false) };
+        STATE.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut()
+                && let Some(state) = slot.as_mut()
+            {
+                let now = begin_event(state);
+                let action = state.gesture.on_tick(now);
+                deliver(state, action);
+            }
+        });
+    }
+}
+
+/// Running tap. Dropping it stops the thread.
+pub struct KeyboardHook {
+    control: Arc<HookControl>,
+}
+
+impl KeyboardHook {
+    pub fn start(on_event: impl Fn(HookEvent) + Send + 'static) -> Result<Self, PlatformError> {
+        let control = Arc::new(HookControl::default());
+        let for_thread = control.clone();
+        std::thread::Builder::new()
+            .name("yozma-hook".into())
+            .spawn(move || run(for_thread, Box::new(on_event)))
+            .map_err(|error| PlatformError(error.to_string()))?;
+        Ok(Self { control })
+    }
+
+    pub fn control(&self) -> Arc<HookControl> {
+        self.control.clone()
+    }
+}
+
+impl Drop for KeyboardHook {
+    fn drop(&mut self) {
+        self.control.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_keys_nobody_needs_for_typing_can_be_chosen() {
+        assert_eq!(Hotkey::parse(DEFAULT_HOTKEY), Some(Hotkey::Key(FN_KEY)));
+        assert_eq!(Hotkey::parse("vk:61"), Some(Hotkey::Key(RIGHT_OPTION)));
+        assert_eq!(Hotkey::parse("vk:36"), None, "Return");
+        assert_eq!(Hotkey::parse("mouse:x1"), None);
+    }
+
+    fn mac_state() -> (HookState, Arc<HookControl>, Arc<std::sync::Mutex<Vec<HookEvent>>>) {
+        let control = Arc::new(HookControl::default());
+        let heard: Arc<std::sync::Mutex<Vec<HookEvent>>> = Arc::default();
+        let listener = heard.clone();
+        let state = HookState {
+            gesture: Gesture::default(),
+            started: Instant::now(),
+            on_event: Box::new(move |event| listener.lock().unwrap().push(event)),
+            control: control.clone(),
+            is_down: false,
+            swallowed_key: None,
+        };
+        (state, control, heard)
+    }
+
+    const KEY_F: u32 = 3;
+
+    #[test]
+    fn fn_is_the_key_until_someone_chooses_another() {
+        assert_eq!(HookControl::default().hotkey(), Hotkey::Key(FN_KEY));
+    }
+
+    #[test]
+    fn fn_with_another_key_is_a_shortcut_and_dictates_nothing() {
+        let (mut state, _control, heard) = mac_state();
+        on_modifier(&mut state, FN_KEY, 0x80_0000);
+        assert_eq!(on_key(&mut state, KEY_F, 0x80_0000, true), (false, None), "Fn+F still reaches macOS");
+        assert_eq!(on_key(&mut state, KEY_F, 0x80_0000, false), (false, None));
+        on_modifier(&mut state, FN_KEY, 0);
+        assert_eq!(*heard.lock().unwrap(), [HookEvent::Gesture(GestureAction::Combo)]);
+        assert!(!state.gesture.needs_tick(), "nothing is left waiting to start");
+    }
+
+    #[test]
+    fn a_key_typed_after_fn_was_let_go_is_plain_typing() {
+        let (mut state, _control, heard) = mac_state();
+        on_modifier(&mut state, FN_KEY, 0x80_0000);
+        on_modifier(&mut state, FN_KEY, 0);
+        assert_eq!(on_key(&mut state, KEY_F, 0, true), (false, None));
+        assert!(heard.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn choosing_the_key_hears_fn_which_no_web_page_can() {
+        let (mut state, control, heard) = mac_state();
+        control.start_capture();
+        on_modifier(&mut state, FN_KEY, 0x80_0000);
+        on_modifier(&mut state, FN_KEY, 0);
+        assert_eq!(control.take_capture(), Some(FN_KEY));
+        assert!(heard.lock().unwrap().is_empty(), "nothing dictated");
+    }
+
+    #[test]
+    fn a_key_pressed_to_be_chosen_reaches_no_app() {
+        let (mut state, control, _heard) = mac_state();
+        control.start_capture();
+        assert_eq!(on_key(&mut state, 105, 0, true), (true, None));
+        assert_eq!(on_key(&mut state, 105, 0, false), (true, None));
+        assert_eq!(control.take_capture(), Some(105));
+        assert_eq!(on_key(&mut state, KEY_F, 0, true), (false, None));
+    }
+
+    #[test]
+    fn the_number_row_is_read_by_digit() {
+        assert_eq!(digit_of(18), Some(1));
+        assert_eq!(digit_of(25), Some(9));
+        assert_eq!(digit_of(29), None, "zero is not a transform");
+    }
+}

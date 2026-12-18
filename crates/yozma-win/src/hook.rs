@@ -1,0 +1,943 @@
+//! Low-level keyboard hook running on its own thread, and a mouse hook only for whoever dictates
+//! with a side button: every mouse move in Windows would otherwise pass through us for nothing.
+//!
+//! The hook callback must return fast or Windows removes the hook, so it only updates the
+//! gesture and hands the result to a callback; all real work happens elsewhere.
+
+use crate::gesture::{Gesture, GestureAction};
+use crate::typing::{INJECTED_MARKER, MouseSide, Stroke, press_keys, tap_key, tap_mouse};
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::Instant;
+use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CAPITAL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_X, VK_Z,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KillTimer, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
+    SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
+};
+
+const REINSTALL_MESSAGE: u32 = WM_APP + 1;
+const TICK_MS: u32 = 15;
+const WATCHDOG_MS: u32 = 30_000;
+/// Windows can remove a hook without notice, after a stall or across sleep. Silence this long
+/// costs nothing to answer by installing the hook again.
+const QUIET_BEFORE_REINSTALL_MS: u64 = 60_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookEvent {
+    Gesture(GestureAction),
+    /// The dictation key has been held long enough that it may become push-to-talk (`true`), or
+    /// that is over (`false`). See `Gesture::take_prime_change`.
+    Prime(bool),
+    /// Esc, only while a dictation is running.
+    Cancel,
+    /// Alt+Shift+Z.
+    InsertLast,
+    /// Alt+Shift+X.
+    CopyLast,
+    /// Win+Alt and a digit that has a transform on it.
+    Transform(u8),
+}
+
+/// Unassigned, so nothing reacts to it. With the digit swallowed, a window would see Alt pressed
+/// and let go with nothing between, which opens its menu, and Windows the same with its Start menu.
+const MASK_KEY: u32 = 0xE8;
+
+/// What dictation is held on. In the settings: `vk:20`, `mouse:x1`, `mouse:x2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hotkey {
+    Key(u32),
+    Mouse(MouseSide),
+}
+
+/// As the settings keep it, when nobody has chosen another.
+pub const DEFAULT_HOTKEY: &str = "vk:20";
+
+const CAPS_LOCK: u32 = VK_CAPITAL.0 as u32;
+const MOUSE_X1: u32 = 0x1_0001;
+const MOUSE_X2: u32 = 0x1_0002;
+
+impl Hotkey {
+    /// Refuses keys that are needed for typing or belong to Windows. Losing Enter to a mistaken
+    /// setting would leave someone with no way to type their way back.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "mouse:x1" => Some(Self::Mouse(MouseSide::X1)),
+            "mouse:x2" => Some(Self::Mouse(MouseSide::X2)),
+            _ => {
+                let code: u32 = value.strip_prefix("vk:")?.parse().ok()?;
+                is_usable_key(code).then_some(Self::Key(code))
+            }
+        }
+    }
+
+    fn encoded(self) -> u32 {
+        match self {
+            Self::Key(code) => code,
+            Self::Mouse(MouseSide::X1) => MOUSE_X1,
+            Self::Mouse(MouseSide::X2) => MOUSE_X2,
+        }
+    }
+
+    fn decoded(code: u32) -> Self {
+        match code {
+            MOUSE_X1 => Self::Mouse(MouseSide::X1),
+            MOUSE_X2 => Self::Mouse(MouseSide::X2),
+            0 => Self::Key(CAPS_LOCK),
+            key => Self::Key(key),
+        }
+    }
+}
+
+/// Caps Lock, Pause, Scroll Lock, the function keys, right Ctrl, right Alt and the menu key.
+fn is_usable_key(code: u32) -> bool {
+    matches!(code, 20 | 19 | 145 | 112..=135 | 163 | 165 | 93)
+}
+
+/// First-run "try the key": while on, the key only moves a light on the screen. It is told at the
+/// press itself, because the gesture would make a short press wait and then say nothing at all.
+#[derive(Debug, Default)]
+pub struct KeyProbe {
+    active: AtomicBool,
+    held: AtomicBool,
+    presses: AtomicU32,
+}
+
+impl KeyProbe {
+    fn begin(&self) {
+        self.held.store(false, Ordering::SeqCst);
+        self.presses.store(0, Ordering::SeqCst);
+        self.active.store(true, Ordering::SeqCst);
+    }
+
+    fn end(&self) {
+        self.active.store(false, Ordering::SeqCst);
+        self.held.store(false, Ordering::SeqCst);
+    }
+
+    fn is_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    fn press(&self) {
+        self.held.store(true, Ordering::SeqCst);
+        self.presses.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn release(&self) {
+        self.held.store(false, Ordering::SeqCst);
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::SeqCst)
+    }
+
+    pub fn presses(&self) -> u32 {
+        self.presses.load(Ordering::SeqCst)
+    }
+}
+
+/// Shared with the rest of the app. Plain atomics, because the hook callback may not wait.
+#[derive(Default)]
+pub struct HookControl {
+    cancel_armed: AtomicBool,
+    reset_requested: AtomicBool,
+    latch_requested: AtomicBool,
+    input_stamp: AtomicU64,
+    thread_id: AtomicU32,
+    probe: KeyProbe,
+    /// `Hotkey::encoded`, or 0 for the default.
+    hotkey: AtomicU32,
+    /// One bit per digit that has a transform on it.
+    transform_digits: AtomicU32,
+    capturing: AtomicBool,
+    /// `Hotkey::encoded` of the key or side button pressed while capturing, or 0.
+    captured: AtomicU32,
+}
+
+impl HookControl {
+    /// Any other Win+Alt+digit stays with Windows.
+    pub fn set_transform_digits(&self, digits: u32) {
+        self.transform_digits.store(digits, Ordering::SeqCst);
+    }
+
+    pub fn hotkey(&self) -> Hotkey {
+        Hotkey::decoded(self.hotkey.load(Ordering::SeqCst))
+    }
+
+    /// Takes effect at once, also for a key already being tried out.
+    pub fn set_hotkey(&self, hotkey: Hotkey) {
+        self.hotkey.store(hotkey.encoded(), Ordering::SeqCst);
+        self.reset_gesture();
+        self.go_first();
+    }
+
+    /// From here on the key belongs to the test: nothing dictates and a tap toggles nothing.
+    pub fn start_key_test(&self) {
+        self.probe.begin();
+        // Whatever the gesture was in the middle of has nothing to do with what comes next.
+        self.reset_gesture();
+        self.go_first();
+    }
+
+    pub fn stop_key_test(&self) {
+        self.probe.end();
+    }
+
+    pub fn key_test(&self) -> &KeyProbe {
+        &self.probe
+    }
+
+    /// Hooks installed later hear a key first, so anything that started after us can keep it from us.
+    pub fn go_first(&self) {
+        let thread = self.thread_id.load(Ordering::SeqCst);
+        if thread != 0 {
+            let _ = unsafe { PostThreadMessageW(thread, REINSTALL_MESSAGE, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    /// While armed, Esc belongs to us rather than to the focused app.
+    pub fn set_cancel_armed(&self, armed: bool) {
+        self.cancel_armed.store(armed, Ordering::SeqCst);
+    }
+
+    /// The session ended without the key being involved, so the gesture must start over.
+    pub fn reset_gesture(&self) {
+        self.reset_requested.store(true, Ordering::SeqCst);
+    }
+
+    /// A session began with a click on the bar, so the next press of the key has to end it.
+    pub fn latch_gesture(&self) {
+        self.latch_requested.store(true, Ordering::SeqCst);
+    }
+
+    /// Changes whenever the user presses a key anywhere.
+    pub fn input_stamp(&self) -> u64 {
+        self.input_stamp.load(Ordering::SeqCst)
+    }
+
+    /// The next key pressed is only noted, for choosing the dictation key: it reaches no app and
+    /// starts nothing. Keys a web page never sees, like Fn, come through this way too.
+    pub fn start_capture(&self) {
+        self.captured.store(0, Ordering::SeqCst);
+        self.capturing.store(true, Ordering::SeqCst);
+        self.reset_gesture();
+    }
+
+    pub fn stop_capture(&self) {
+        self.capturing.store(false, Ordering::SeqCst);
+    }
+
+    /// The key pressed since `start_capture`, once. Capturing stops with it.
+    pub fn take_capture(&self) -> Option<u32> {
+        match self.captured.swap(0, Ordering::SeqCst) {
+            0 => None,
+            code => Some(code),
+        }
+    }
+
+    /// Notes a press, if one is wanted. True when the press was taken.
+    fn capture(&self, code: u32) -> bool {
+        if self.capturing.swap(false, Ordering::SeqCst) {
+            self.captured.store(code, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+type OnEvent = Box<dyn Fn(HookEvent) + Send>;
+
+struct HookState {
+    gesture: Gesture,
+    started: Instant,
+    on_event: OnEvent,
+    control: Arc<HookControl>,
+    is_down: bool,
+    timer: usize,
+    watchdog_timer: usize,
+    hook: HHOOK,
+    mouse_hook: Option<HHOOK>,
+    last_event_ms: u64,
+    /// A key whose press we swallowed: its release must go the same way.
+    swallowed_key: Option<u32>,
+    /// How the dictation key's latest press came in, to send it on if it turns out to be a shortcut.
+    hotkey_stroke: Stroke,
+    /// Presses held back while deciding, to be sent on once the hook has let go of its state.
+    pending_presses: Option<[Stroke; 2]>,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<HookState>> = const { RefCell::new(None) };
+}
+
+/// Returns true if the plain tap must be replayed. That happens after the state is released,
+/// because `SendInput` from this thread can re-enter the callback.
+fn deliver(state: &mut HookState, action: Option<GestureAction>) -> bool {
+    let replay = match action {
+        Some(GestureAction::Tap) => true,
+        Some(action) => {
+            (state.on_event)(HookEvent::Gesture(action));
+            false
+        }
+        None => false,
+    };
+    // After the action, so a start takes the primed microphone over before it would be let go.
+    if let Some(primed) = state.gesture.take_prime_change() {
+        (state.on_event)(HookEvent::Prime(primed));
+    }
+    update_timer(state);
+    replay
+}
+
+fn update_timer(state: &mut HookState) {
+    let needed = state.gesture.needs_tick();
+    if needed && state.timer == 0 {
+        state.timer = unsafe { SetTimer(None, 0, TICK_MS, None) };
+    } else if !needed && state.timer != 0 {
+        let _ = unsafe { KillTimer(None, state.timer) };
+        state.timer = 0;
+    }
+}
+
+fn is_held(key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
+}
+
+/// A press or release of the dictation key, from whichever device it is on.
+fn on_hotkey(state: &mut HookState, now: u64, is_press: bool, is_release: bool) -> (bool, Option<Hotkey>) {
+    if state.control.probe.is_active() {
+        if is_press && !state.is_down {
+            state.is_down = true;
+            state.control.probe.press();
+        } else if is_release {
+            state.is_down = false;
+            state.control.probe.release();
+        }
+        return (true, None);
+    }
+    if state.gesture.is_combo() {
+        // Part of a shortcut: the press went on to Windows, so its repeats and release go too.
+        if is_release {
+            state.is_down = false;
+            let _ = state.gesture.on_up(now);
+            update_timer(state);
+        }
+        return (false, None);
+    }
+    let mut replay = false;
+    if is_press {
+        // Windows repeats key-down while a key is held.
+        if !state.is_down {
+            state.is_down = true;
+            let action = state.gesture.on_down(now);
+            replay = deliver(state, action);
+        }
+    } else if is_release {
+        state.is_down = false;
+        let action = state.gesture.on_up(now);
+        replay = deliver(state, action);
+    }
+    // Swallowed: the key's own job only happens if the gesture decides it was a tap.
+    (true, replay.then(|| state.control.hotkey()))
+}
+
+/// The digit of a number-row key, if it has a transform on it.
+fn transform_digit(vk: u32, digits: u32) -> Option<u8> {
+    let digit = vk.checked_sub(0x30).filter(|digit| (1..=9).contains(digit))?;
+    (digits & (1 << digit) != 0).then_some(digit as u8)
+}
+
+/// What to do with one event: swallow it, and which tap to replay afterwards.
+fn begin_event(state: &mut HookState) -> u64 {
+    let now = state.started.elapsed().as_millis() as u64;
+    state.last_event_ms = now;
+    if state.control.reset_requested.swap(false, Ordering::SeqCst) {
+        state.gesture.reset();
+        // A key still physically down must not count as a new press when it repeats.
+        update_timer(state);
+    }
+    if state.control.latch_requested.swap(false, Ordering::SeqCst) {
+        state.gesture.latch_hands_free();
+    }
+    now
+}
+
+fn on_key(state: &mut HookState, stroke: Stroke, is_press: bool, is_release: bool) -> (bool, Option<Hotkey>) {
+    let vk = stroke.vk;
+    let now = begin_event(state);
+    if is_press {
+        state.control.input_stamp.fetch_add(1, Ordering::SeqCst);
+    }
+
+    if is_release && state.swallowed_key == Some(vk) {
+        state.swallowed_key = None;
+        return (true, None);
+    }
+    if is_press && state.control.capture(vk) {
+        state.swallowed_key = Some(vk);
+        return (true, None);
+    }
+
+    if state.control.hotkey() == Hotkey::Key(vk) {
+        if is_press && !state.is_down {
+            state.hotkey_stroke = stroke;
+        }
+        return on_hotkey(state, now, is_press, is_release);
+    }
+    // While the key is being tried out, nothing here is meant for a dictation.
+    if is_press && !state.control.probe.is_active() {
+        if let Some(digit) = transform_digit(vk, state.control.transform_digits.load(Ordering::SeqCst))
+            && is_held(VK_MENU)
+            && (is_held(VK_LWIN) || is_held(VK_RWIN))
+        {
+            (state.on_event)(HookEvent::Transform(digit));
+            state.swallowed_key = Some(vk);
+            return (true, Some(Hotkey::Key(MASK_KEY)));
+        }
+        let event = if vk == u32::from(VK_ESCAPE.0) && state.control.cancel_armed.load(Ordering::SeqCst) {
+            Some(HookEvent::Cancel)
+        } else if is_held(VK_MENU) && is_held(VK_SHIFT) && vk == u32::from(VK_Z.0) {
+            Some(HookEvent::InsertLast)
+        } else if is_held(VK_MENU) && is_held(VK_SHIFT) && vk == u32::from(VK_X.0) {
+            Some(HookEvent::CopyLast)
+        } else {
+            None
+        };
+        if let Some(event) = event {
+            (state.on_event)(event);
+            state.swallowed_key = Some(vk);
+            return (true, None);
+        }
+        // Another key with the dictation key down, like Right Ctrl+C: it was meant as a shortcut.
+        // Both presses are held back here and sent on in their order, so the shortcut still works.
+        if state.is_down
+            && matches!(state.control.hotkey(), Hotkey::Key(_))
+            && let Some(action) = state.gesture.on_other_key(now)
+        {
+            deliver(state, Some(action));
+            state.pending_presses = Some([state.hotkey_stroke, stroke]);
+            return (true, None);
+        }
+    }
+    (false, None)
+}
+
+fn on_mouse_button(state: &mut HookState, side: MouseSide, is_press: bool) -> (bool, Option<Hotkey>) {
+    // Only heard while a side button dictates, which is when the page cannot see it itself.
+    let code = Hotkey::Mouse(side).encoded();
+    if !is_press && state.swallowed_key == Some(code) {
+        state.swallowed_key = None;
+        return (true, None);
+    }
+    if is_press && state.control.capture(code) {
+        state.swallowed_key = Some(code);
+        return (true, None);
+    }
+    if state.control.hotkey() != Hotkey::Mouse(side) {
+        return (false, None);
+    }
+    let now = begin_event(state);
+    if is_press {
+        state.control.input_stamp.fetch_add(1, Ordering::SeqCst);
+    }
+    on_hotkey(state, now, is_press, !is_press)
+}
+
+fn replay_tap(hotkey: Hotkey) {
+    let _ = match hotkey {
+        Hotkey::Key(code) => tap_key(code),
+        Hotkey::Mouse(side) => tap_mouse(side),
+    };
+}
+
+unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: for HC_ACTION, Windows guarantees lparam points to a KBDLLHOOKSTRUCT.
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if info.dwExtraInfo != INJECTED_MARKER {
+            let message = wparam.0 as u32;
+            let is_press = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+            let is_release = message == WM_KEYUP || message == WM_SYSKEYUP;
+            // try_borrow: a key event can arrive inside our own SendInput. Dropping one gesture
+            // beats panicking across this FFI boundary, which would take the whole app down.
+            // Bit 0 of the flags: an extended key, like Right Ctrl or the arrows.
+            let stroke = Stroke { vk: info.vkCode, scan: info.scanCode, extended: info.flags.0 & 1 != 0 };
+            let decided = STATE.with(|cell| {
+                cell.try_borrow_mut().ok().and_then(|mut slot| {
+                    slot.as_mut().map(|state| {
+                        let (swallow, replay) = on_key(state, stroke, is_press, is_release);
+                        (swallow, replay, state.pending_presses.take())
+                    })
+                })
+            });
+            if let Some((swallow, replay, presses)) = decided {
+                if let Some(hotkey) = replay {
+                    replay_tap(hotkey);
+                }
+                if let Some(presses) = presses {
+                    let _ = press_keys(&presses);
+                }
+                if swallow {
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+    // SAFETY: forwarding the unmodified arguments we were given.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let message = wparam.0 as u32;
+    if code == HC_ACTION as i32 && (message == WM_XBUTTONDOWN || message == WM_XBUTTONUP) {
+        // SAFETY: for HC_ACTION, Windows guarantees lparam points to an MSLLHOOKSTRUCT.
+        let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        // The high word says which side button it was.
+        let side = match info.mouseData >> 16 {
+            1 => Some(MouseSide::X1),
+            2 => Some(MouseSide::X2),
+            _ => None,
+        };
+        if let Some(side) = side
+            && info.dwExtraInfo != INJECTED_MARKER
+        {
+            let decided = STATE.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut slot| slot.as_mut().map(|state| on_mouse_button(state, side, message == WM_XBUTTONDOWN)))
+            });
+            if let Some((swallow, replay)) = decided {
+                if let Some(hotkey) = replay {
+                    replay_tap(hotkey);
+                }
+                if swallow {
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+    // SAFETY: forwarding the unmodified arguments we were given.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Running hook. Dropping it stops the thread and removes the hook.
+pub struct KeyboardHook {
+    thread_id: u32,
+    thread: Option<std::thread::JoinHandle<()>>,
+    control: Arc<HookControl>,
+}
+
+impl KeyboardHook {
+    pub fn start(on_event: impl Fn(HookEvent) + Send + 'static) -> windows::core::Result<Self> {
+        let control = Arc::new(HookControl::default());
+        let shared = control.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let on_event: OnEvent = Box::new(on_event);
+        let thread = std::thread::Builder::new()
+            .name("yozma-hook".into())
+            .spawn(move || run_hook_thread(on_event, shared, ready_tx))
+            .expect("spawning the hook thread");
+        let thread_id = ready_rx.recv().unwrap_or_else(|_| Err(windows::core::Error::from_thread()))?;
+        Ok(Self { thread_id, thread: Some(thread), control })
+    }
+
+    pub fn control(&self) -> Arc<HookControl> {
+        self.control.clone()
+    }
+}
+
+fn install() -> windows::core::Result<HHOOK> {
+    let module = unsafe { GetModuleHandleW(None)? };
+    unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(HINSTANCE(module.0)), 0) }
+}
+
+fn install_mouse() -> windows::core::Result<HHOOK> {
+    let module = unsafe { GetModuleHandleW(None)? };
+    unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(HINSTANCE(module.0)), 0) }
+}
+
+fn run_hook_thread(on_event: OnEvent, control: Arc<HookControl>, ready: std::sync::mpsc::Sender<windows::core::Result<u32>>) {
+    let hook = match install() {
+        Ok(hook) => hook,
+        Err(error) => {
+            let _ = ready.send(Err(error));
+            return;
+        }
+    };
+
+    let watchdog_timer = unsafe { SetTimer(None, 0, WATCHDOG_MS, None) };
+    control.thread_id.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+    STATE.with_borrow_mut(|slot| {
+        *slot = Some(HookState {
+            gesture: Gesture::default(),
+            started: Instant::now(),
+            on_event,
+            control,
+            is_down: false,
+            timer: 0,
+            watchdog_timer,
+            hook,
+            mouse_hook: None,
+            last_event_ms: 0,
+            swallowed_key: None,
+            hotkey_stroke: Stroke::default(),
+            pending_presses: None,
+        });
+    });
+    let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
+
+    let mut message = MSG::default();
+    while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
+        if message.message == WM_TIMER {
+            on_timer(message.wParam.0);
+        } else if message.message == REINSTALL_MESSAGE {
+            STATE.with_borrow_mut(|slot| {
+                if let Some(state) = slot {
+                    reinstall(state);
+                }
+            });
+        }
+        unsafe {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+
+    STATE.with_borrow_mut(|slot| {
+        if let Some(state) = slot.take() {
+            let _ = unsafe { UnhookWindowsHookEx(state.hook) };
+            if let Some(mouse) = state.mouse_hook {
+                let _ = unsafe { UnhookWindowsHookEx(mouse) };
+            }
+        }
+    });
+}
+
+fn reinstall(state: &mut HookState) {
+    if let Ok(fresh) = install() {
+        let _ = unsafe { UnhookWindowsHookEx(state.hook) };
+        state.hook = fresh;
+    }
+    if let Some(mouse) = state.mouse_hook.take() {
+        let _ = unsafe { UnhookWindowsHookEx(mouse) };
+    }
+    if matches!(state.control.hotkey(), Hotkey::Mouse(_)) {
+        state.mouse_hook = install_mouse().ok();
+    }
+}
+
+fn on_timer(timer: usize) {
+    let replay = STATE.with_borrow_mut(|slot| {
+        let Some(state) = slot else { return None };
+        let now = state.started.elapsed().as_millis() as u64;
+        if timer == state.watchdog_timer {
+            if now.saturating_sub(state.last_event_ms) >= QUIET_BEFORE_REINSTALL_MS {
+                reinstall(state);
+                state.last_event_ms = now;
+            }
+            return None;
+        }
+        let action = state.gesture.on_tick(now);
+        deliver(state, action).then(|| state.control.hotkey())
+    });
+    if let Some(hotkey) = replay {
+        replay_tap(hotkey);
+    }
+}
+
+impl Drop for KeyboardHook {
+    fn drop(&mut self) {
+        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    const CAPS: u32 = CAPS_LOCK;
+
+    type Heard = Arc<Mutex<Vec<HookEvent>>>;
+
+    fn hook_state() -> (HookState, Arc<HookControl>, Heard) {
+        let control = Arc::new(HookControl::default());
+        let heard: Heard = Arc::default();
+        let listener = heard.clone();
+        let state = HookState {
+            gesture: Gesture::default(),
+            started: Instant::now(),
+            on_event: Box::new(move |event| listener.lock().unwrap().push(event)),
+            control: control.clone(),
+            is_down: false,
+            timer: 0,
+            watchdog_timer: 0,
+            hook: HHOOK::default(),
+            mouse_hook: None,
+            last_event_ms: 0,
+            swallowed_key: None,
+            hotkey_stroke: Stroke::default(),
+            pending_presses: None,
+        };
+        (state, control, heard)
+    }
+
+    fn down(state: &mut HookState, vk: u32) -> (bool, Option<Hotkey>) {
+        on_key(state, Stroke { vk, scan: vk + 1000, extended: false }, true, false)
+    }
+
+    fn up(state: &mut HookState, vk: u32) -> (bool, Option<Hotkey>) {
+        on_key(state, Stroke { vk, scan: vk + 1000, extended: false }, false, true)
+    }
+
+    const RIGHT_CTRL: u32 = 163;
+    const KEY_C: u32 = 0x43;
+
+    #[test]
+    fn right_ctrl_with_another_key_is_still_a_shortcut() {
+        let (mut state, control, heard) = hook_state();
+        control.set_hotkey(Hotkey::Key(RIGHT_CTRL));
+        assert_eq!(down(&mut state, RIGHT_CTRL), (true, None), "held back until it is clear what it is");
+        assert_eq!(down(&mut state, KEY_C), (true, None));
+        let presses = state.pending_presses.take().expect("both presses go on to Windows");
+        assert_eq!(presses.map(|stroke| stroke.vk), [RIGHT_CTRL, KEY_C], "in the order they came");
+        assert_eq!(presses[0].scan, RIGHT_CTRL + 1000, "exactly as the keyboard sent them");
+        assert_eq!(down(&mut state, RIGHT_CTRL), (false, None), "its repeats now go through");
+        assert_eq!(up(&mut state, KEY_C), (false, None));
+        assert_eq!(up(&mut state, RIGHT_CTRL), (false, None), "and so does its release");
+        assert_eq!(*heard.lock().unwrap(), [HookEvent::Gesture(GestureAction::Combo)], "no dictation began");
+        assert!(state.pending_presses.is_none());
+    }
+
+    #[test]
+    fn a_shortcut_just_after_push_to_talk_began_drops_that_dictation() {
+        let (mut state, control, heard) = hook_state();
+        control.set_hotkey(Hotkey::Key(RIGHT_CTRL));
+        down(&mut state, RIGHT_CTRL);
+        let started = state.gesture.on_tick(300);
+        deliver(&mut state, started);
+        down(&mut state, KEY_C);
+        assert!(state.pending_presses.take().is_some());
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [HookEvent::Gesture(GestureAction::StartPushToTalk), HookEvent::Gesture(GestureAction::AbandonPushToTalk)]
+        );
+        assert_eq!(up(&mut state, RIGHT_CTRL), (false, None));
+    }
+
+    #[test]
+    fn keys_pressed_after_the_dictation_key_was_let_go_are_plain_typing() {
+        let (mut state, control, heard) = hook_state();
+        control.set_hotkey(Hotkey::Key(RIGHT_CTRL));
+        down(&mut state, RIGHT_CTRL);
+        up(&mut state, RIGHT_CTRL);
+        assert_eq!(down(&mut state, KEY_C), (false, None));
+        assert!(state.pending_presses.is_none());
+        assert!(heard.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn choosing_a_key_takes_one_press_and_lets_nothing_through() {
+        let (mut state, control, heard) = hook_state();
+        control.start_capture();
+        assert_eq!(control.take_capture(), None);
+        assert_eq!(down(&mut state, CAPS), (true, None), "even the current key only gets noted");
+        assert_eq!(up(&mut state, CAPS), (true, None));
+        assert_eq!(control.take_capture(), Some(CAPS));
+        assert_eq!(control.take_capture(), None, "once");
+        assert!(heard.lock().unwrap().is_empty(), "no dictation, no tap");
+        assert_eq!(down(&mut state, KEY_C), (false, None), "after that, keys are keys again");
+    }
+
+    #[test]
+    fn a_side_button_can_be_chosen_while_one_dictates() {
+        let (mut state, control, _heard) = hook_state();
+        control.set_hotkey(Hotkey::Mouse(MouseSide::X1));
+        control.start_capture();
+        assert_eq!(on_mouse_button(&mut state, MouseSide::X2, true), (true, None));
+        assert_eq!(on_mouse_button(&mut state, MouseSide::X2, false), (true, None));
+        assert_eq!(control.take_capture(), Some(MOUSE_X2));
+    }
+
+    #[test]
+    fn while_the_key_is_tried_out_other_keys_make_no_shortcut() {
+        let (mut state, control, _heard) = hook_state();
+        control.set_hotkey(Hotkey::Key(RIGHT_CTRL));
+        control.start_key_test();
+        down(&mut state, RIGHT_CTRL);
+        assert_eq!(down(&mut state, KEY_C), (false, None));
+        assert!(state.pending_presses.is_none());
+    }
+
+    #[test]
+    fn a_digit_is_ours_only_when_a_transform_is_on_it() {
+        assert_eq!(transform_digit(0x31, 0b10), Some(1));
+        assert_eq!(transform_digit(0x39, 1 << 9), Some(9));
+        assert_eq!(transform_digit(0x32, 0b10), None, "stays with Windows");
+        assert_eq!(transform_digit(0x30, u32::MAX), None, "nothing is on zero");
+        assert_eq!(transform_digit(0x41, u32::MAX), None, "a letter is not a digit");
+        assert_eq!(transform_digit(0x10, u32::MAX), None);
+    }
+
+    #[test]
+    fn a_short_press_answers_at_once_and_goes_no_further() {
+        let (mut state, control, heard) = hook_state();
+        control.start_key_test();
+
+        assert_eq!(down(&mut state, CAPS), (true, None), "swallowed, and nothing to replay");
+        assert!(control.key_test().is_held());
+        assert_eq!(control.key_test().presses(), 1, "counted at the press, not after 250 ms");
+
+        assert_eq!(up(&mut state, CAPS), (true, None), "no capitals from trying the key out");
+        assert!(!control.key_test().is_held());
+        assert_eq!(control.key_test().presses(), 1);
+        assert!(heard.lock().unwrap().is_empty(), "nothing reaches the engine");
+        assert!(!state.gesture.needs_tick(), "and no gesture is left waiting");
+    }
+
+    #[test]
+    fn a_held_key_repeating_is_one_press() {
+        let (mut state, control, _) = hook_state();
+        control.start_key_test();
+        down(&mut state, CAPS);
+        down(&mut state, CAPS);
+        down(&mut state, CAPS);
+        assert_eq!(control.key_test().presses(), 1);
+    }
+
+    #[test]
+    fn switched_off_the_key_goes_to_the_gesture_as_usual() {
+        let (mut state, control, _) = hook_state();
+        assert_eq!(down(&mut state, CAPS), (true, None));
+        assert!(state.gesture.needs_tick(), "waiting to tell a hold from a tap");
+        assert_eq!(control.key_test().presses(), 0);
+    }
+
+    #[test]
+    fn starting_again_counts_afresh_and_stopping_leaves_no_light_on() {
+        let (mut state, control, _) = hook_state();
+        control.start_key_test();
+        down(&mut state, CAPS);
+        control.stop_key_test();
+        assert!(!control.key_test().is_held(), "a key still down when the test ends is not left lit");
+
+        up(&mut state, CAPS);
+        control.start_key_test();
+        assert_eq!(control.key_test().presses(), 0);
+    }
+
+    #[test]
+    fn after_the_test_the_key_dictates_from_a_clean_start() {
+        let (mut state, control, _) = hook_state();
+        // Down just as the test starts: the gesture must not stay in the middle of that press.
+        down(&mut state, CAPS);
+        control.start_key_test();
+        up(&mut state, CAPS);
+        control.stop_key_test();
+
+        down(&mut state, CAPS);
+        assert!(state.gesture.needs_tick(), "a new press, seen as new");
+    }
+
+    #[test]
+    fn other_keys_pass_through_the_test_untouched() {
+        let (mut state, control, heard) = hook_state();
+        control.start_key_test();
+        control.set_cancel_armed(true);
+        assert_eq!(down(&mut state, u32::from(VK_ESCAPE.0)), (false, None));
+        assert!(heard.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn caps_lock_is_the_key_until_someone_chooses_another() {
+        let (mut state, control, _) = hook_state();
+        const F8: u32 = 119;
+        assert_eq!(control.hotkey(), Hotkey::Key(CAPS));
+        assert_eq!(down(&mut state, F8), (false, None), "F8 still belongs to whatever window has it");
+
+        control.set_hotkey(Hotkey::Key(F8));
+        up(&mut state, CAPS);
+        assert_eq!(down(&mut state, CAPS), (false, None), "and Caps Lock goes back to being Caps Lock");
+        assert_eq!(up(&mut state, CAPS), (false, None));
+        assert_eq!(down(&mut state, F8), (true, None));
+        assert!(state.gesture.needs_tick());
+    }
+
+    #[test]
+    fn a_tap_on_any_key_gives_that_key_back() {
+        let (mut state, control, _) = hook_state();
+        const F8: u32 = 119;
+        control.set_hotkey(Hotkey::Key(F8));
+        down(&mut state, F8);
+        up(&mut state, F8);
+        // The tap's window passes with no tick along the way, then the next press settles it.
+        let later = state.started.elapsed().as_millis() as u64 + 2_000;
+        state.is_down = false;
+        let (swallow, replay) = {
+            let action = state.gesture.on_down(later);
+            state.is_down = true;
+            (true, deliver(&mut state, action).then(|| state.control.hotkey()))
+        };
+        assert!(swallow);
+        assert_eq!(replay, Some(Hotkey::Key(F8)));
+    }
+
+    #[test]
+    fn a_side_button_works_through_the_same_gesture_and_only_when_chosen() {
+        let (mut state, control, _) = hook_state();
+        assert_eq!(on_mouse_button(&mut state, MouseSide::X1, true), (false, None), "not chosen: the browser's Back button stays");
+
+        control.set_hotkey(Hotkey::Mouse(MouseSide::X1));
+        assert_eq!(on_mouse_button(&mut state, MouseSide::X2, true), (false, None), "the other side button is not ours");
+        assert_eq!(on_mouse_button(&mut state, MouseSide::X1, true), (true, None));
+        assert!(state.gesture.needs_tick());
+        assert_eq!(down(&mut state, CAPS), (false, None), "and Caps Lock is free again");
+    }
+
+    #[test]
+    fn a_side_button_can_be_tried_out_too() {
+        let (mut state, control, _) = hook_state();
+        control.set_hotkey(Hotkey::Mouse(MouseSide::X2));
+        control.start_key_test();
+        on_mouse_button(&mut state, MouseSide::X2, true);
+        assert!(control.key_test().is_held());
+        on_mouse_button(&mut state, MouseSide::X2, false);
+        assert_eq!(control.key_test().presses(), 1);
+    }
+
+    #[test]
+    fn after_a_click_on_the_bar_the_next_press_stops_the_dictation() {
+        let (mut state, control, heard) = hook_state();
+        control.latch_gesture();
+        down(&mut state, CAPS);
+        assert_eq!(*heard.lock().unwrap(), [HookEvent::Gesture(GestureAction::StopHandsFree)]);
+    }
+
+    #[test]
+    fn keys_needed_for_typing_cannot_be_taken() {
+        assert_eq!(Hotkey::parse("vk:20"), Some(Hotkey::Key(20)));
+        assert_eq!(Hotkey::parse("vk:119"), Some(Hotkey::Key(119)));
+        assert_eq!(Hotkey::parse("mouse:x1"), Some(Hotkey::Mouse(MouseSide::X1)));
+        for refused in ["vk:13", "vk:27", "vk:65", "vk:32", "vk:91", "vk:0", "vk:abc", "mouse:left", ""] {
+            assert_eq!(Hotkey::parse(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_setting_survives_its_round_trip() {
+        for hotkey in [Hotkey::Key(20), Hotkey::Key(165), Hotkey::Mouse(MouseSide::X1), Hotkey::Mouse(MouseSide::X2)] {
+            assert_eq!(Hotkey::decoded(hotkey.encoded()), hotkey);
+        }
+    }
+}

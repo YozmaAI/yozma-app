@@ -1,0 +1,168 @@
+import { Mouse, Pencil, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { type SettingKey, type Settings, fnKeyFree, openKeyboardSettings, shortcutCaptureStart, shortcutCaptureStop, shortcutCaptureTake } from "./api";
+import { useT } from "./i18n";
+import { DEFAULT_HOTKEY, ESCAPE_CODE, IS_MAC, hotkeyFromHook, isUsableKey, shortcutLabel, virtualKey } from "./shortcut";
+
+const FN_HOTKEY = "vk:63";
+/** How macOS names the choice, as its Keyboard settings show it. */
+const FN_SETTING = "“Press 🌐 key to” → “Do Nothing”";
+const POLL_MS = 50;
+
+/**
+ * On a Mac, Fn does a job of its own unless macOS is told to leave it alone. That setting is the
+ * user's: it is only read here, and the button opens the page where they can change it.
+ */
+export function FnHint({ hotkey, className = "" }: { hotkey: string; className?: string }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!IS_MAC || hotkey !== FN_HOTKEY) {
+      setBusy(false);
+      return;
+    }
+    let live = true;
+    const check = () =>
+      fnKeyFree()
+        .then((free) => live && setBusy(!free))
+        .catch(() => live && setBusy(false));
+    void check();
+    // Coming back from System Settings shows the change at once.
+    window.addEventListener("focus", check);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", check);
+    };
+  }, [hotkey]);
+
+  if (!busy) return null;
+  return (
+    <div className={`inline-problem shortcut-fn ${className}`.trim()} role="note">
+      <p>{t("shortcut.fnBusy", { setting: FN_SETTING })}</p>
+      <button type="button" className="btn" onClick={() => void openKeyboardSettings()}>
+        {t("shortcut.openKeyboard")}
+      </button>
+    </div>
+  );
+}
+
+interface ShortcutDialogProps {
+  current: Settings;
+  onChoose: (key: SettingKey, value: string) => void;
+  onClose: () => void;
+}
+
+export function ShortcutDialog({ current, onChoose, onClose }: ShortcutDialogProps) {
+  const t = useT();
+  const [listening, setListening] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const label = shortcutLabel(current.hotkey);
+
+  useEffect(() => {
+    if (!listening) return;
+    const choose = (hotkey: string) => {
+      setRefused(false);
+      setListening(false);
+      onChoose("hotkey", hotkey);
+    };
+    // The app's own keyboard hook hears keys a page never gets: Fn, and the key that dictates now.
+    let live = true;
+    void shortcutCaptureStart().catch(() => undefined);
+    const poll = setInterval(() => {
+      void shortcutCaptureTake()
+        .then((code) => {
+          if (!live || code === null) return;
+          if (code === ESCAPE_CODE) return setListening(false);
+          const hotkey = hotkeyFromHook(code);
+          if (hotkey) return choose(hotkey);
+          setRefused(true);
+          // One press per capture: listen for the next try.
+          void shortcutCaptureStart().catch(() => undefined);
+        })
+        .catch(() => undefined);
+    }, POLL_MS);
+    const onKey = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        setListening(false);
+        return;
+      }
+      const code = virtualKey(event.code);
+      if (code === null || !isUsableKey(code)) {
+        setRefused(true);
+        return;
+      }
+      choose(`vk:${code}`);
+    };
+    const onMouse = (event: MouseEvent) => {
+      if (IS_MAC || (event.button !== 3 && event.button !== 4)) return;
+      event.preventDefault();
+      choose(event.button === 3 ? "mouse:x1" : "mouse:x2");
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("mouseup", onMouse, true);
+    return () => {
+      live = false;
+      clearInterval(poll);
+      void shortcutCaptureStop().catch(() => undefined);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("mouseup", onMouse, true);
+    };
+  }, [listening, onChoose]);
+
+  return (
+    <div className="scrim" role="dialog" aria-modal="true" aria-label={t("shortcut.title")} onClick={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="dialog wide shortcut-dialog">
+        <button type="button" className="icon-btn dialog-close" aria-label={t("window.close")} onClick={onClose}>
+          <X size={15} strokeWidth={1.6} />
+        </button>
+        <h2>{t("shortcut.title")}</h2>
+        <p className="muted">{t("shortcut.body")}</p>
+        <div className="shortcut-row">
+          <div>
+            <h3>{t("shortcut.pushTitle")}</h3>
+            <p>{t("shortcut.pushBody")}</p>
+          </div>
+          <div className="shortcut-value">
+            {listening ? <span className="muted">{t("shortcut.capture")}</span> : <kbd>{label}</kbd>}
+            <button type="button" className="icon-btn" aria-label={t("settings.change")} onClick={() => setListening(true)}>
+              <Pencil size={13} strokeWidth={1.6} />
+            </button>
+          </div>
+        </div>
+        <div className="shortcut-row">
+          <div>
+            <h3>{t("shortcut.handsTitle")}</h3>
+            <p>{t("shortcut.handsBody")}</p>
+          </div>
+          <div className="shortcut-value">
+            <small className="muted">{t("shortcut.doubleTap")}</small>
+            <kbd>{label}</kbd>
+          </div>
+        </div>
+        {refused && (
+          <p className="inline-problem" role="alert">
+            {t(IS_MAC ? "shortcut.reservedMac" : "shortcut.reserved")}
+          </p>
+        )}
+        <FnHint hotkey={current.hotkey} />
+        {!IS_MAC && (
+          <p className="shortcut-mouse muted">
+            <Mouse size={13} strokeWidth={1.6} />
+            {t("shortcut.mouseHint")}
+          </p>
+        )}
+        <div className="dialog-actions spread">
+          <button type="button" className="btn" disabled={current.hotkey === DEFAULT_HOTKEY} onClick={() => onChoose("hotkey", DEFAULT_HOTKEY)}>
+            {t("shortcut.reset")}
+          </button>
+          <button type="button" className="btn solid" onClick={onClose}>
+            {t("dialog.done")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

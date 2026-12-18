@@ -1,0 +1,500 @@
+//! Test only: dictation heard on the device by tinyasr (github.com/dkaraush/tinyasr, Zipformers
+//! of about 39 MB each), with the backend's own routes as the way out. Yozma's two speech settings
+//! each get a model: Uzbek (with English) from `uz.tzf`, Russian (with English) from `en-ru-uk.tzf`.
+//!
+//! tinyasr and its models are GPL-3.0-or-later. Whether Yozma uses it, and opens its source for
+//! it, is still to be decided, so only test builds turn this on.
+//!
+//! A [`LocalFirst`] sits where each of the backend's routes sat. A signed-in account dictates on
+//! the device; the backend hears a dictation only when the device cannot (no model for that
+//! setting, a model that will not load, a dictation that fails or runs past the engine's deadline),
+//! so the backend is the backup. Dictations heard here are recorded under [`PROVIDER`] and are not
+//! reported to the backend, so the word limit does not apply to them.
+//!
+//! On the device the audio never leaves it. Usage is still counted: the engine
+//! reports words and seconds for every dictation, whichever provider heard it.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+use yozma_core::errors::ErrorCode;
+use yozma_core::ports::{SttEvent, SttEvents, SttFailure, SttProvider, SttRequest, SttSession};
+
+/// What the person dictates in, from the app's speech setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Voice {
+    /// "uz-UZ,en-US": Uzbek, English words and all.
+    Uzbek,
+    /// "ru-RU,en-US".
+    Russian,
+}
+
+impl Voice {
+    /// The setting's first hint names the language; none means the default, Uzbek. Anything else
+    /// is not heard here.
+    pub fn of(request: &SttRequest) -> Option<Self> {
+        match request.language_hints.first().map(|hint| hint.to_ascii_lowercase()) {
+            None => Some(Voice::Uzbek),
+            Some(hint) if hint.starts_with("uz") => Some(Voice::Uzbek),
+            Some(hint) if hint.starts_with("ru") => Some(Voice::Russian),
+            Some(_) => None,
+        }
+    }
+
+    fn file(self) -> &'static str {
+        match self {
+            Voice::Uzbek => "uz.tzf",
+            Voice::Russian => "en-ru-uk.tzf",
+        }
+    }
+
+    /// The model's languages a dictation may use. With two, each pass runs in both and the surer
+    /// one wins, so English heard in an Uzbek or Russian setting comes out as English.
+    fn languages(self) -> &'static [&'static str] {
+        match self {
+            // The Uzbek model writes Uzbek in the 2026 Latin alphabet, with punctuation.
+            Voice::Uzbek => UZBEK_LANGUAGES,
+            Voice::Russian => &["ru", "en"],
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Uzbek alone: English words still come out well, Russian ones in Latin, and it is the fastest.
+const UZBEK_LANGUAGES: &[&str] = &["uz-Latn"];
+/// Past four threads the model gets little faster, and the rest of the app wants some CPU too.
+const MOST_THREADS: usize = 4;
+
+#[cfg(embedded_model)]
+static EMBEDDED_UZBEK: &[u8] = include_bytes!(concat!(env!("YOZMA_TINYASR_DIR"), "/uz.tzf"));
+#[cfg(embedded_russian)]
+static EMBEDDED_RUSSIAN: &[u8] = include_bytes!(concat!(env!("YOZMA_TINYASR_DIR"), "/en-ru-uk.tzf"));
+#[cfg(embedded_model)]
+static EMBEDDED_VAD: &[u8] = include_bytes!(concat!(env!("YOZMA_TINYASR_DIR"), "/silero_vad.onnx"));
+
+/// Where the model files come from.
+#[derive(Debug, Clone)]
+pub enum ModelSource {
+    /// Built into the binary (`YOZMA_TINYASR_DIR` at build time).
+    Embedded,
+    /// A folder with `uz.tzf`, `silero_vad.onnx` and, for Russian, `en-ru-uk.tzf`, ungzipped.
+    Folder(PathBuf),
+}
+
+impl ModelSource {
+    /// Built in when this build has them, else the first folder that holds them: the one named by
+    /// `YOZMA_TINYASR_DIR` at run time, then `tinyasr` beside the program (on a Mac also in its
+    /// Resources). None when there are no models anywhere.
+    pub fn find() -> Option<Self> {
+        if cfg!(embedded_model) {
+            return Some(ModelSource::Embedded);
+        }
+        let mut folders: Vec<PathBuf> = std::env::var_os("YOZMA_TINYASR_DIR").map(PathBuf::from).into_iter().collect();
+        if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+            folders.push(dir.join("tinyasr"));
+            folders.push(dir.join("../Resources/tinyasr"));
+        }
+        folders.into_iter().find(|dir| dir.join("uz.tzf").is_file() && dir.join("silero_vad.onnx").is_file()).map(ModelSource::Folder)
+    }
+
+    /// Whether this voice has a model here, without loading it.
+    fn has(&self, voice: Voice) -> bool {
+        match (self, voice) {
+            (ModelSource::Embedded, Voice::Uzbek) => cfg!(embedded_model),
+            (ModelSource::Embedded, Voice::Russian) => cfg!(embedded_russian),
+            (ModelSource::Folder(dir), voice) => dir.join(voice.file()).is_file(),
+        }
+    }
+
+    #[cfg(embedded_model)]
+    fn embedded(voice: Voice) -> Option<&'static [u8]> {
+        match voice {
+            #[cfg(embedded_model)]
+            Voice::Uzbek => Some(EMBEDDED_UZBEK),
+            #[cfg(embedded_russian)]
+            Voice::Russian => Some(EMBEDDED_RUSSIAN),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    fn load(&self, voice: Voice) -> Result<tinyasr::Models, String> {
+        let started = Instant::now();
+        let mut models = match self {
+            #[cfg(embedded_model)]
+            ModelSource::Embedded => {
+                let asr = Self::embedded(voice).ok_or_else(|| format!("this build has no {}", voice.file()))?;
+                tinyasr::Models::load(tinyasr::Files { asr, vad: EMBEDDED_VAD })
+            }
+            #[cfg(not(embedded_model))]
+            ModelSource::Embedded => return Err(format!("this build has no models built in ({voice:?})")),
+            ModelSource::Folder(dir) => {
+                let read = |name: &str| std::fs::read(dir.join(name)).map_err(|error| format!("reading {name}: {error}"));
+                let (asr, vad) = (read(voice.file())?, read("silero_vad.onnx")?);
+                tinyasr::Models::load(tinyasr::Files { asr: &asr, vad: &vad })
+            }
+        }
+        .map_err(|error| format!("loading {}: {error}", voice.file()))?;
+        if let Some(missing) = voice.languages().iter().find(|code| !models.langs().contains(code)) {
+            return Err(format!("{} has no {missing}", voice.file()));
+        }
+        let threads = threads();
+        models.set_threads(threads);
+        log::info!("tinyasr {} loaded in {} ms, {threads} threads", voice.file(), started.elapsed().as_millis());
+        Ok(models)
+    }
+}
+
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from).clamp(1, MOST_THREADS)
+}
+
+type Slot = Arc<OnceLock<Result<tinyasr::Models, String>>>;
+
+/// Speech to text on this device. One model per voice, each loaded the first time it is needed.
+pub struct TinyAsr {
+    source: ModelSource,
+    models: [Slot; 2],
+}
+
+impl TinyAsr {
+    pub fn new(source: ModelSource) -> Self {
+        Self { source, models: Default::default() }
+    }
+
+    /// Whether this voice can be heard here: its model is present and has not failed to load.
+    /// Once it fails, that voice goes to the backend from then on.
+    fn usable(&self, voice: Voice) -> bool {
+        self.source.has(voice) && !matches!(self.models[voice.index()].get(), Some(Err(_)))
+    }
+
+    /// Loads one voice's model in the background, so the first dictation does not wait for it.
+    fn prepare_voice(&self, voice: Voice) {
+        if !self.source.has(voice) {
+            return;
+        }
+        let (cell, source) = (self.models[voice.index()].clone(), self.source.clone());
+        std::thread::Builder::new()
+            .name("yozma-tinyasr-load".into())
+            .spawn(move || {
+                models(&cell, &source, voice);
+            })
+            .ok();
+    }
+
+    fn open_voice(&self, voice: Voice, events: SttEvents) -> Box<dyn SttSession> {
+        let (sender, receiver) = channel();
+        let (cell, source) = (self.models[voice.index()].clone(), self.source.clone());
+        let spawned =
+            std::thread::Builder::new().name("yozma-tinyasr".into()).spawn(move || listen(&cell, &source, voice, &receiver, &events));
+        if let Err(error) = spawned {
+            log::error!("tinyasr: no thread: {error}");
+        }
+        Box::new(LocalSession { sender: Some(sender) })
+    }
+}
+
+fn models<'a>(
+    cell: &'a OnceLock<Result<tinyasr::Models, String>>,
+    source: &ModelSource,
+    voice: Voice,
+) -> &'a Result<tinyasr::Models, String> {
+    cell.get_or_init(|| {
+        let loaded = source.load(voice);
+        if let Err(error) = &loaded {
+            log::error!("tinyasr: {error}");
+        }
+        loaded
+    })
+}
+
+enum Message {
+    Audio(Vec<f32>),
+    Finish,
+}
+
+struct LocalSession {
+    sender: Option<Sender<Message>>,
+}
+
+impl SttSession for LocalSession {
+    fn push(&mut self, samples: &[i16]) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Message::Audio(samples.iter().map(|&sample| f32::from(sample) / 32_768.0).collect()));
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(Message::Finish);
+        }
+    }
+}
+
+fn failed(events: &SttEvents, detail: impl Into<String>) {
+    // The engine still holds the audio and sends it to the backend.
+    events(SttEvent::Failed(SttFailure { code: ErrorCode::SttFailed, try_fallback: true, detail: detail.into() }));
+}
+
+/// One dictation, on its own thread: words are worked out while the person is still speaking,
+/// so little is left to do once they let go.
+fn listen(
+    cell: &OnceLock<Result<tinyasr::Models, String>>,
+    source: &ModelSource,
+    voice: Voice,
+    audio: &Receiver<Message>,
+    events: &SttEvents,
+) {
+    let models = match models(cell, source, voice) {
+        Ok(models) => models,
+        Err(error) => return failed(events, format!("tinyasr: {error}")),
+    };
+    events(SttEvent::Ready);
+    let started = Instant::now();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let options = tinyasr::Options {
+            clock: Some(Box::new(move || started.elapsed().as_secs_f64())),
+            low_cpu: threads() <= 2,
+            ..Default::default()
+        };
+        let mut session = tinyasr::Session::new(models, voice.languages(), options);
+        let mut words = Vec::new();
+        let mut seconds = 0.0;
+        loop {
+            match audio.recv() {
+                Ok(Message::Audio(samples)) => {
+                    seconds += samples.len() as f64 / f64::from(tinyasr::SAMPLE_RATE);
+                    take(session.push(&samples), &mut words);
+                }
+                Ok(Message::Finish) => {
+                    let finishing = Instant::now();
+                    take(session.finish(), &mut words);
+                    // Never the words: only how long it took.
+                    log::info!("tinyasr: {seconds:.1} s of audio, {} ms after the key", finishing.elapsed().as_millis());
+                    return Some(words);
+                }
+                // Abandoned: nobody wants the text.
+                Err(_) => return None,
+            }
+        }
+    }));
+    match outcome {
+        Ok(Some(words)) => events(SttEvent::Final(text_of(&words, voice))),
+        Ok(None) => {}
+        Err(_) => failed(events, "tinyasr stopped on an internal error"),
+    }
+}
+
+fn take(events: Vec<tinyasr::Event>, words: &mut Vec<tinyasr::Word>) {
+    for event in events {
+        match event {
+            tinyasr::Event::Commit(more) => words.extend(more),
+            tinyasr::Event::Replace(all) => *words = all,
+            _ => {}
+        }
+    }
+}
+
+/// The Uzbek model writes the 2026 alphabet. The text layer works from the 1995 spelling (the
+/// dictionary keys and the Cyrillic conversion use it), as it gets from the backend's models,
+/// and puts the person's chosen alphabet back at the end. Russian and English pass as they are.
+fn text_of(words: &[tinyasr::Word], voice: Voice) -> String {
+    let mut text = String::new();
+    for word in words {
+        if !text.is_empty() && !word.join {
+            text.push(' ');
+        }
+        text.push_str(&word.text);
+    }
+    match voice {
+        Voice::Uzbek => yozma_text::new_to_legacy_latin(&text, yozma_text::ApostropheStyle::Official),
+        Voice::Russian => text,
+    }
+}
+
+/// Whether this account may dictate on the device: it is signed in. The backend's word limit is
+/// not asked, because dictation heard here costs the backend nothing.
+#[derive(Clone)]
+pub struct Gate {
+    signed_in: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl Gate {
+    pub fn new(signed_in: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self { signed_in: Arc::new(signed_in) }
+    }
+
+    fn allowed(&self) -> bool {
+        (self.signed_in)()
+    }
+}
+
+/// The provider name dictations heard on the device are recorded under. The store does not report
+/// their words to the backend, so they never count toward a plan's word limit.
+pub const PROVIDER: &str = "tinyasr";
+
+/// On the device whenever the setting's voice has a model and the account is signed in; the
+/// backend's route as before otherwise. A local dictation that fails asks for the engine's
+/// fallback, which is the backend, so the backend is the backup. The app puts one in front of each
+/// backend route (Uzbek and Russian), all sharing one [`TinyAsr`].
+pub struct LocalFirst {
+    local: Arc<TinyAsr>,
+    /// The voice this route is for. Each dictation still goes by its own setting.
+    voice: Voice,
+    backend: Arc<dyn SttProvider>,
+    gate: Gate,
+}
+
+impl LocalFirst {
+    pub fn new(local: Arc<TinyAsr>, voice: Voice, backend: Arc<dyn SttProvider>, gate: Gate) -> Self {
+        Self { local, voice, backend, gate }
+    }
+
+    fn here(&self, voice: Voice) -> bool {
+        self.gate.allowed() && self.local.usable(voice)
+    }
+}
+
+impl SttProvider for LocalFirst {
+    /// Asked just before each dictation opens, so the history says who heard it.
+    fn name(&self) -> &str {
+        if self.here(self.voice) { PROVIDER } else { self.backend.name() }
+    }
+
+    fn model(&self) -> &str {
+        if !self.here(self.voice) {
+            return self.backend.model();
+        }
+        match self.voice {
+            Voice::Uzbek => "uz",
+            Voice::Russian => "en-ru-uk",
+        }
+    }
+
+    fn prepare(&self) {
+        self.local.prepare_voice(self.voice);
+        self.backend.prepare();
+    }
+
+    fn open(&self, request: SttRequest, events: SttEvents) -> Box<dyn SttSession> {
+        match Voice::of(&request).filter(|&voice| self.here(voice)) {
+            Some(voice) => self.local.open_voice(voice, events),
+            None => self.backend.open(request, events),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use yozma_core::fake::FakeStt;
+
+    fn word(text: &str, join: bool) -> tinyasr::Word {
+        tinyasr::Word { text: text.into(), start: 0.0, end: 0.0, join }
+    }
+
+    #[test]
+    fn words_become_the_1995_spelling_the_text_layer_expects() {
+        let words = [word("Bugun", false), word("şaharga", false), word("boramiz", false), word(".", true)];
+        assert_eq!(text_of(&words, Voice::Uzbek), "Bugun shaharga boramiz.");
+        assert_eq!(text_of(&[word("Öqituvçi", false), word("keldi.", false)], Voice::Uzbek), "Oʻqituvchi keldi.");
+    }
+
+    #[test]
+    fn russian_passes_as_it_is() {
+        assert_eq!(text_of(&[word("Привет", false), word(",", true), word("мир", false)], Voice::Russian), "Привет, мир");
+    }
+
+    #[test]
+    fn the_setting_picks_the_voice() {
+        let request =
+            |hints: &[&str]| SttRequest { language_hints: hints.iter().map(ToString::to_string).collect(), ..SttRequest::default() };
+        assert_eq!(Voice::of(&request(&["uz-UZ", "en-US"])), Some(Voice::Uzbek));
+        assert_eq!(Voice::of(&request(&["ru-RU", "en-US"])), Some(Voice::Russian));
+        assert_eq!(Voice::of(&request(&[])), Some(Voice::Uzbek));
+        assert_eq!(Voice::of(&request(&["en-US"])), None);
+    }
+
+    #[test]
+    fn replace_takes_the_place_of_everything_committed() {
+        let mut words = vec![word("a", false)];
+        take(vec![tinyasr::Event::Commit(vec![word("b", false)]), tinyasr::Event::Replace(vec![word("c", false)])], &mut words);
+        assert_eq!(words, [word("c", false)]);
+    }
+
+    fn heard(provider: &dyn SttProvider, hints: &[&str]) -> Vec<SttEvent> {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sink = log.clone();
+        let request = SttRequest { language_hints: hints.iter().map(ToString::to_string).collect(), ..SttRequest::default() };
+        let mut session = provider.open(request, Arc::new(move |event| sink.lock().unwrap().push(event)));
+        session.push(&[0; 16_000]);
+        session.finish();
+        for _ in 0..1_000 {
+            if log.lock().unwrap().iter().any(|event| matches!(event, SttEvent::Final(_) | SttEvent::Failed(_))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        log.lock().unwrap().clone()
+    }
+
+    fn missing() -> Arc<TinyAsr> {
+        Arc::new(TinyAsr::new(ModelSource::Folder(PathBuf::from("/nowhere/at/all"))))
+    }
+
+    /// A folder whose model files are there but are not models.
+    fn broken() -> Arc<TinyAsr> {
+        let dir = std::env::temp_dir().join(format!("yozma-local-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["uz.tzf", "en-ru-uk.tzf", "silero_vad.onnx"] {
+            std::fs::write(dir.join(name), b"not a model").unwrap();
+        }
+        Arc::new(TinyAsr::new(ModelSource::Folder(dir)))
+    }
+
+    #[test]
+    fn signed_out_the_backend_hears_and_is_named() {
+        let provider = LocalFirst::new(broken(), Voice::Uzbek, Arc::new(FakeStt::text("bulutdan")), Gate::new(|| false));
+        assert_eq!(provider.name(), "fake");
+        assert!(heard(&provider, &["uz-UZ"]).contains(&SttEvent::Final("bulutdan".into())));
+    }
+
+    #[test]
+    fn a_voice_without_a_model_stays_with_the_backend() {
+        let provider = LocalFirst::new(missing(), Voice::Russian, Arc::new(FakeStt::text("из облака")), Gate::new(|| true));
+        assert_eq!(provider.name(), "fake");
+        assert!(heard(&provider, &["ru-RU"]).contains(&SttEvent::Final("из облака".into())));
+    }
+
+    #[test]
+    fn a_setting_the_device_does_not_hear_stays_with_the_backend() {
+        let provider = LocalFirst::new(broken(), Voice::Uzbek, Arc::new(FakeStt::text("from the cloud")), Gate::new(|| true));
+        assert!(heard(&provider, &["en-US"]).contains(&SttEvent::Final("from the cloud".into())));
+    }
+
+    #[test]
+    fn a_model_that_will_not_load_asks_for_the_backend_then_steps_aside() {
+        let provider = LocalFirst::new(broken(), Voice::Russian, Arc::new(FakeStt::text("из облака")), Gate::new(|| true));
+        assert_eq!(provider.name(), PROVIDER);
+        let first = heard(&provider, &["ru-RU"]);
+        assert!(first.iter().any(|event| matches!(event, SttEvent::Failed(SttFailure { try_fallback: true, .. }))), "{first:?}");
+        assert_eq!(provider.name(), "fake");
+        assert!(heard(&provider, &["ru-RU"]).contains(&SttEvent::Final("из облака".into())));
+    }
+
+    #[cfg(embedded_model)]
+    #[test]
+    fn signed_in_the_device_hears_without_the_backend() {
+        let backend = Arc::new(FakeStt::text("bulutdan"));
+        let provider = LocalFirst::new(Arc::new(TinyAsr::new(ModelSource::Embedded)), Voice::Uzbek, backend.clone(), Gate::new(|| true));
+        assert_eq!(provider.name(), PROVIDER);
+        let events = heard(&provider, &["uz-UZ", "en-US"]);
+        assert!(events.iter().any(|event| matches!(event, SttEvent::Final(text) if text != "bulutdan")), "{events:?}");
+        assert_eq!(backend.received_samples.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+}

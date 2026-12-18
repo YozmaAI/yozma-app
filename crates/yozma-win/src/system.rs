@@ -1,0 +1,135 @@
+//! Small things the app asks of Windows.
+
+use std::path::Path;
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW,
+    RegSetValueExW,
+};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL};
+use windows::core::{HSTRING, PCWSTR, w};
+
+/// Opens a settings page such as `ms-settings:privacy-microphone`, or the default browser.
+pub const MIC_SETTINGS: &str = "ms-settings:privacy-microphone";
+pub const SOUND_SETTINGS: &str = "ms-settings:sound";
+pub const KEYBOARD_SETTINGS: &str = "ms-settings:typing";
+
+/// Only a Mac has a key that does something of its own when let go.
+pub fn fn_key_is_free() -> bool {
+    true
+}
+
+pub fn open_uri(uri: &str) {
+    unsafe {
+        ShellExecuteW(None, w!("open"), &HSTRING::from(uri), None, None, SW_SHOWNORMAL);
+    }
+}
+
+fn set_registry_value(subkey: &str, name: Option<&str>, value: &str) -> windows::core::Result<()> {
+    let mut key = HKEY::default();
+    unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(subkey),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut key,
+            None,
+        )
+        .ok()?;
+    }
+    let data: Vec<u8> = value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    let name = name.map(HSTRING::from);
+    let name = name.as_ref().map_or(PCWSTR::null(), |name| PCWSTR(name.as_ptr()));
+    let result = unsafe { RegSetValueExW(key, name, None, REG_SZ, Some(&data)) };
+    let _ = unsafe { RegCloseKey(key) };
+    result.ok()
+}
+
+/// Makes Windows hand `scheme://...` links to this program. Per user, so no administrator rights.
+pub fn register_url_scheme(scheme: &str, description: &str, exe: &Path) -> windows::core::Result<()> {
+    let root = format!(r"Software\Classes\{scheme}");
+    set_registry_value(&root, None, &format!("URL:{description}"))?;
+    set_registry_value(&root, Some("URL Protocol"), "")?;
+    set_registry_value(&format!(r"{root}\shell\open\command"), None, &format!("\"{}\" \"%1\"", exe.display()))
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// Starts this program when this person signs in to Windows. Per user, as with the link above.
+pub fn set_run_at_login(name: &str, exe: Option<&Path>) -> windows::core::Result<()> {
+    match exe {
+        Some(exe) => set_registry_value(RUN_KEY, Some(name), &format!("\"{}\"", exe.display())),
+        // Already gone counts as done: the setting asked for it to be gone.
+        None => {
+            let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), &HSTRING::from(name)) };
+            Ok(())
+        }
+    }
+}
+
+/// For failures before any of our own UI exists.
+pub fn show_error(title: &str, text: &str) {
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OK | MB_ICONERROR);
+    }
+}
+
+/// Held for the life of the app. Two hooks fighting over Caps Lock would break both.
+pub struct SingleInstance(HANDLE);
+
+impl SingleInstance {
+    /// `None` when another instance already holds the name.
+    pub fn acquire(name: &str) -> Option<Self> {
+        let handle = unsafe { CreateMutexW(None, false, &HSTRING::from(name)) }.ok()?;
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            let _ = unsafe { CloseHandle(handle) };
+            return None;
+        }
+        Some(Self(handle))
+    }
+}
+
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+// SAFETY: a mutex handle may be held and closed from any thread.
+unsafe impl Send for SingleInstance {}
+unsafe impl Sync for SingleInstance {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn query(key: &str) -> String {
+        let output = Command::new("reg").args(["query", key]).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).to_string()
+    }
+
+    #[test]
+    fn a_url_scheme_is_registered_for_this_user_with_the_program_quoted() {
+        // Its own scheme, removed again: the real `yozma` entry is not touched.
+        let scheme = format!("yozma-test-{}", std::process::id());
+        let root = format!(r"HKCU\Software\Classes\{scheme}");
+        let exe = Path::new(r"C:\Program Files\Yozma Test\yozma.exe");
+        register_url_scheme(&scheme, "Yozma test", exe).unwrap();
+
+        let top = query(&root);
+        let command = query(&format!(r"{root}\shell\open\command"));
+        let _ = Command::new("reg").args(["delete", &root, "/f"]).output();
+
+        assert!(top.contains("URL:Yozma test"), "{top}");
+        assert!(top.contains("URL Protocol"), "{top}");
+        assert!(command.contains(r#""C:\Program Files\Yozma Test\yozma.exe" "%1""#), "{command}");
+        assert!(query(&root).is_empty(), "cleaned up");
+    }
+}

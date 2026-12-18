@@ -1,0 +1,67 @@
+# Yozma
+
+**Yozma. Gapir.** Istalgan ilovada tugmani bosib gapiring, matn kursor turgan joyda paydo bo'ladi. O'zbek, rus va ingliz tillari, lotin yoki kirill yozuvi. Windows va macOS uchun desktop ilova, Android uchun alohida ilova.
+
+Sayt: [yozma.app](https://yozma.app)
+
+Bu repozitoriyada faqat ilovaning kodi bor. Server qismi bu yerda emas.
+
+## Tuzilishi
+
+| Papka | Vazifasi |
+|---|---|
+| `apps/desktop` | Tauri 2 ilova (Windows, macOS): tray va Hub oynasi |
+| `apps/android` | Android ilova (Kotlin). Rust yadrosi `crates/yozma-mobile` orqali ulanadi |
+| `crates/yozma-app` | Ilovaning hamma qismini birlashtiradi |
+| `crates/yozma-local` | Qurilmaning o'zida nutqni matnga aylantirish ([tinyasr](https://github.com/dkaraush/tinyasr)) |
+| `crates/yozma-cloud` | Serverga ulanish: kirish, tokenlar, zaxira yo'l |
+| `crates/yozma-core` | OS'siz yadro: sessiya holati, xatolar |
+| `crates/yozma-audio` | Mikrofon, 16 kHz, faqat xotirada |
+| `crates/yozma-stt` | Bulutdagi nutq provayderlari (zaxira yo'l) |
+| `crates/yozma-store` | Lokal SQLite: sessiyalar, shifrlangan matnlar, lug'at, sozlamalar |
+| `crates/yozma-bar` | Native Yozma Bar (Windows'da Direct2D, macOS'da AppKit) |
+| `crates/yozma-text` | O'zbek matn yadrosi: transliteratsiya, yangi alifbo, aralash gaplar |
+| `crates/yozma-win` | OS qatlami: tugmalar, klaviatura, xavfsiz matn kiritish |
+| `crates/yozma-mobile` | Android ilovasining Rust yadroga kirish yo'li (UniFFI) |
+| `packages/shared` | Tariflar va limitlar |
+
+## Talablar
+
+- Windows 10/11 yoki macOS 11+
+- Node.js 24+, pnpm
+- Rust (stable). Windows'da Microsoft C++ Build Tools
+
+## Yig'ish
+
+```bash
+pnpm install
+pnpm --filter @yozma/desktop build
+cargo run -p yozma-desktop -- --hub
+```
+
+Qurilmadagi nutq modeli bilan yig'ish uchun tinyasr modellarini (`uz.tzf`, `en-ru-uk.tzf`, `silero_vad.onnx`) [tinyasr repozitoriyasidan](https://github.com/dkaraush/tinyasr/tree/main/models) yuklab, ochib, papkasini `YOZMA_TINYASR_DIR` ga yozing:
+
+```bash
+YOZMA_TINYASR_DIR=/yol/modellar cargo build -p yozma-desktop --features local-stt
+```
+
+Debug build shu kompyuterdagi serverga (`http://127.0.0.1:8787`), release build `api.yozma.app` ga ulanadi. Yig'ishda berilgan `YOZMA_API_URL` ikkalasining o'rnini bosadi.
+
+Android: `apps/android/build.ps1` (Android SDK, JDK 21 va `cargo-ndk` kerak).
+
+## Testlar
+
+```bash
+cargo test --workspace
+pnpm -r run test
+```
+
+## Maxfiylik tamoyillari
+
+- Mikrofon faqat tugma bosilganda ochiq.
+- Audio diskka yozilmaydi va ish tugagach xotiradan tozalanadi.
+- Parol maydoniga matn hech qachon kiritilmaydi.
+
+## Litsenziya
+
+Yozma ilovasi [GNU GPL v3.0 yoki keyingi versiya](LICENSE) asosida tarqatiladi. Uchinchi tomon qismlari: [NOTICE.md](NOTICE.md).

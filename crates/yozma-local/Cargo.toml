@@ -1,0 +1,19 @@
+[package]
+name = "yozma-local"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Test only: Uzbek speech to text on the device with tinyasr (GPL-3.0), the cloud as the way out"
+
+# tinyasr and its models are GPL-3.0-or-later. Shipping an app built with this crate means
+# opening that app's source, so only test builds turn it on (the `local-stt` features of
+# yozma-app and yozma-mobile). Nothing ordinary depends on it.
+[dependencies]
+log = "0.4"
+tinyasr = "=0.1.0"
+yozma-core = { path = "../yozma-core" }
+yozma-text = { path = "../yozma-text" }
+
+[lints]
+workspace = true

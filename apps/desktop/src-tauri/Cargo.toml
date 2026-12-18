@@ -1,0 +1,32 @@
+[package]
+name = "yozma-desktop"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Yozma for Windows: the tray app and the Hub window around the dictation core"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-updater = "2"
+yozma-app = { path = "../../../crates/yozma-app" }
+yozma-core = { path = "../../../crates/yozma-core" }
+yozma-store = { path = "../../../crates/yozma-store" }
+yozma-text = { path = "../../../crates/yozma-text" }
+yozma-win = { path = "../../../crates/yozma-win" }
+
+[features]
+# Lets a release build take test audio and fake speech from the environment, for measuring.
+# Debug builds always can; ordinary release builds never can.
+dev-sources = []
+# Uzbek speech to text on the computer with tinyasr (GPL-3.0). Test builds only: see yozma-local.
+local-stt = ["yozma-app/local-stt"]
+
+[lints]
+workspace = true
