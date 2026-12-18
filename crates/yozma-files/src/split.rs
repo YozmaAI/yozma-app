@@ -68,7 +68,9 @@ impl Cutter {
 /// The middle of the quietest frame; of equally quiet ones the last, so parts stay long.
 fn quietest(window: &[i16]) -> Option<usize> {
     window
-        .chunks_exact(FRAME)
+        .as_chunks::<FRAME>()
+        .0
+        .iter()
         .enumerate()
         .map(|(index, frame)| (frame.iter().map(|&sample| i64::from(sample).pow(2)).sum::<i64>(), index))
         .min_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)))
