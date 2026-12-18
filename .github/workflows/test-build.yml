@@ -37,6 +37,9 @@ jobs:
         with:
           key: test-build-checks
       - run: pnpm install --frozen-lockfile
+      # The cloud crate's tests read audio through yozma-audio, which needs ALSA's headers on Linux.
+      - name: ALSA headers
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
       - name: Hub types and tests
         working-directory: apps/desktop
         run: pnpm exec tsc --noEmit && pnpm exec vitest run
