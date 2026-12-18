@@ -6127,6 +6127,7 @@ dependencies = [
  "uniffi",
  "yozma-cloud",
  "yozma-core",
+ "yozma-files",
  "yozma-store",
  "yozma-text",
 ]
