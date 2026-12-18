@@ -110,7 +110,8 @@ fun DictionaryTab(state: AppState, actions: Actions) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         item {
             TabBanner(R.drawable.art_banner_dictionary, t("tab.dictionary"), t("dict.explain"))
-            if (limit != null) {
+            // Far below the limit the count is only noise.
+            if (limit != null && own.size * 2 >= limit) {
                 Text(t("dict.count", own.size, limit), style = Yozma.Small, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
             }
             if (full) {

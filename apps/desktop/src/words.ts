@@ -22,6 +22,11 @@ export function dictionaryIsFull(count: number, limit: number | null): boolean {
   return limit !== null && count >= limit;
 }
 
+/** The count is worth showing once half the plan's limit is used: far below it, it is only noise. */
+export function showDictionaryCount(count: number, limit: number | null): limit is number {
+  return limit !== null && count * 2 >= limit;
+}
+
 export interface ImportedWord {
   term: string;
   soundsLike: string[];

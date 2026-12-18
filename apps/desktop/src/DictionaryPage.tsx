@@ -5,7 +5,7 @@ import { Art } from "./Art";
 import { PageHead } from "./PageHead";
 import { type DictionaryWord, copyText, dictionaryAdd, dictionaryDelete, dictionaryImport, dictionaryList } from "./api";
 import { useT } from "./i18n";
-import { dictionaryIsFull, exportWords, isDictionaryFull } from "./words";
+import { dictionaryIsFull, exportWords, isDictionaryFull, showDictionaryCount } from "./words";
 import { useLibraryChanges } from "./library-events";
 
 /** Shown on the empty banner as examples. The ready-made list works inside and is never listed. */
@@ -81,7 +81,7 @@ export function DictionaryPage({ onPlans }: { onPlans: () => void }) {
       </PageHead>
       <div className="tabs">
         <span className="overline">{t("words.yours")}</span>
-        {limit !== null && <span className="muted">{t("words.count", { count: personal.length, limit })}</span>}
+        {showDictionaryCount(personal.length, limit) && <span className="muted">{t("words.count", { count: personal.length, limit })}</span>}
         <div className="tabs-extra">
           {searching ? (
             <input

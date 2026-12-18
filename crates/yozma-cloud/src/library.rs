@@ -305,7 +305,7 @@ impl LibrarySync {
     pub fn start(runtime: &Handle, cloud: Arc<Cloud>, store: Arc<dyn LibraryStore>, on_pulled: impl Fn() + Send + Sync + 'static) -> Self {
         // The dictionary's size follows the plan, on the phone and the computer alike.
         let capped = store.clone();
-        cloud.on_access(move |access| capped.set_dictionary_cap(access.dictionary_words));
+        cloud.on_account(move |account| capped.set_dictionary_cap(account.dictionary_limit()));
         let sync = Self(Arc::new(Inner {
             cloud,
             store,

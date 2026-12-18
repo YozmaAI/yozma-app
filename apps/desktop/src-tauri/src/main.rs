@@ -254,7 +254,7 @@ impl From<Account> for AccountDto {
             update_required: account.update_required,
             waitlist_position: account.waitlist.map(|place| place.position),
             onboarded_desktop: account.onboarded.desktop,
-            dictionary_words: account.access.dictionary_words,
+            dictionary_words: account.entitlements.and_then(|entitlements| entitlements.limits.dictionary_terms),
         }
     }
 }
