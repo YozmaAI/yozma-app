@@ -150,6 +150,10 @@ pub struct Access {
     /// Missing from a backend older than its own model, which means no.
     #[serde(default, rename = "fileFirst")]
     pub file_first: bool,
+    /// How many words of their own the plan keeps in the dictionary. `None`, or missing from an
+    /// older backend, is no limit.
+    #[serde(default, rename = "dictionaryWords")]
+    pub dictionary_words: Option<u32>,
 }
 
 fn is_free_tier<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
@@ -322,7 +326,7 @@ pub struct Cloud {
     /// Set by signing out here: the next sign-in skips the browser's yozma.app session, because
     /// someone who just signed out may want another account.
     pub(crate) skip_site_session: std::sync::atomic::AtomicBool,
-    access_listener: Mutex<Option<AccessListener>>,
+    access_listeners: Mutex<Vec<AccessListener>>,
 }
 
 impl std::fmt::Debug for Cloud {
@@ -354,7 +358,7 @@ impl Cloud {
             access: tokio::sync::Mutex::new(None),
             pending_login: Mutex::new(None),
             skip_site_session: std::sync::atomic::AtomicBool::new(false),
-            access_listener: Mutex::new(None),
+            access_listeners: Mutex::new(Vec::new()),
         }))
     }
 
@@ -362,13 +366,13 @@ impl Cloud {
         self.credentials.load().is_some()
     }
 
-    /// Called whenever the backend says which tier this account is on.
+    /// Called whenever the backend says which tier this account is on. Each listener is kept.
     pub fn on_access(&self, listener: impl Fn(Access) + Send + Sync + 'static) {
-        *self.access_listener.lock().unwrap() = Some(Box::new(listener));
+        self.access_listeners.lock().unwrap().push(Box::new(listener));
     }
 
     pub(crate) fn tell_access(&self, access: Access) {
-        if let Some(listener) = self.access_listener.lock().unwrap().as_ref() {
+        for listener in self.access_listeners.lock().unwrap().iter() {
             listener(access);
         }
     }

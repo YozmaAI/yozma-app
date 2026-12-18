@@ -519,6 +519,24 @@ async fn the_profile_is_read_and_tells_the_tier() {
 }
 
 #[tokio::test]
+async fn the_dictionary_limit_comes_with_the_tier_and_every_listener_hears_it() {
+    let refresh = pair("a", "r2");
+    let mut profile: serde_json::Value = serde_json::from_str(ACCOUNT).unwrap();
+    profile["access"]["dictionaryWords"] = 50.into();
+    let profile = profile.to_string();
+    let (url, _, _) = backend(vec![(200, &refresh), (200, &profile), (200, ACCOUNT)]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    for name in ["sync", "speech"] {
+        let log = heard.clone();
+        cloud.on_access(move |access| log.lock().unwrap().push((name, access.dictionary_words)));
+    }
+    assert_eq!(cloud.account().await.unwrap().access.dictionary_words, Some(50));
+    assert_eq!(cloud.account().await.unwrap().access.dictionary_words, None, "an older backend sets no limit");
+    assert_eq!(*heard.lock().unwrap(), [("sync", Some(50)), ("speech", Some(50)), ("sync", None), ("speech", None)]);
+}
+
+#[tokio::test]
 async fn runpay_is_independent_of_legacy_payments_and_uses_the_order_endpoint() {
     let refresh = pair("a", "r2");
     let mut profile: serde_json::Value = serde_json::from_str(ACCOUNT).unwrap();

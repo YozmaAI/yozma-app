@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DictionaryWord } from "./api";
-import { exportWords, parseWords } from "./words";
+import { dictionaryIsFull, exportWords, isDictionaryFull, parseWords } from "./words";
 
 const word = (term: string, soundsLike: string[] = []): DictionaryWord => ({ term, soundsLike, source: "user" });
 
@@ -19,5 +19,20 @@ describe("a word list", () => {
       { term: "Uzum", soundsLike: [] },
       { term: "Humo", soundsLike: ["humo", "xumo"] },
     ]);
+  });
+});
+
+describe("the dictionary limit", () => {
+  it("is full only when a limit is set and reached", () => {
+    expect(dictionaryIsFull(49, 50)).toBe(false);
+    expect(dictionaryIsFull(50, 50)).toBe(true);
+    expect(dictionaryIsFull(80, 50)).toBe(true);
+    expect(dictionaryIsFull(5_000, null)).toBe(false);
+  });
+
+  it("tells a full dictionary apart from a bad word", () => {
+    expect(isDictionaryFull("DICTIONARY_FULL")).toBe(true);
+    expect(isDictionaryFull(new Error("DICTIONARY_FULL"))).toBe(true);
+    expect(isDictionaryFull("invalid dictionary term")).toBe(false);
   });
 });
