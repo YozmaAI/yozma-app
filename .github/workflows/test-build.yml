@@ -4,13 +4,14 @@
 # replace itself with the live version, and the Android one installs beside the site's copy as
 # "Yozma sinov" (its own package name, the runner's debug key).
 #
-# Runs on a push to a plus/ branch that has this file, or from the Actions tab.
+# Runs on a push to a plus/ branch that has this file, on a pull request, or from the Actions tab.
 name: Test build
 
 on:
   workflow_dispatch:
   push:
     branches: ["plus/**"]
+  pull_request:
 
 concurrency:
   group: test-build-${{ github.ref }}
