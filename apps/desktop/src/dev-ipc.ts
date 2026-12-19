@@ -8,7 +8,8 @@
 //   http://localhost:1420/?locale=ru&theme=dark
 //   http://localhost:1420/?page=settings&section=system    or account, or privacy
 //   http://localhost:1420/?firstuse         the sheet after setup
-//   http://localhost:1420/?page=insights    or dictionary, snippets, notes, transforms
+//   http://localhost:1420/?page=insights    or dictionary, snippets, notes, files, transforms
+//   http://localhost:1420/?page=files&files=plus   files on Plus (=free for the locked page, =fail for an error)
 //   http://localhost:1420/?page=dictionary&words   with some of one's own words
 //   http://localhost:1420/?invite           the invite window, as on a first visit (&trial for the Plus week)
 
@@ -52,10 +53,14 @@ const state: Settings = {
   style_work: "formal",
   style_email: "formal",
   style_other: "formal",
+  style_own: "",
   cleanup: "light",
   transforms_enabled: "on",
   transform_auto: "",
   onboarded: !query.has("setup"),
+  live_text: "on",
+  speech_engine: "device",
+  on_device: query.has("ondevice"),
 };
 
 let signedIn = !query.has("signedout");
@@ -177,6 +182,14 @@ if (query.has("out")) {
   const limit = plan === "plus" ? 12_000 : plan === "pro" ? 30_000 : 1000;
   Object.assign(profile, { plan, usedWords: limit, limitWords: limit, period: plan === "free" ? "week" : "plan" });
 }
+// `?dictfull` has a plan that keeps three words of one's own, so the dictionary fills up quickly.
+if (query.has("dictfull")) Object.assign(profile, { dictionaryWords: 3 });
+// `?files=plus` has files with 4 hours left, `?files=free` the page locked, `?files=fail` a part failing.
+const files = query.get("files");
+if (files !== null) Object.assign(profile, { files: files !== "free", fileSecondsLeft: files === "free" ? 0 : 4 * 3600 });
+// `?sync=on` shows the history sync on with a device waiting, `?sync=waiting` this computer
+// waiting, `?sync=off` off, `?sync=free` locked to Plus and Pro.
+const sync = query.get("sync");
 // `?waiting` has the account in line, twelfth.
 if (query.has("waiting")) Object.assign(profile, { waitlistPosition: 12, allowed: false });
 // `?notice` has the owner's maintenance note up and this copy too old.
@@ -262,6 +275,9 @@ mockIPC((command, args) => {
     case "dictionary_list":
       return dictionary;
     case "dictionary_add":
+      if (profile.dictionaryWords != null && dictionary.filter((word) => word.source !== "seed").length >= profile.dictionaryWords) {
+        throw new Error("DICTIONARY_FULL");
+      }
       dictionary = [{ term: (args as { term: string }).term, soundsLike: (args as { soundsLike: string[] }).soundsLike, source: "user" }, ...dictionary];
       return undefined;
     case "dictionary_delete":
@@ -382,6 +398,34 @@ mockIPC((command, args) => {
     }
     case "plugin:app|version":
       return "0.3.2";
+    case "file_transcribe_path":
+    case "file_transcribe_bytes":
+      return new Promise((resolve, reject) =>
+        setTimeout(() => {
+          if (files === "fail") reject({ code: "offline", text: "Assalomu alaykum, bugungi uçraşuv", seconds: 0, left: 0 });
+          else resolve({ text: "Assalomu alaykum. Bugungi uçraşuvda yangi tariflarni muhokama qildik.", seconds: 42, secondsLeft: 4 * 3600 - 42 });
+        }, 1500),
+      );
+    case "history_sync":
+      if (sync === null) throw "signed_out";
+      return {
+        state: sync === "free" ? "not_on_plan" : sync === "waiting" ? "waiting" : sync === "on" ? "on" : "off",
+        code: sync === "waiting" ? "482913" : null,
+        waiting: sync === "on" ? [{ deviceId: "d-2", platform: "android", registeredAt: now }] : [],
+        recovery: true,
+        items: 1284,
+        limitItems: 10000,
+      };
+    case "history_sync_on":
+      return { kind: "first", recoveryCode: "K7M2-QXAB-4ZTR-9PLW-HN3C-E6YD-RU5S-VB2F", code: null };
+    case "history_sync_new_code":
+      return "TQ4M-8XNA-WZ3K-P7RC-JD2E-5LHY-UB6V-SG9F";
+    case "history_sync_approve":
+    case "history_sync_recover":
+    case "history_sync_off":
+    case "history_sync_start_over":
+      return undefined;
+    case "file_cancel":
     case "copy_text":
     case "mic_test_start":
     case "mic_test_stop":

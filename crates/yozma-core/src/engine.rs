@@ -10,7 +10,7 @@ use crate::ports::{
 };
 use crate::record::{InsertMethod, InsertionAttempt, LatencyReport, SessionRecord, app_category};
 use crate::session::{Effect, Input, InsertResult, MIC_SILENCE_MS, Machine, Phase, SttRoute, Timer, Trigger};
-use crate::settings::{Cleanup, Settings, StyleGroup, style_group};
+use crate::settings::{Cleanup, Settings, SpeechEngine, StyleGroup, style_group};
 use crate::transforms::{Transform, TransformAction};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -197,16 +197,26 @@ fn primary_provider(deps: &Deps, settings: &Settings) -> Arc<dyn SttProvider> {
     }
 }
 
-/// What a dictation needs from a model, if anything. A transform someone asked for comes first.
-fn rewrite_task(settings: &Settings, transforms: &[Transform]) -> Option<RewriteTask> {
+/// What a dictation needs from a model, if anything. A transform someone asked for comes first,
+/// then their own style.
+fn rewrite_task(settings: &Settings, transforms: &[Transform], style: TextStyle) -> Option<RewriteTask> {
     if settings.transforms_enabled
         && let Some(TransformAction::Edit(task)) =
             transforms.iter().find(|transform| transform.key == settings.transform_auto).map(Transform::action)
     {
         return Some(task);
     }
+    if style == TextStyle::Own {
+        return Some(RewriteTask::Instruction(own_style_instruction(&settings.style_own)));
+    }
     // A style changes punctuation and capitals by rule, never words, so no style asks a model.
     (settings.cleanup == Cleanup::Medium).then_some(RewriteTask::Style("smooth"))
+}
+
+/// The person's own words for how their text should read, put to the model as a style rather than
+/// a one-off edit, so it keeps what was said and changes only how it reads.
+fn own_style_instruction(described: &str) -> String {
+    format!("Rewrite the text in this style, keeping its meaning, facts and language: {}", described.trim())
 }
 
 /// Sends text to a model on its own thread. Whichever comes first counts, the answer or the
@@ -243,6 +253,7 @@ impl Engine {
         let transforms = deps.store.transforms();
         deps.bar.set_locale(settings.locale);
         deps.bar.set_position(settings.bar_position, settings.bar_x);
+        deps.limits.choose_cloud(settings.speech_engine == SpeechEngine::Cloud);
         primary_provider(&deps, &settings).prepare();
         Self {
             machine: Machine::new(deps.fallback.is_some()),
@@ -405,6 +416,7 @@ impl Engine {
                 self.transforms = self.deps.store.transforms();
                 self.deps.bar.set_locale(self.settings.locale);
                 self.deps.bar.set_position(self.settings.bar_position, self.settings.bar_x);
+                self.deps.limits.choose_cloud(self.settings.speech_engine == SpeechEngine::Cloud);
                 primary_provider(&self.deps, &self.settings).prepare();
             }
             EngineEvent::Shutdown => {}
@@ -463,6 +475,15 @@ impl Engine {
                     current.record.final_text = Some(text);
                 }
                 self.persist(self.machine.phase());
+            }
+            SttEvent::Live(text) => {
+                // Only while the words are still coming: once the key is let go the bar shows
+                // the work being finished, and the final text is what lands.
+                let speaking = matches!(self.machine.phase(), Phase::Recording | Phase::Stopping);
+                if speaking && self.settings.live_text && self.deps.limits.live_text() {
+                    let shown = pipeline::preview(&self.after_what_was_kept(&text), self.context());
+                    self.deps.bar.live(&shown);
+                }
             }
             SttEvent::Kept { text, unsent } => {
                 self.kept_text = self.after_what_was_kept(&text);
@@ -658,13 +679,15 @@ impl Engine {
             mode: self.settings.stt_mode,
             // Only the broad kind, as in the history; the program's name never leaves.
             app: target.map(|target| app_category(&target.process_name)),
-            style: self.chosen_style().map(TextStyle::as_str),
+            // The own style is a rewrite after the words are in, so speech hears it as Formal.
+            style: self.chosen_style().map(|style| if style == TextStyle::Own { TextStyle::Formal } else { style }.as_str()),
         };
         self.stt = Some(provider.open(request, events));
     }
 
     /// Styles are for Plus and Pro: `None` on Free, whatever was chosen. "Official" rewrote words
     /// through a model, which Yozma no longer does, so a choice left over from it counts as Formal.
+    /// So does the own style while nothing is written for it.
     fn chosen_style(&self) -> Option<TextStyle> {
         if !self.deps.limits.paid() {
             return None;
@@ -672,6 +695,7 @@ impl Engine {
         let target = self.current.as_ref().and_then(|current| current.target.as_ref());
         Some(match self.settings.style_for(target.map_or(StyleGroup::Other, |target| style_group(&target.process_name))) {
             TextStyle::Official => TextStyle::Formal,
+            TextStyle::Own if self.settings.style_own.trim().is_empty() => TextStyle::Formal,
             style => style,
         })
     }
@@ -700,7 +724,7 @@ impl Engine {
             current.record.raw = Some(raw);
             current.record.normalized = Some(processed.normalized.clone());
         }
-        let task = rewrite_task(&self.settings, &self.transforms).filter(|_| !processed.snippet_fired);
+        let task = rewrite_task(&self.settings, &self.transforms, self.style_now()).filter(|_| !processed.snippet_fired);
         let input = self.finish_text(processed.final_text);
         if let Some(current) = &mut self.current {
             current.record.dictionary_fixes = processed.dictionary_fixes;

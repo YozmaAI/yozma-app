@@ -32,6 +32,12 @@ pub enum ErrorKind {
     ReferralInvalid,
     /// Donating voices is switched off, or this person has not agreed to it.
     VoiceRefused,
+    /// The plan does not include this, such as files on Free.
+    PlanRequired,
+    /// Nothing there yet, such as a device's envelope before another device approved it.
+    NotFound,
+    /// Someone else was first, such as another device making the history's sync key.
+    Conflict,
     /// Anything else the backend or an odd response came up with.
     Server,
 }
@@ -75,6 +81,9 @@ impl CloudError {
             "PROMO_INVALID" => ErrorKind::PromoInvalid,
             "REFERRAL_INVALID" => ErrorKind::ReferralInvalid,
             "VOICE_DISABLED" | "CONSENT_REQUIRED" => ErrorKind::VoiceRefused,
+            "PLAN_REQUIRED" => ErrorKind::PlanRequired,
+            "NOT_FOUND" => ErrorKind::NotFound,
+            "CONFLICT" => ErrorKind::Conflict,
             _ => ErrorKind::Server,
         };
         Self::new(kind, format!("backend answered {status} {code}"))
@@ -103,10 +112,13 @@ impl CloudError {
             ErrorKind::QuotaExceeded => (ErrorCode::QuotaExceeded, false),
             ErrorKind::RateLimited => (ErrorCode::SttFailed, false),
             ErrorKind::SpeechTimeout => (ErrorCode::SttTimeout, true),
-            ErrorKind::SpeechFailed | ErrorKind::Server | ErrorKind::PromoInvalid | ErrorKind::ReferralInvalid => {
-                (ErrorCode::SttFailed, true)
-            }
-            ErrorKind::VoiceRefused => (ErrorCode::SttFailed, false),
+            ErrorKind::SpeechFailed
+            | ErrorKind::Server
+            | ErrorKind::PromoInvalid
+            | ErrorKind::ReferralInvalid
+            | ErrorKind::NotFound
+            | ErrorKind::Conflict => (ErrorCode::SttFailed, true),
+            ErrorKind::VoiceRefused | ErrorKind::PlanRequired => (ErrorCode::SttFailed, false),
         };
         SttFailure { code, try_fallback, detail: self.detail.clone() }
     }
@@ -150,6 +162,13 @@ pub struct Access {
     /// Missing from a backend older than its own model, which means no.
     #[serde(default, rename = "fileFirst")]
     pub file_first: bool,
+    /// Words shown while they are spoken. Missing from a backend older than the field, which
+    /// then means whatever marks a paid plan.
+    #[serde(default, rename = "liveText")]
+    pub live_text: Option<bool>,
+    /// The more accurate cloud model, with the device as its backup. Missing means paid.
+    #[serde(default, rename = "cloudSpeech")]
+    pub cloud_speech: Option<bool>,
 }
 
 fn is_free_tier<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
@@ -190,6 +209,74 @@ pub struct Account {
     /// which means nowhere as far as anyone can tell.
     #[serde(default)]
     pub onboarded: Onboarded,
+    /// What the plan opens beyond words, and its limits. Missing from a backend older than Plus,
+    /// or one that could not read them just then.
+    #[serde(default)]
+    pub entitlements: Option<Entitlements>,
+}
+
+/// What the plan opens beyond words (docs/api/plus-contract.md in the server's repository). Only
+/// the parts the app reads; the rest of the answer is ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+pub struct Entitlements {
+    #[serde(default)]
+    pub features: Features,
+    #[serde(default)]
+    pub limits: PlanLimits,
+    #[serde(default)]
+    pub usage: PlanUsage,
+}
+
+/// Each is false when the backend does not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Features {
+    #[serde(default)]
+    pub custom_styles: bool,
+    #[serde(default)]
+    pub files: bool,
+    #[serde(default)]
+    pub history_sync: bool,
+    #[serde(default)]
+    pub library_sync: bool,
+    #[serde(default)]
+    pub early_access: bool,
+}
+
+/// `None` is no limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanLimits {
+    #[serde(default)]
+    pub dictionary_terms: Option<u32>,
+    #[serde(default)]
+    pub file_seconds: Option<u64>,
+}
+
+/// What has been used of the limits this period. Zero when the backend does not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanUsage {
+    #[serde(default)]
+    pub file_seconds: u64,
+}
+
+impl Entitlements {
+    /// Seconds of files left this period. `None` is no limit; a plan without files has none left.
+    pub fn file_seconds_left(&self) -> Option<u64> {
+        if !self.features.files {
+            return Some(0);
+        }
+        self.limits.file_seconds.map(|limit| limit.saturating_sub(self.usage.file_seconds))
+    }
+}
+
+impl Account {
+    /// How many words of one's own the plan lets the dictionary hold. `None` is no limit, which is
+    /// also what a backend that does not say means.
+    pub fn dictionary_limit(&self) -> Option<u32> {
+        self.entitlements.and_then(|entitlements| entitlements.limits.dictionary_terms)
+    }
 }
 
 /// Each kind of device goes through the setup once per account, not once per installation.
@@ -310,6 +397,7 @@ pub struct CloudConfig {
 }
 
 pub type AccessListener = Box<dyn Fn(Access) + Send + Sync>;
+pub type AccountListener = Box<dyn Fn(&Account) + Send + Sync>;
 
 pub struct Cloud {
     pub(crate) config: CloudConfig,
@@ -323,6 +411,7 @@ pub struct Cloud {
     /// someone who just signed out may want another account.
     pub(crate) skip_site_session: std::sync::atomic::AtomicBool,
     access_listener: Mutex<Option<AccessListener>>,
+    account_listeners: Mutex<Vec<AccountListener>>,
 }
 
 impl std::fmt::Debug for Cloud {
@@ -355,6 +444,7 @@ impl Cloud {
             pending_login: Mutex::new(None),
             skip_site_session: std::sync::atomic::AtomicBool::new(false),
             access_listener: Mutex::new(None),
+            account_listeners: Mutex::new(Vec::new()),
         }))
     }
 
@@ -365,6 +455,18 @@ impl Cloud {
     /// Called whenever the backend says which tier this account is on.
     pub fn on_access(&self, listener: impl Fn(Access) + Send + Sync + 'static) {
         *self.access_listener.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    /// Called whenever the whole profile is read again: `/v1/me` and a promo code. Each listener
+    /// is kept.
+    pub fn on_account(&self, listener: impl Fn(&Account) + Send + Sync + 'static) {
+        self.account_listeners.lock().unwrap().push(Box::new(listener));
+    }
+
+    fn tell_account(&self, account: &Account) {
+        for listener in self.account_listeners.lock().unwrap().iter() {
+            listener(account);
+        }
     }
 
     pub(crate) fn tell_access(&self, access: Access) {
@@ -459,6 +561,13 @@ impl Cloud {
         read(response).await
     }
 
+    /// Who the access token says is signed in, and on which of the account's devices. Read from
+    /// the token itself, which only the backend checks: good for naming, never for trust.
+    pub async fn identity(&self) -> Result<Identity, CloudError> {
+        let token = self.access_token().await?;
+        identity_of(&token).ok_or_else(|| CloudError::new(ErrorKind::Server, "the access token does not say who it is for"))
+    }
+
     /// Sends with the current access token. If the backend rejects it, gets a new one and tries
     /// once more. `build` runs for each try, because a request cannot be sent twice.
     pub(crate) async fn authorized(&self, build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder) -> Result<Vec<u8>, CloudError> {
@@ -492,6 +601,7 @@ impl Cloud {
         let bytes = self.authorized(|http| http.get(&url).timeout(REQUEST_TIMEOUT)).await?;
         let account: Account = parse(&bytes)?;
         self.tell_access(account.access);
+        self.tell_account(&account);
         Ok(account)
     }
 
@@ -621,6 +731,7 @@ impl Cloud {
     pub async fn redeem_promo(&self, code: &str) -> Result<Account, CloudError> {
         let account: Account = self.post_json("/v1/me/promo", serde_json::json!({ "code": code }).to_string()).await?;
         self.tell_access(account.access);
+        self.tell_account(&account);
         Ok(account)
     }
 
@@ -698,6 +809,22 @@ async fn read(response: reqwest::Response) -> Result<(u16, Vec<u8>), CloudError>
     Ok((status, bytes.to_vec()))
 }
 
+/// The account and the device an access token was made for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub account: String,
+    pub device: String,
+}
+
+/// The middle of a JWT, as the backend makes it: `sub` the account, `did` the device.
+fn identity_of(token: &str) -> Option<Identity> {
+    use base64::Engine as _;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    Some(Identity { account: claims["sub"].as_str()?.to_string(), device: claims["did"].as_str()?.to_string() })
+}
+
 pub(crate) fn parse<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, CloudError> {
     serde_json::from_slice(bytes).map_err(|_| CloudError::new(ErrorKind::Server, "unreadable answer from the backend"))
 }
@@ -705,6 +832,14 @@ pub(crate) fn parse<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Clo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_access_token_says_whose_it_is_and_for_which_device() {
+        // {"sub":"u-1","did":"d-9","exp":1}
+        let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1LTEiLCJkaWQiOiJkLTkiLCJleHAiOjF9.c2ln";
+        assert_eq!(identity_of(token), Some(Identity { account: "u-1".into(), device: "d-9".into() }));
+        assert_eq!(identity_of("not-a-token"), None);
+    }
 
     #[test]
     fn tokens_only_travel_encrypted_except_on_this_machine() {

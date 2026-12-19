@@ -56,7 +56,7 @@ fn main() {
                 println!("text: {text}");
                 break;
             }
-            Ok((_, SttEvent::Progress(_) | SttEvent::Kept { .. })) => {}
+            Ok((_, SttEvent::Progress(_) | SttEvent::Kept { .. } | SttEvent::Live(_))) => {}
             Ok((_, SttEvent::Failed(failure))) => {
                 println!("failed: {} ({})", failure.code.as_str(), failure.detail);
                 break;

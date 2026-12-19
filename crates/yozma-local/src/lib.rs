@@ -21,6 +21,8 @@ use std::time::Instant;
 use yozma_core::errors::ErrorCode;
 use yozma_core::ports::{SttEvent, SttEvents, SttFailure, SttProvider, SttRequest, SttSession};
 
+pub mod tee;
+
 /// What the person dictates in, from the app's speech setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Voice {
@@ -262,20 +264,33 @@ fn listen(
             ..Default::default()
         };
         let mut session = tinyasr::Session::new(models, voice.languages(), options);
-        let mut words = Vec::new();
+        let mut heard = Heard::default();
+        // Nothing heard is shown as nothing, so an empty start sends nothing.
+        let mut shown: (Option<Instant>, String) = (None, String::new());
+        let mut unshown = false;
         let mut seconds = 0.0;
         loop {
             match audio.recv() {
                 Ok(Message::Audio(samples)) => {
                     seconds += samples.len() as f64 / f64::from(tinyasr::SAMPLE_RATE);
-                    take(session.push(&samples), &mut words);
+                    // A change that came too soon after the last one waits for the next audio, so
+                    // the bar never stays behind once the person pauses.
+                    unshown |= heard.take(session.push(&samples));
+                    if unshown && shown.0.is_none_or(|at| at.elapsed() >= LIVE_EVERY) {
+                        unshown = false;
+                        let text = text_of(&heard.so_far(), voice);
+                        if shown.1 != text {
+                            events(SttEvent::Live(text.clone()));
+                            shown = (Some(Instant::now()), text);
+                        }
+                    }
                 }
                 Ok(Message::Finish) => {
                     let finishing = Instant::now();
-                    take(session.finish(), &mut words);
+                    heard.take(session.finish());
                     // Never the words: only how long it took.
                     log::info!("tinyasr: {seconds:.1} s of audio, {} ms after the key", finishing.elapsed().as_millis());
-                    return Some(words);
+                    return Some(heard.committed);
                 }
                 // Abandoned: nobody wants the text.
                 Err(_) => return None,
@@ -289,13 +304,46 @@ fn listen(
     }
 }
 
-fn take(events: Vec<tinyasr::Event>, words: &mut Vec<tinyasr::Word>) {
-    for event in events {
-        match event {
-            tinyasr::Event::Commit(more) => words.extend(more),
-            tinyasr::Event::Replace(all) => *words = all,
-            _ => {}
+/// How often the words heard so far are sent while the person speaks: often enough to look live,
+/// rarely enough that the bar is not redrawn for every scrap of audio.
+const LIVE_EVERY: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// The words of one dictation: those that are final, and after them those that may still change.
+#[derive(Default)]
+struct Heard {
+    committed: Vec<tinyasr::Word>,
+    open: Vec<tinyasr::Word>,
+}
+
+impl Heard {
+    /// Whether anything changed.
+    fn take(&mut self, events: Vec<tinyasr::Event>) -> bool {
+        let mut changed = false;
+        for event in events {
+            match event {
+                tinyasr::Event::Commit(more) => {
+                    // The committed words were the start of what was still open.
+                    self.committed.extend(more);
+                    self.open.clear();
+                    changed = true;
+                }
+                tinyasr::Event::Replace(all) => {
+                    self.committed = all;
+                    changed = true;
+                }
+                tinyasr::Event::Partial { open, tail } => {
+                    self.open = open.into_iter().chain(tail).collect();
+                    changed = true;
+                }
+                _ => {}
+            }
         }
+        changed
+    }
+
+    /// Everything heard so far, final or not: only for showing.
+    fn so_far(&self) -> Vec<tinyasr::Word> {
+        self.committed.iter().chain(&self.open).cloned().collect()
     }
 }
 
@@ -321,15 +369,28 @@ fn text_of(words: &[tinyasr::Word], voice: Voice) -> String {
 #[derive(Clone)]
 pub struct Gate {
     signed_in: Arc<dyn Fn() -> bool + Send + Sync>,
+    cloud_first: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Gate {
     pub fn new(signed_in: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        Self { signed_in: Arc::new(signed_in) }
+        Self { signed_in: Arc::new(signed_in), cloud_first: Arc::new(|| false) }
+    }
+
+    /// Whether the person chose the cloud model and their plan has it (Plus and up). Asked as each
+    /// dictation opens. The backend checks the plan again on its side; this only picks the order.
+    #[must_use]
+    pub fn with_cloud_first(mut self, cloud_first: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.cloud_first = Arc::new(cloud_first);
+        self
     }
 
     fn allowed(&self) -> bool {
         (self.signed_in)()
+    }
+
+    fn cloud_first(&self) -> bool {
+        (self.cloud_first)()
     }
 }
 
@@ -357,16 +418,21 @@ impl LocalFirst {
     fn here(&self, voice: Voice) -> bool {
         self.gate.allowed() && self.local.usable(voice)
     }
+
+    /// The backend hears first, with the device beside it as the backup.
+    fn cloud_with_backup(&self, voice: Voice) -> bool {
+        self.here(voice) && self.gate.cloud_first()
+    }
 }
 
 impl SttProvider for LocalFirst {
     /// Asked just before each dictation opens, so the history says who heard it.
     fn name(&self) -> &str {
-        if self.here(self.voice) { PROVIDER } else { self.backend.name() }
+        if self.here(self.voice) && !self.cloud_with_backup(self.voice) { PROVIDER } else { self.backend.name() }
     }
 
     fn model(&self) -> &str {
-        if !self.here(self.voice) {
+        if !self.here(self.voice) || self.cloud_with_backup(self.voice) {
             return self.backend.model();
         }
         match self.voice {
@@ -382,6 +448,12 @@ impl SttProvider for LocalFirst {
 
     fn open(&self, request: SttRequest, events: SttEvents) -> Box<dyn SttSession> {
         match Voice::of(&request).filter(|&voice| self.here(voice)) {
+            Some(voice) if self.cloud_with_backup(voice) => tee::both(
+                events,
+                tee::BACKEND_GRACE,
+                |events| self.backend.open(request, events),
+                |events| self.local.open_voice(voice, events),
+            ),
             Some(voice) => self.local.open_voice(voice, events),
             None => self.backend.open(request, events),
         }
@@ -422,9 +494,24 @@ mod tests {
 
     #[test]
     fn replace_takes_the_place_of_everything_committed() {
-        let mut words = vec![word("a", false)];
-        take(vec![tinyasr::Event::Commit(vec![word("b", false)]), tinyasr::Event::Replace(vec![word("c", false)])], &mut words);
-        assert_eq!(words, [word("c", false)]);
+        let mut heard = Heard { committed: vec![word("a", false)], open: Vec::new() };
+        heard.take(vec![tinyasr::Event::Commit(vec![word("b", false)]), tinyasr::Event::Replace(vec![word("c", false)])]);
+        assert_eq!(heard.committed, [word("c", false)]);
+    }
+
+    #[test]
+    fn what_is_still_open_is_shown_after_the_final_words_but_never_kept() {
+        let mut heard = Heard::default();
+        assert!(!heard.take(vec![tinyasr::Event::Language("uz-Latn".into())]));
+        assert!(heard.take(vec![tinyasr::Event::Partial { open: vec![word("bugun", false)], tail: vec![word("şa", false)] }]));
+        assert_eq!(text_of(&heard.so_far(), Voice::Uzbek), "bugun sha");
+        assert!(heard.committed.is_empty());
+        heard.take(vec![
+            tinyasr::Event::Commit(vec![word("Bugun", false)]),
+            tinyasr::Event::Partial { open: Vec::new(), tail: vec![word("şahar", false)] },
+        ]);
+        assert_eq!(text_of(&heard.so_far(), Voice::Uzbek), "Bugun shahar");
+        assert_eq!(heard.committed, [word("Bugun", false)]);
     }
 
     fn heard(provider: &dyn SttProvider, hints: &[&str]) -> Vec<SttEvent> {
@@ -434,7 +521,8 @@ mod tests {
         let mut session = provider.open(request, Arc::new(move |event| sink.lock().unwrap().push(event)));
         session.push(&[0; 16_000]);
         session.finish();
-        for _ in 0..1_000 {
+        // A debug build of the model is slow, and other tests share the machine.
+        for _ in 0..3_000 {
             if log.lock().unwrap().iter().any(|event| matches!(event, SttEvent::Final(_) | SttEvent::Failed(_))) {
                 break;
             }
@@ -485,6 +573,14 @@ mod tests {
         assert!(first.iter().any(|event| matches!(event, SttEvent::Failed(SttFailure { try_fallback: true, .. }))), "{first:?}");
         assert_eq!(provider.name(), "fake");
         assert!(heard(&provider, &["ru-RU"]).contains(&SttEvent::Final("из облака".into())));
+    }
+
+    #[test]
+    fn with_the_cloud_model_chosen_the_backend_hears_and_is_named() {
+        let gate = Gate::new(|| true).with_cloud_first(|| true);
+        let provider = LocalFirst::new(broken(), Voice::Uzbek, Arc::new(FakeStt::text("bulutdan")), gate);
+        assert_eq!(provider.name(), "fake");
+        assert!(heard(&provider, &["uz-UZ"]).contains(&SttEvent::Final("bulutdan".into())));
     }
 
     #[cfg(embedded_model)]

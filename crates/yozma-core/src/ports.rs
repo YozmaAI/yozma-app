@@ -70,6 +70,9 @@ pub enum SttEvent {
         text: String,
         unsent: Vec<i16>,
     },
+    /// What has been heard so far while the person is still speaking. It may still change, so it
+    /// is only shown, never inserted; the `Final` that follows is what counts.
+    Live(String),
 }
 
 pub type SttEvents = Arc<dyn Fn(SttEvent) + Send + Sync>;
@@ -96,6 +99,13 @@ pub struct PlanLimits {
     paid: AtomicBool,
     /// The backend wants Uzbek as files from the start: its own model reads files only.
     file_first: AtomicBool,
+    /// The plan shows the words while they are spoken (Plus and up).
+    live_text: AtomicBool,
+    /// The plan has the more accurate cloud model (Plus and up).
+    cloud_speech: AtomicBool,
+    /// The person chose the cloud model in the settings. Kept here, beside the plan, because the
+    /// speech routes are built once and ask before each dictation.
+    cloud_chosen: AtomicBool,
 }
 
 impl Default for PlanLimits {
@@ -105,6 +115,9 @@ impl Default for PlanLimits {
             clarion_first: AtomicBool::new(false),
             paid: AtomicBool::new(false),
             file_first: AtomicBool::new(false),
+            live_text: AtomicBool::new(false),
+            cloud_speech: AtomicBool::new(false),
+            cloud_chosen: AtomicBool::new(false),
         }
     }
 }
@@ -137,6 +150,34 @@ impl PlanLimits {
 
     pub fn file_first(&self) -> bool {
         self.file_first.load(Ordering::Relaxed)
+    }
+
+    pub fn set_live_text(&self, live_text: bool) {
+        self.live_text.store(live_text, Ordering::Relaxed);
+    }
+
+    /// Whether the plan shows the words while they are spoken.
+    pub fn live_text(&self) -> bool {
+        self.live_text.load(Ordering::Relaxed)
+    }
+
+    pub fn set_cloud_speech(&self, cloud_speech: bool) {
+        self.cloud_speech.store(cloud_speech, Ordering::Relaxed);
+    }
+
+    /// Whether the plan has the more accurate cloud model.
+    pub fn cloud_speech(&self) -> bool {
+        self.cloud_speech.load(Ordering::Relaxed)
+    }
+
+    /// The engine says what the settings chose, whenever they change.
+    pub fn choose_cloud(&self, chosen: bool) {
+        self.cloud_chosen.store(chosen, Ordering::Relaxed);
+    }
+
+    /// The cloud model hears first: the person chose it and the plan has it.
+    pub fn cloud_first(&self) -> bool {
+        self.cloud_chosen.load(Ordering::Relaxed) && self.cloud_speech()
     }
 }
 
@@ -266,6 +307,9 @@ pub trait BarSink: Send {
     fn level(&self, level: f32);
     fn set_locale(&self, _locale: crate::errors::Locale) {}
     fn set_position(&self, _position: BarPosition, _x: u16) {}
+    /// The words heard so far, shown while listening; empty to clear them. Bars that cannot show
+    /// text ignore it.
+    fn live(&self, _text: &str) {}
 }
 
 // ---- Desktop ----------------------------------------------------------------------------

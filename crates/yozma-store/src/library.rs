@@ -32,6 +32,7 @@ const SYNCED_SETTINGS: &[&str] = &[
     "style_work",
     "style_email",
     "style_other",
+    "style_own",
     "cleanup",
     "transforms_enabled",
     "sounds",
@@ -672,6 +673,10 @@ impl LibraryStore for Store {
         get_setting(&self.reader.lock().unwrap(), STATS_DEVICE_KEY).ok().flatten()
     }
 
+    fn set_dictionary_cap(&self, cap: Option<u32>) {
+        Store::set_dictionary_cap(self, cap);
+    }
+
     fn pending_stats(&self, limit: usize) -> Vec<StatRow> {
         self.flush();
         self.pending_stats_now(limit).unwrap_or_else(|error| {
@@ -1168,7 +1173,8 @@ mod tests {
         let path = dir.join("yozma.db");
         {
             let mut old = Connection::open(&path).unwrap();
-            let before = crate::MIGRATIONS.len() - 1;
+            // Up to the one that gave each dictation its account, whatever came after it.
+            let before = crate::MIGRATIONS.iter().position(|migration| migration.contains("ADD COLUMN account TEXT")).unwrap();
             for migration in &crate::MIGRATIONS[..before] {
                 old.execute_batch(migration).unwrap();
             }

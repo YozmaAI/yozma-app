@@ -19,6 +19,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -147,6 +149,24 @@ fun Settings(state: AppState, actions: Actions) {
                         actions.saveLanguages(languages, false, it)
                     }
                 }
+                if (settings.onDevice) {
+                    // Plus and Pro only, as the core decides: without an account it is Free.
+                    val locked = state.account?.plan?.let { it == "free" } ?: true
+                    Toggle(t("settings.liveText"), settings.liveText && !locked) { on ->
+                        if (locked) actions.openUrl("https://yozma.app/#pricing") else actions.setLiveText(on)
+                    }
+                    Text(t("settings.liveTextHint"), style = Yozma.Small)
+                    Text(t("settings.engine"), style = Yozma.Small, modifier = Modifier.padding(top = 8.dp))
+                    Options(
+                        listOf("device" to t("settings.engineDevice"), "cloud" to t("settings.engineCloud")),
+                        if (settings.cloudModel && !locked) "cloud" else "device",
+                    ) { if (locked) actions.openUrl("https://yozma.app/#pricing") else actions.setCloudModel(it == "cloud") }
+                    Text(t("settings.engineHint"), style = Yozma.Small, modifier = Modifier.padding(bottom = 8.dp))
+                    if (locked) {
+                        Text(t("settings.plusLocked"), style = Yozma.Small)
+                        Link(t("settings.plans")) { actions.openUrl("https://yozma.app/#pricing") }
+                    }
+                }
             }
         }
 
@@ -157,10 +177,19 @@ fun Settings(state: AppState, actions: Actions) {
                 val chosen = if (locked) "formal" else styleRule(settings.style)
                 Text(t("settings.styleHint"), style = Yozma.Small, modifier = Modifier.padding(top = 8.dp))
                 Options(
-                    listOf("formal" to t("style.formal"), "casual" to t("style.casual"), "very_casual" to t("style.veryCasual")),
+                    listOf(
+                        "formal" to t("style.formal"),
+                        "casual" to t("style.casual"),
+                        "very_casual" to t("style.veryCasual"),
+                        "own" to t("style.own"),
+                    ),
                     chosen,
                 ) { if (locked) actions.openUrl("https://yozma.app/#pricing") else actions.setStyle(it) }
-                Text(styled(t("style.sample"), chosen), style = Yozma.Small.copy(color = Yozma.Ink), modifier = Modifier.padding(bottom = 8.dp))
+                if (chosen == "own") {
+                    OwnStyle(settings.styleOwn, actions)
+                } else {
+                    Text(styled(t("style.sample"), chosen), style = Yozma.Small.copy(color = Yozma.Ink), modifier = Modifier.padding(bottom = 8.dp))
+                }
                 if (locked) {
                     Text(t("settings.styleLocked"), style = Yozma.Small)
                     Link(t("settings.plans")) { actions.openUrl("https://yozma.app/#pricing") }
@@ -184,7 +213,10 @@ fun Settings(state: AppState, actions: Actions) {
             ) { actions.setRetention(it) }
             Text(t("settings.local"), style = Yozma.Small, modifier = Modifier.padding(bottom = 8.dp))
             Link(t("settings.clear"), Yozma.Muted) { confirmClear = true }
+            if (state.historySync?.state == "on") Text(t("settings.clearSynced"), style = Yozma.Small, modifier = Modifier.padding(bottom = 8.dp))
         }
+
+        if (state.signedIn) HistorySyncGroup(state, actions)
 
         Group(t("settings.help")) {
             Link(t("link.privacy")) { actions.openUrl(PRIVACY) }
@@ -243,7 +275,38 @@ private fun Confirm(title: String, body: String, action: String, onDismiss: () -
 private fun initials(name: String) = name.split(' ').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }.ifEmpty { "?" }
 
 /** "Official" rewrote words through a model and is gone; a choice left from it reads as Formal. */
-fun styleRule(value: String): String = if (value == "casual" || value == "very_casual") value else "formal"
+fun styleRule(value: String): String = if (value == "casual" || value == "very_casual" || value == "own") value else "formal"
+
+/** How long a description of one's own style may be: the engine's MAX_OWN_STYLE_CHARS. */
+const val MAX_OWN_STYLE = 500
+
+/** The person describes their style; it is saved when they press Save, as the engine reads it once. */
+@Composable
+private fun OwnStyle(saved: String, actions: Actions) {
+    var text by remember(saved) { mutableStateOf(saved) }
+    Text(t("style.ownBody"), style = Yozma.Small, modifier = Modifier.padding(bottom = 8.dp))
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it.take(MAX_OWN_STYLE) },
+        placeholder = { Text(t("style.ownHint"), style = Yozma.Body.copy(color = Yozma.Faint)) },
+        textStyle = Yozma.Body,
+        minLines = 2,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Yozma.Green,
+            unfocusedBorderColor = Yozma.LineStrong,
+            cursorColor = Yozma.Green,
+            focusedContainerColor = Yozma.Paper,
+            unfocusedContainerColor = Yozma.Paper,
+        ),
+    )
+    if (text.trim() != saved) {
+        Link(t("style.ownSave")) { actions.setOwnStyle(text.trim()) }
+    } else if (saved.isBlank()) {
+        Text(t("style.ownEmpty"), style = Yozma.Small, modifier = Modifier.padding(top = 6.dp, bottom = 8.dp))
+    }
+}
 
 /**
  * The engine's own rule (yozma-text, style.rs), so the sample shows what really happens: Casual

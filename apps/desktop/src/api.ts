@@ -47,14 +47,22 @@ export interface Settings {
   style_work: string;
   style_email: string;
   style_other: string;
+  /** What the person wrote for their own style. */
+  style_own: string;
   cleanup: "none" | "light" | "medium";
   transforms_enabled: "on" | "off";
   /** Which transform runs on every dictation. Empty means none. */
   transform_auto: string;
   onboarded: boolean;
+  /** Words shown while speaking, where the plan has them (Plus and up). */
+  live_text: "on" | "off";
+  /** Which model hears first, where the plan has the cloud model. */
+  speech_engine: "device" | "cloud";
+  /** This build hears on the computer, so the two settings above mean something. */
+  on_device: boolean;
 }
 
-export type SettingKey = Exclude<keyof Settings, "onboarded" | "voice_donation">;
+export type SettingKey = Exclude<keyof Settings, "onboarded" | "voice_donation" | "on_device">;
 
 export interface AuthState {
   available: boolean;
@@ -89,6 +97,12 @@ export interface Account {
   waitlistPosition: number | null;
   /** This account went through the setup on a computer before, this one or another. */
   onboardedDesktop?: boolean;
+  /** How many words of their own the plan keeps in the dictionary. Missing or `null` is no limit. */
+  dictionaryWords?: number | null;
+  /** Files and voice messages to text, Plus and Pro. Missing or null when the backend did not say. */
+  files?: boolean | null;
+  /** Seconds of files left this month. Null is no limit, or not known. */
+  fileSecondsLeft?: number | null;
 }
 
 /** The backend's word on the login kept in Windows, which on its own proves nothing. */
@@ -278,3 +292,77 @@ export const shortcutCaptureTake = () => invoke<number | null>("shortcut_capture
 /** On a Mac: whether macOS leaves Fn alone. Elsewhere always true. */
 export const fnKeyFree = () => invoke<boolean>("fn_key_free");
 export const openKeyboardSettings = () => invoke<void>("open_keyboard_settings");
+
+/** What the backend said about a file: its text and the plan's seconds left after it. */
+export interface FileDone {
+  text: string;
+  seconds: number;
+  secondsLeft: number | null;
+}
+
+export type FileFailCode =
+  | "plan"
+  | "quota"
+  | "too_long"
+  | "unsupported"
+  | "broken"
+  | "empty"
+  | "cancelled"
+  | "offline"
+  | "signed_out"
+  | "busy"
+  | "failed";
+
+/** `text` is what came back before a stop. `seconds` and `left` come with too_long. */
+export interface FileFail {
+  code: FileFailCode;
+  text: string;
+  seconds: number;
+  left: number;
+}
+
+export interface FileProgress {
+  stage: "reading" | "sending";
+  part: number;
+  parts: number;
+  seconds: number;
+}
+
+export const FILE_PROGRESS = "file-progress";
+/** What the computer can read. Telegram's voice messages are .ogg (opus). */
+export const FILE_EXTENSIONS = ["mp3", "m4a", "aac", "mp4", "ogg", "oga", "opus", "webm", "flac", "wav", "aiff", "caf"] as const;
+
+export const fileTranscribePath = (path: string) => invoke<FileDone>("file_transcribe_path", { path });
+export const fileTranscribeBytes = (bytes: Uint8Array, extension: string) =>
+  invoke<FileDone>("file_transcribe_bytes", bytes, { headers: { "x-file-extension": extension } });
+export const fileCancel = () => invoke<void>("file_cancel");
+
+/** The dictation history on the account's other devices, sealed on the devices. Plus and Pro. */
+export interface HistorySyncState {
+  state: "not_on_plan" | "off" | "waiting" | "on";
+  /** While waiting: the six digits to match on a device that has the key. */
+  code: string | null;
+  /** Devices of the account waiting for this one to approve them. */
+  waiting: { deviceId: string; platform: string; registeredAt: number }[];
+  recovery: boolean;
+  items: number;
+  limitItems: number | null;
+}
+
+export interface TurnedOn {
+  kind: "first" | "joined" | "waiting";
+  /** Only on the account's first device, shown once. */
+  recoveryCode: string | null;
+  code: string | null;
+}
+
+/** plan, wrong_code, no_key, full, offline, signed_out or failed. */
+export type HistorySyncFail = string;
+
+export const historySync = () => invoke<HistorySyncState>("history_sync");
+export const historySyncOn = () => invoke<TurnedOn>("history_sync_on");
+export const historySyncApprove = (deviceId: string, code: string) => invoke<void>("history_sync_approve", { deviceId, code });
+export const historySyncRecover = (code: string) => invoke<void>("history_sync_recover", { code });
+export const historySyncNewCode = () => invoke<string>("history_sync_new_code");
+export const historySyncOff = () => invoke<void>("history_sync_off");
+export const historySyncStartOver = () => invoke<void>("history_sync_start_over");

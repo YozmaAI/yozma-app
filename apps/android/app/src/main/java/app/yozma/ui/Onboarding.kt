@@ -81,6 +81,10 @@ interface Actions : LibraryActions {
     fun saveLanguages(languages: List<String>, cyrillic: Boolean, apostrophe: String)
     /** One style for every app: punctuation and capitals only, Plus and Pro only. */
     fun setStyle(style: String)
+    fun setLiveText(on: Boolean)
+    fun setCloudModel(on: Boolean)
+    /** The person's own style in their words, which a model applies; Plus and Pro only. */
+    fun setOwnStyle(text: String)
     fun startBubble()
     fun stopBubble()
     fun finishSetup()
@@ -93,6 +97,20 @@ interface Actions : LibraryActions {
     /** Android's share sheet with the invite link. */
     fun shareInvite(link: String)
     fun enterInviteCode(code: String, done: (CodeOutcome) -> Unit)
+    /** Android's file picker, for audio. What is picked goes to text at once. */
+    fun pickAudioFile()
+    /** Stops the file on its way; what came back so far stays. */
+    fun cancelFile()
+    /** Android's share sheet with a text, to send it on or keep it in another app. */
+    fun shareText(text: String)
+    fun loadHistorySync()
+    fun turnOnHistorySync()
+    fun turnOffHistorySync()
+    /** `code` is the six digits the person read on the waiting device. */
+    fun approveHistoryDevice(deviceId: String, code: String)
+    fun recoverHistory(code: String)
+    fun newRecoveryCode()
+    fun startHistoryOver()
 }
 
 @Composable

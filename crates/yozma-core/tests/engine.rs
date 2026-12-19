@@ -759,6 +759,36 @@ fn a_style_left_from_official_uzbek_asks_no_model_and_changes_no_word() {
 }
 
 #[test]
+fn the_own_style_has_the_model_rewrite_the_text_on_plus_only() {
+    let own = |paid: bool, written: &str| {
+        let setup = with_cleanup("salom bugun keldim", Some(FakeRewriter::answering("Salom! Bugun keldim.")));
+        setup.limits.set_paid(paid);
+        {
+            let mut settings = setup.store.settings.lock().unwrap();
+            settings.style_other = TextStyle::Own;
+            written.clone_into(&mut settings.style_own);
+        }
+        let rewriter = setup.rewriter.clone().unwrap();
+        let rig = setup.start();
+        press_and_release(&rig);
+        rig.wait_for_state("done");
+        (rewriter.asked(), rig.desktop.inserted.lock().unwrap().clone())
+    };
+
+    let (asked, inserted) = own(true, "Do'stona, undov belgilari bilan");
+    assert_eq!(asked.len(), 1);
+    let RewriteTask::Instruction(instruction) = &asked[0].0 else { panic!("the own style is an instruction") };
+    assert!(instruction.ends_with("Do'stona, undov belgilari bilan"));
+    assert_eq!(inserted, ["Salom! Bugun keldim. "]);
+
+    let (asked, _) = own(false, "Do'stona");
+    assert!(!asked.iter().any(|(task, _)| matches!(task, RewriteTask::Instruction(_))), "Free keeps the text as it was said");
+
+    let (asked, _) = own(true, "   ");
+    assert!(!asked.iter().any(|(task, _)| matches!(task, RewriteTask::Instruction(_))), "nothing written is no style yet");
+}
+
+#[test]
 fn a_chosen_transform_runs_on_every_dictation_while_transforms_are_on() {
     let setup = with_cleanup("salom", Some(FakeRewriter::answering("Javob.")));
     let mine = Transform { key: "custom-1".into(), name: "Qisqa".into(), digit: None, prompt: "Qisqartir".into(), custom: true };
@@ -905,4 +935,76 @@ fn free_writes_as_it_was_said_whatever_style_was_chosen() {
     press_and_release(&rig);
     rig.wait_for_state("done");
     assert_eq!(*rig.desktop.inserted.lock().unwrap(), ["Salom, qalaysiz. "], "no lowercase, the dot stays");
+}
+
+/// Says what it has heard after each piece of audio, then the whole sentence at the end.
+struct SpeaksAsItHears;
+
+struct SpeakingSession {
+    events: SttEvents,
+    heard: Vec<&'static str>,
+}
+
+impl SttSession for SpeakingSession {
+    fn push(&mut self, _samples: &[i16]) {
+        let words = ["chiroyli", "kun"];
+        if self.heard.len() < words.len() {
+            self.heard.push(words[self.heard.len()]);
+            (self.events)(SttEvent::Live(self.heard.join(" ")));
+        }
+    }
+
+    fn finish(&mut self) {
+        (self.events)(SttEvent::Final("chiroyli kun".into()));
+    }
+}
+
+impl SttProvider for SpeaksAsItHears {
+    fn name(&self) -> &str {
+        "live"
+    }
+
+    fn model(&self) -> &str {
+        "live"
+    }
+
+    fn open(&self, _request: SttRequest, events: SttEvents) -> Box<dyn SttSession> {
+        events(SttEvent::Ready);
+        Box::new(SpeakingSession { events, heard: Vec::new() })
+    }
+}
+
+#[test]
+fn a_paid_plan_sees_the_words_while_speaking_and_only_the_final_text_lands() {
+    let mut setup = Setup::new(FakeStt::text("ishlatilmaydi"));
+    setup.other_stt = Some(Arc::new(SpeaksAsItHears));
+    setup.limits.set_live_text(true);
+    let rig = setup.start();
+    press_and_release(&rig);
+    rig.wait_for_state("done");
+    assert_eq!(*rig.bar.live.lock().unwrap(), ["çiroyli", "çiroyli kun"]);
+    assert_eq!(*rig.desktop.inserted.lock().unwrap(), ["çiroyli kun "]);
+}
+
+#[test]
+fn without_the_plan_the_words_wait_for_the_end() {
+    let mut setup = Setup::new(FakeStt::text("ishlatilmaydi"));
+    setup.other_stt = Some(Arc::new(SpeaksAsItHears));
+    let rig = setup.start();
+    press_and_release(&rig);
+    rig.wait_for_state("done");
+    assert!(rig.bar.live.lock().unwrap().is_empty());
+    assert_eq!(*rig.desktop.inserted.lock().unwrap(), ["çiroyli kun "]);
+}
+
+#[test]
+fn whoever_turned_live_text_off_sees_none_even_on_a_paid_plan() {
+    let mut setup = Setup::new(FakeStt::text("ishlatilmaydi"));
+    setup.other_stt = Some(Arc::new(SpeaksAsItHears));
+    setup.limits.set_live_text(true);
+    setup.store.settings.lock().unwrap().live_text = false;
+    let rig = setup.start();
+    press_and_release(&rig);
+    rig.wait_for_state("done");
+    assert!(rig.bar.live.lock().unwrap().is_empty());
 }

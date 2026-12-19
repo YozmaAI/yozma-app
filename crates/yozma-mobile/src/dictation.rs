@@ -108,6 +108,9 @@ pub trait Screen: Send + Sync {
     fn show(&self, state: BubbleState);
     /// 0..1, about ten times a second while listening.
     fn level(&self, level: f32);
+    /// The words heard so far, while listening, on a plan that has live text. Only a preview: the
+    /// text that goes in comes later, through `insert`. Empty clears it.
+    fn live(&self, text: String);
     /// A short vibration: `start` when listening begins, otherwise when the microphone closes.
     fn cue(&self, start: bool);
     /// Opens the app where `reason` (an error code) can be dealt with.
@@ -263,6 +266,10 @@ impl BarSink for PhoneBubble {
 
     fn level(&self, level: f32) {
         self.screen.level(level);
+    }
+
+    fn live(&self, text: &str) {
+        self.screen.live(text.to_string());
     }
 
     fn set_locale(&self, locale: Locale) {

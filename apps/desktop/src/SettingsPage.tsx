@@ -2,6 +2,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Check, CircleUser, CreditCard, Laptop, Lock, RefreshCw, ShieldCheck, SlidersHorizontal, Type } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { AccountPanel, PlansDialog, usePlan } from "./AccountPanel";
+import { HistorySync } from "./HistorySync";
 import { withKeycap } from "./Keycap";
 import { Select } from "./Select";
 import { MicDialog } from "./MicDialog";
@@ -24,9 +25,10 @@ interface SelectProps<K extends SettingKey> extends Shared {
   label: MessageKey;
   hint?: ReactNode;
   options: { value: Settings[K]; label: string }[];
+  disabled?: boolean;
 }
 
-function SelectRow<K extends SettingKey>({ setting, label, hint, current, options, onChoose }: SelectProps<K>) {
+function SelectRow<K extends SettingKey>({ setting, label, hint, current, options, onChoose, disabled }: SelectProps<K>) {
   const t = useT();
   return (
     <div className="group-row">
@@ -34,7 +36,7 @@ function SelectRow<K extends SettingKey>({ setting, label, hint, current, option
         <h3>{t(label)}</h3>
         {hint && <p>{hint}</p>}
       </div>
-      <Select className="wide" aria-label={t(label)} value={current[setting]} onChange={(event) => onChoose(setting, event.target.value)}>
+      <Select className="wide" aria-label={t(label)} value={current[setting]} disabled={disabled} onChange={(event) => onChoose(setting, event.target.value)}>
         {options.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
@@ -45,7 +47,7 @@ function SelectRow<K extends SettingKey>({ setting, label, hint, current, option
   );
 }
 
-function ToggleRow({ label, hint, on, onChange }: { label: MessageKey; hint?: MessageKey; on: boolean; onChange: (on: boolean) => void }) {
+function ToggleRow({ label, hint, on, onChange, disabled }: { label: MessageKey; hint?: MessageKey; on: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
   const t = useT();
   return (
     <div className="group-row">
@@ -53,7 +55,7 @@ function ToggleRow({ label, hint, on, onChange }: { label: MessageKey; hint?: Me
         <h3>{t(label)}</h3>
         {hint && <p>{t(hint)}</p>}
       </div>
-      <button type="button" className="toggle" role="switch" aria-checked={on} aria-label={t(label)} onClick={() => onChange(!on)} />
+      <button type="button" className="toggle" role="switch" aria-checked={on} aria-label={t(label)} disabled={disabled} onClick={() => onChange(!on)} />
     </div>
   );
 }
@@ -104,6 +106,7 @@ function General({ current, onChoose }: Shared) {
             { value: "ru-RU,en-US", label: t("settings.speechRussian") },
           ]}
         />
+        {current.on_device && <PlusSpeech {...shared} />}
         <div className="group-row">
           <div>
             <h3>{t("settings.script")}</h3>
@@ -143,6 +146,53 @@ function General({ current, onChoose }: Shared) {
   );
 }
 
+/**
+ * Builds that hear on the computer only. Plus and Pro see the words while speaking and may put the
+ * cloud model first; Free sees both switched off, as the engine treats them, with the way to Plus.
+ * The backend decides what the plan allows; this only shows it.
+ */
+function PlusSpeech({ current, onChoose }: Shared) {
+  const t = useT();
+  const plan = usePlan();
+  const [plansOpen, setPlansOpen] = useState(false);
+  const locked = plan === "free";
+  return (
+    <>
+      {locked && (
+        <div className="group-row">
+          <div className="style-lock" role="note">
+            <Lock size={15} strokeWidth={1.6} />
+            <p>{t("settings.plusLocked")}</p>
+            <button type="button" className="btn" onClick={() => setPlansOpen(true)}>
+              {t("usage.plans")}
+            </button>
+          </div>
+        </div>
+      )}
+      <ToggleRow
+        label="settings.liveText"
+        hint="settings.liveTextHint"
+        on={!locked && current.live_text === "on"}
+        disabled={locked}
+        onChange={(on) => onChoose("live_text", on ? "on" : "off")}
+      />
+      <SelectRow
+        current={locked ? { ...current, speech_engine: "device" } : current}
+        onChoose={onChoose}
+        setting="speech_engine"
+        label="settings.engine"
+        hint={t("settings.engineHint")}
+        disabled={locked}
+        options={[
+          { value: "device", label: t("settings.engineDevice") },
+          { value: "cloud", label: t("settings.engineCloud") },
+        ]}
+      />
+      {plansOpen && <PlansDialog onClose={() => setPlansOpen(false)} />}
+    </>
+  );
+}
+
 function System({ current, onChoose }: Shared) {
   const t = useT();
   return (
@@ -173,10 +223,19 @@ function System({ current, onChoose }: Shared) {
 /** One choice for every app: the engine keeps a key per kind of app, so all four are set. */
 export const STYLE_KEYS = ["style_personal", "style_work", "style_email", "style_other"] as const;
 export type StyleRule = "formal" | "casual" | "very_casual";
+export type StyleChoice = StyleRule | "own";
+
+/** How long a description of one's own style may be; the engine's MAX_OWN_STYLE_CHARS. */
+export const MAX_OWN_STYLE = 500;
 
 /** "Official" rewrote words through a model and is gone; a choice left from it reads as Formal. */
 export function styleRule(value: string): StyleRule {
   return value === "casual" || value === "very_casual" ? value : "formal";
+}
+
+/** What the menu shows: the rules, or one's own style, which a model applies. */
+export function styleChoice(value: string): StyleChoice {
+  return value === "own" ? "own" : styleRule(value);
 }
 
 /**
@@ -212,16 +271,18 @@ export function styled(text: string, rule: StyleRule): string {
   return out;
 }
 
-const STYLE_LABELS: Record<StyleRule, MessageKey> = {
+const STYLE_LABELS: Record<StyleChoice, MessageKey> = {
   formal: "settings.styleFormal",
   casual: "settings.styleCasual",
   very_casual: "settings.styleVeryCasual",
+  own: "settings.styleOwn",
 };
 
-const STYLE_BODIES: Record<StyleRule, MessageKey> = {
+const STYLE_BODIES: Record<StyleChoice, MessageKey> = {
   formal: "settings.styleFormalBody",
   casual: "settings.styleCasualBody",
   very_casual: "settings.styleVeryCasualBody",
+  own: "settings.styleOwnBody",
 };
 
 function Style({ current, onChoose }: Shared) {
@@ -230,7 +291,13 @@ function Style({ current, onChoose }: Shared) {
   const [plansOpen, setPlansOpen] = useState(false);
   // Plus and Pro only; Free keeps the text as Formal whatever was chosen, as the engine does.
   const locked = plan === "free";
-  const chosen = locked ? "formal" : styleRule(current.style_other);
+  const chosen = locked ? "formal" : styleChoice(current.style_other);
+  const [described, setDescribed] = useState(current.style_own);
+  useEffect(() => setDescribed(current.style_own), [current.style_own]);
+  const save = () => {
+    const text = described.trim();
+    if (text !== current.style_own) onChoose("style_own", text);
+  };
   return (
     <>
       <h1>{t("settings.style")}</h1>
@@ -258,20 +325,40 @@ function Style({ current, onChoose }: Shared) {
               for (const key of STYLE_KEYS) onChoose(key, event.target.value);
             }}
           >
-            {(Object.keys(STYLE_LABELS) as StyleRule[]).map((rule) => (
+            {(Object.keys(STYLE_LABELS) as StyleChoice[]).map((rule) => (
               <option key={rule} value={rule}>
                 {t(STYLE_LABELS[rule])}
               </option>
             ))}
           </Select>
         </div>
-        <div className="group-row">
-          <div>
-            <h3>{t("settings.styleSample")}</h3>
-            <p>{styled(t("settings.styleSampleText"), chosen)}</p>
-            <p>{t(STYLE_BODIES[chosen])}</p>
+        {chosen === "own" ? (
+          <div className="group-row stacked">
+            <div>
+              <h3>{t("settings.styleOwnLabel")}</h3>
+              <p>{t(STYLE_BODIES.own)}</p>
+            </div>
+            <textarea
+              className="field tall"
+              rows={3}
+              maxLength={MAX_OWN_STYLE}
+              aria-label={t("settings.styleOwnLabel")}
+              placeholder={t("settings.styleOwnHint")}
+              value={described}
+              onChange={(event) => setDescribed(event.target.value)}
+              onBlur={save}
+            />
+            {described.trim() === "" && <p className="muted">{t("settings.styleOwnEmpty")}</p>}
           </div>
-        </div>
+        ) : (
+          <div className="group-row">
+            <div>
+              <h3>{t("settings.styleSample")}</h3>
+              <p>{styled(t("settings.styleSampleText"), chosen)}</p>
+              <p>{t(STYLE_BODIES[chosen])}</p>
+            </div>
+          </div>
+        )}
       </div>
       {plansOpen && <PlansDialog onClose={() => setPlansOpen(false)} />}
     </>
@@ -282,6 +369,7 @@ function Privacy({ current, onChoose }: Shared) {
   const t = useT();
   const [problem, setProblem] = useState<string | null>(null);
   const [cleared, setCleared] = useState(false);
+  const [synced, setSynced] = useState(false);
 
   const clear = async () => {
     try {
@@ -317,13 +405,17 @@ function Privacy({ current, onChoose }: Shared) {
         <ToggleRow label="settings.saveAudio" hint="settings.saveAudioHint" on={current.save_audio === "on"} onChange={(on) => onChoose("save_audio", on ? "on" : "off")} />
         <ToggleRow label="settings.learnWords" hint="settings.learnWordsHint" on={current.learn_words === "on"} onChange={(on) => onChoose("learn_words", on ? "on" : "off")} />
         <div className="group-row">
-          <h3>{t("settings.clearTitle")}</h3>
+          <div>
+            <h3>{t("settings.clearTitle")}</h3>
+            {synced && <p>{t("settings.clearSyncedHint")}</p>}
+          </div>
           <button type="button" className="btn wide" disabled={cleared} onClick={() => void clear()}>
             {t(cleared ? "settings.cleared" : "dictation.clear")}
           </button>
         </div>
       </div>
-      <p className="group-note">{t("settings.privacyNote")}</p>
+      <p className="group-note">{t(synced ? "settings.privacyNoteSynced" : "settings.privacyNote")}</p>
+      <HistorySync onSynced={setSynced} />
       <VoiceDonation initial={current.voice_donation === "on"} />
     </>
   );

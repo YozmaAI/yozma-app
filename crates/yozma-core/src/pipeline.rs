@@ -68,6 +68,12 @@ pub fn process(raw: &str, context: Context) -> Processed {
     Processed { normalized: normalized.text, cleaned, final_text, ambiguous: normalized.ambiguous, snippet_fired, dictionary_fixes }
 }
 
+/// What the bar shows while words are still coming: the alphabet and the dictionary, so it reads
+/// like what will land, but no cleanup or snippets, which only make sense on the whole text.
+pub fn preview(raw: &str, context: Context) -> String {
+    spelled(&normalize_transcript(raw.trim(), options(context.settings)).text, context)
+}
+
 /// A model's answer goes through the same rules again: it may have ignored the script or a name.
 pub fn after_rewrite(rewritten: &str, context: Context) -> String {
     let normalized = normalize_transcript(rewritten.trim(), options(context.settings));

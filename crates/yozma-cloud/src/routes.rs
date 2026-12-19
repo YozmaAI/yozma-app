@@ -27,6 +27,8 @@ pub fn backend_speech(cloud: &Arc<Cloud>, limits: &Arc<PlanLimits>, runtime: &Ha
         // The server sends paid plans to Clarion first, and only them: the same line marks a paid plan.
         plan.set_paid(access.clarion_first);
         plan.set_file_first(access.file_first);
+        plan.set_live_text(access.live_text.unwrap_or(access.clarion_first));
+        plan.set_cloud_speech(access.cloud_speech.unwrap_or(access.clarion_first));
     });
     let tokens = TokenPool::new(Arc::new(CloudTokens(cloud.clone())), runtime.clone());
     let clarion = ClarionRealtime::new(ClarionConfig::default(), Arc::new(CloudSocket(cloud.clone())), runtime.clone());

@@ -10,13 +10,15 @@ mod updates;
 use serde::{Deserialize, Serialize};
 #[cfg_attr(target_os = "macos", allow(unused_imports))]
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use updates::Updates;
 use yozma_app::{
-    Account, App, AppConfig, AudioChoice, CloudLink, DictationKey, ErrorKind, LoginCheck, OPEN_HUB_LINK, Provider, Referral, StartError,
-    SttChoice, forward_deep_link,
+    Account, App, AppConfig, AudioChoice, CloudLink, DictationKey, ErrorKind, FileError, FileInput, FileProgress, FileReadError,
+    HistorySync, HistorySyncError, LoginCheck, OPEN_HUB_LINK, Provider, Referral, StartError, SttChoice, TurnedOn, forward_deep_link,
 };
 use yozma_core::Locale;
 use yozma_core::ports::{Notice, SessionStore};
@@ -76,10 +78,17 @@ struct SettingsDto {
     style_work: &'static str,
     style_email: &'static str,
     style_other: &'static str,
+    style_own: String,
     cleanup: &'static str,
     transforms_enabled: &'static str,
     transform_auto: String,
     onboarded: bool,
+    /// Words shown while speaking, where the plan has them (Plus and up).
+    live_text: &'static str,
+    /// "device" or "cloud": which model hears first, where the plan has the cloud model.
+    speech_engine: &'static str,
+    /// This build hears on the computer (`local-stt`), so the two settings above mean something.
+    on_device: bool,
 }
 
 #[derive(Serialize)]
@@ -224,6 +233,12 @@ struct AccountDto {
     waitlist_position: Option<u64>,
     /// This account went through the setup on a computer before, here or elsewhere.
     onboarded_desktop: bool,
+    /// How many words of their own the plan keeps in the dictionary. `None` is no limit.
+    dictionary_words: Option<u32>,
+    /// Files and voice messages to text. `None` when the backend did not say.
+    files: Option<bool>,
+    /// Seconds of files left this month. `None` is no limit, or not known.
+    file_seconds_left: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -252,6 +267,9 @@ impl From<Account> for AccountDto {
             update_required: account.update_required,
             waitlist_position: account.waitlist.map(|place| place.position),
             onboarded_desktop: account.onboarded.desktop,
+            files: account.entitlements.as_ref().map(|entitlements| entitlements.features.files),
+            file_seconds_left: account.entitlements.as_ref().and_then(|entitlements| entitlements.file_seconds_left()),
+            dictionary_words: account.entitlements.and_then(|entitlements| entitlements.limits.dictionary_terms),
         }
     }
 }
@@ -265,12 +283,259 @@ enum LoginCheckDto {
 }
 
 /// Errors reach the Hub as a plain string, already free of any text the user dictated.
+/// What the Hub reads when a new word does not fit the plan. The same text is in `words.ts`.
+const DICTIONARY_FULL: &str = "DICTIONARY_FULL";
+
 fn describe(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
 fn cloud<'a>(app: &'a State<'_, App>) -> Result<&'a CloudLink, String> {
     app.cloud().ok_or_else(|| "this build does not use the backend".to_string())
+}
+
+/// One file at a time: the stop switch of the one being turned into text.
+#[derive(Default)]
+struct FileJob(std::sync::Mutex<Option<Arc<AtomicBool>>>);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileDoneDto {
+    text: String,
+    seconds: u64,
+    seconds_left: Option<u64>,
+}
+
+/// `code` is one of plan, quota, too_long, unsupported, broken, empty, cancelled, offline,
+/// signed_out, busy and failed. `text` is what came back before a stop.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileFailDto {
+    code: &'static str,
+    text: String,
+    seconds: u64,
+    left: u64,
+}
+
+impl FileFailDto {
+    fn code(code: &'static str) -> Self {
+        Self { code, text: String::new(), seconds: 0, left: 0 }
+    }
+}
+
+impl From<FileError> for FileFailDto {
+    fn from(error: FileError) -> Self {
+        match error {
+            FileError::Unreadable(FileReadError::Unsupported) => Self::code("unsupported"),
+            FileError::Unreadable(FileReadError::Broken(detail)) => {
+                log::warn!("a file could not be read: {detail}");
+                Self::code("broken")
+            }
+            FileError::Empty => Self::code("empty"),
+            FileError::TooLong { seconds, left } => Self { code: "too_long", text: String::new(), seconds, left },
+            FileError::Cancelled { text } => Self { text, ..Self::code("cancelled") },
+            FileError::Cloud { kind, text } => Self { text, ..Self::code(cloud_code(kind)) },
+        }
+    }
+}
+
+fn cloud_code(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::PlanRequired | ErrorKind::AccessRestricted => "plan",
+        ErrorKind::QuotaExceeded => "quota",
+        ErrorKind::Offline | ErrorKind::Timeout => "offline",
+        ErrorKind::AuthExpired => "signed_out",
+        _ => "failed",
+    }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct FileProgressDto {
+    /// reading, then sending.
+    stage: &'static str,
+    part: u32,
+    parts: u32,
+    seconds: u64,
+}
+
+/// A file dropped on the Hub: Tauri hands over its path.
+#[tauri::command]
+async fn file_transcribe_path(handle: AppHandle, app: State<'_, App>, path: String) -> Result<FileDoneDto, FileFailDto> {
+    run_file_job(handle, &app, FileInput::Path(PathBuf::from(path))).await
+}
+
+/// A file picked in the Hub, read there: the bytes come as the body, the extension in a header.
+#[tauri::command]
+async fn file_transcribe_bytes(
+    handle: AppHandle,
+    app: State<'_, App>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<FileDoneDto, FileFailDto> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(FileFailDto::code("unsupported"));
+    };
+    let extension = request
+        .headers()
+        .get("x-file-extension")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim_start_matches('.').to_ascii_lowercase())
+        .unwrap_or_default();
+    run_file_job(handle, &app, FileInput::Bytes { bytes: bytes.clone(), extension }).await
+}
+
+#[tauri::command]
+fn file_cancel(job: State<'_, FileJob>) {
+    if let Some(cancel) = job.0.lock().unwrap().as_ref() {
+        cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+async fn run_file_job(handle: AppHandle, app: &App, file: FileInput) -> Result<FileDoneDto, FileFailDto> {
+    let link = app.cloud().ok_or(FileFailDto::code("signed_out"))?;
+    // The plan's word first, so a free account hears so before a long file is read. The backend
+    // checks again on every part.
+    let account = link.account().await.map_err(|error| FileFailDto::code(cloud_code(error.kind)))?;
+    let entitlements = account.entitlements;
+    if entitlements.as_ref().is_some_and(|entitlements| !entitlements.features.files) {
+        return Err(FileFailDto::code("plan"));
+    }
+    let seconds_left = entitlements.and_then(|entitlements| entitlements.file_seconds_left());
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let job = handle.state::<FileJob>();
+        let mut running = job.0.lock().unwrap();
+        if running.is_some() {
+            return Err(FileFailDto::code("busy"));
+        }
+        *running = Some(cancel.clone());
+    }
+    let worker = handle.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let progress = |step: FileProgress| {
+            let dto = match step {
+                FileProgress::Reading { seconds } => FileProgressDto { stage: "reading", part: 0, parts: 0, seconds },
+                FileProgress::Sending { part, parts, seconds } => FileProgressDto { stage: "sending", part, parts, seconds },
+            };
+            let _ = worker.emit("file-progress", dto);
+        };
+        worker.state::<App>().transcribe_file(file, seconds_left, &progress, &cancel)
+    })
+    .await;
+    *handle.state::<FileJob>().0.lock().unwrap() = None;
+    let done = result.map_err(|error| {
+        log::error!("the file job stopped: {error}");
+        FileFailDto::code("failed")
+    })??;
+    Ok(FileDoneDto { text: done.text, seconds: done.seconds, seconds_left: done.seconds_left })
+}
+
+/// The history sync, for the privacy settings.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistorySyncDto {
+    /// not_on_plan, off, waiting or on.
+    state: &'static str,
+    /// While waiting: the six digits to match on a device that has the key.
+    code: Option<String>,
+    waiting: Vec<WaitingDeviceDto>,
+    recovery: bool,
+    items: u64,
+    limit_items: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WaitingDeviceDto {
+    device_id: String,
+    platform: String,
+    registered_at: u64,
+}
+
+/// first (with the recovery code, shown once), joined, or waiting (with the digits).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnedOnDto {
+    kind: &'static str,
+    recovery_code: Option<String>,
+    code: Option<String>,
+}
+
+/// plan, wrong_code, no_key, full, offline, signed_out or failed.
+fn history_code(error: HistorySyncError) -> String {
+    match error {
+        HistorySyncError::NotOnPlan => "plan",
+        HistorySyncError::WrongCode => "wrong_code",
+        HistorySyncError::NoKey => "no_key",
+        HistorySyncError::Full => "full",
+        HistorySyncError::Cloud(error) if matches!(error.kind, ErrorKind::Offline | ErrorKind::Timeout) => "offline",
+        HistorySyncError::Cloud(error) if error.kind == ErrorKind::AuthExpired => "signed_out",
+        other => {
+            log::warn!("history sync: {other}");
+            "failed"
+        }
+    }
+    .to_string()
+}
+
+#[tauri::command]
+async fn history_sync(app: State<'_, App>) -> Result<HistorySyncDto, String> {
+    let empty = |state| HistorySyncDto { state, code: None, waiting: Vec::new(), recovery: false, items: 0, limit_items: None };
+    Ok(match cloud(&app)?.history_sync().await.map_err(history_code)? {
+        HistorySync::NotOnPlan => empty("not_on_plan"),
+        HistorySync::Off => empty("off"),
+        HistorySync::WaitingForApproval { code } => HistorySyncDto { code: Some(code), ..empty("waiting") },
+        HistorySync::On(details) => HistorySyncDto {
+            waiting: details
+                .waiting
+                .into_iter()
+                .map(|device| WaitingDeviceDto {
+                    device_id: device.device_id,
+                    platform: device.platform,
+                    registered_at: device.registered_at,
+                })
+                .collect(),
+            recovery: details.recovery,
+            items: details.usage.items,
+            limit_items: details.usage.limit_items,
+            ..empty("on")
+        },
+    })
+}
+
+#[tauri::command]
+async fn history_sync_on(app: State<'_, App>) -> Result<TurnedOnDto, String> {
+    Ok(match cloud(&app)?.turn_on_history_sync().await.map_err(history_code)? {
+        TurnedOn::First { recovery_code } => TurnedOnDto { kind: "first", recovery_code: Some(recovery_code), code: None },
+        TurnedOn::Joined => TurnedOnDto { kind: "joined", recovery_code: None, code: None },
+        TurnedOn::WaitingForApproval { code } => TurnedOnDto { kind: "waiting", recovery_code: None, code: Some(code) },
+    })
+}
+
+#[tauri::command]
+async fn history_sync_approve(app: State<'_, App>, device_id: String, code: String) -> Result<(), String> {
+    cloud(&app)?.approve_history_device(device_id, code).await.map_err(history_code)
+}
+
+#[tauri::command]
+async fn history_sync_recover(app: State<'_, App>, code: String) -> Result<(), String> {
+    cloud(&app)?.recover_history(code).await.map_err(history_code)
+}
+
+#[tauri::command]
+async fn history_sync_new_code(app: State<'_, App>) -> Result<String, String> {
+    cloud(&app)?.new_history_recovery_code().await.map_err(history_code)
+}
+
+#[tauri::command]
+async fn history_sync_off(app: State<'_, App>) -> Result<(), String> {
+    cloud(&app)?.turn_off_history_sync().await.map_err(history_code)
+}
+
+#[tauri::command]
+async fn history_sync_start_over(app: State<'_, App>) -> Result<(), String> {
+    cloud(&app)?.start_history_over().await.map_err(history_code)
 }
 
 #[tauri::command]
@@ -538,7 +803,11 @@ fn dictionary_list(app: State<'_, App>) -> Vec<DictionaryWordDto> {
 
 #[tauri::command]
 fn dictionary_add(app: State<'_, App>, term: String, sounds_like: Vec<String>) -> Result<(), String> {
-    app.store().add_term(&term, &sounds_like).map_err(describe)?;
+    app.store().add_term(&term, &sounds_like).map_err(|error| match error {
+        // The Hub tells this apart from a bad word, and offers the plans.
+        yozma_store::StoreError::DictionaryFull(_) => DICTIONARY_FULL.to_string(),
+        other => describe(other),
+    })?;
     app.settings_changed();
     Ok(())
 }
@@ -656,10 +925,14 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         style_work: settings.style_work.as_str(),
         style_email: settings.style_email.as_str(),
         style_other: settings.style_other.as_str(),
+        style_own: settings.style_own,
         cleanup: settings.cleanup.as_str(),
         transforms_enabled: if settings.transforms_enabled { "on" } else { "off" },
         transform_auto: settings.transform_auto,
         onboarded: is_onboarded(&app),
+        live_text: if settings.live_text { "on" } else { "off" },
+        speech_engine: settings.speech_engine.as_str(),
+        on_device: cfg!(feature = "local-stt"),
     }
 }
 
@@ -752,8 +1025,11 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "locale" => yozma_core::Locale::parse(value).is_some(),
         "retention" => Retention::parse(value).is_some(),
         "style_personal" | "style_work" | "style_email" | "style_other" => TextStyle::parse(value).is_some(),
+        "style_own" => value.chars().count() <= yozma_core::settings::MAX_OWN_STYLE_CHARS,
         "cleanup" => Cleanup::parse(value).is_some(),
         "transforms_enabled" => matches!(value, "on" | "off"),
+        "live_text" => matches!(value, "on" | "off"),
+        "speech_engine" => yozma_core::settings::SpeechEngine::parse(value).is_some(),
         // Any key: a transform that is gone by the time it matters simply does not run.
         "transform_auto" => value.len() <= MAX_TRANSFORM_KEY,
         _ => false,
@@ -1050,8 +1326,19 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(core)
         .manage(Updates::default())
+        .manage(FileJob::default())
         .invoke_handler(tauri::generate_handler![
             update_ready,
+            file_transcribe_path,
+            file_transcribe_bytes,
+            file_cancel,
+            history_sync,
+            history_sync_on,
+            history_sync_approve,
+            history_sync_recover,
+            history_sync_new_code,
+            history_sync_off,
+            history_sync_start_over,
             update_check,
             update_install,
             recent_sessions,
@@ -1290,9 +1577,15 @@ mod tests {
         assert!(!is_valid_setting("launch_at_login", "yes"));
         assert!(is_valid_setting("style_work", "very_casual"));
         assert!(!is_valid_setting("style_work", "loud"));
+        assert!(is_valid_setting("style_work", "own"));
+        assert!(is_valid_setting("style_own", "Qisqa va samimiy"));
+        assert!(!is_valid_setting("style_own", &"x".repeat(501)));
         assert!(is_valid_setting("cleanup", "medium"));
         assert!(!is_valid_setting("cleanup", "heavy"));
         assert!(is_valid_setting("transforms_enabled", "off"));
+        assert!(is_valid_setting("live_text", "off"));
+        assert!(is_valid_setting("speech_engine", "cloud"));
+        assert!(!is_valid_setting("speech_engine", "server"));
         assert!(is_valid_setting("transform_auto", ""));
         assert!(!is_valid_setting("transform_auto", &"x".repeat(65)));
         assert!(is_valid_setting("onboarded", "1"));

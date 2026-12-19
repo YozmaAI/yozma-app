@@ -6,6 +6,8 @@
 //! logs what a person said or typed, or a token.
 
 mod dictation;
+mod files;
+mod history;
 mod invite;
 mod learn;
 mod library;
@@ -29,6 +31,7 @@ use yozma_cloud::{
 use yozma_core::Locale;
 use yozma_core::engine::{Deps, Engine, EngineEvent, Hotkey};
 use yozma_core::ports::{AudioEvent, BarAction, PlanLimits, Rewriter, SessionStore, SttProvider};
+use yozma_core::settings::SpeechEngine;
 use yozma_store::{Store, TextKey};
 use yozma_text::{ApostropheStyle, Script};
 
@@ -106,6 +109,8 @@ pub enum MobileError {
     /// A value from Kotlin the core does not know, such as an unknown provider.
     Invalid,
     Server,
+    /// The dictionary already holds as many words of one's own as the account's plan allows.
+    DictionaryFull,
 }
 
 impl std::fmt::Display for MobileError {
@@ -166,6 +171,13 @@ pub struct AccountInfo {
     /// This account went through the setup on a phone before, this one or another. False from a
     /// backend that does not say.
     pub onboarded_phone: bool,
+    /// How many words of one's own the plan lets the dictionary hold. None is no limit, which is
+    /// also what a backend that does not say means.
+    pub dictionary_words: Option<u32>,
+    /// Files and voice messages to text. None when the backend did not say.
+    pub files: Option<bool>,
+    /// Seconds of files left this month. None is no limit, or not known.
+    pub file_seconds_left: Option<u64>,
 }
 
 impl From<Account> for AccountInfo {
@@ -186,6 +198,9 @@ impl From<Account> for AccountInfo {
             update_required: account.update_required,
             waitlist_position: account.waitlist.map(|place| place.position),
             onboarded_phone: account.onboarded.phone,
+            files: account.entitlements.as_ref().map(|entitlements| entitlements.features.files),
+            file_seconds_left: account.entitlements.as_ref().and_then(|entitlements| entitlements.file_seconds_left()),
+            dictionary_words: account.entitlements.and_then(|entitlements| entitlements.limits.dictionary_terms),
         }
     }
 }
@@ -203,12 +218,21 @@ pub struct PhoneSettings {
     /// The person agreed to donate their voice to improve the model.
     pub donate_voice: bool,
     /// `formal`, `casual` or `very_casual`: punctuation and capitals only, Plus and Pro only.
+    /// `own`: a model rewrites the text as `style_own` describes, Plus and Pro only.
     pub style: String,
+    /// The words heard so far are shown while listening. Plus and Pro only.
+    pub live_text: bool,
+    /// The backend's model hears first and the phone's is its backup. Plus and Pro only.
+    pub cloud_model: bool,
+    /// This build can hear on the phone itself, so the two choices above mean something.
+    pub on_device: bool,
+    /// How the person describes their own style, at most 500 characters.
+    pub style_own: String,
 }
 
 /// The styles a person may choose. "Official" rewrote words through a model and is gone: a choice
-/// left from it reads as Formal.
-const STYLES: [&str; 3] = ["formal", "casual", "very_casual"];
+/// left from it reads as Formal. "Own" is the person's own description, which a model applies.
+const STYLES: [&str; 4] = ["formal", "casual", "very_casual", "own"];
 const STYLE_KEYS: [&str; 4] = ["style_personal", "style_work", "style_email", "style_other"];
 
 fn chosen_style(style: yozma_text::TextStyle) -> String {
@@ -257,6 +281,8 @@ impl SessionStore for DonatingStore {
     }
 }
 
+// UniFFI hands the account to Kotlin by value, so boxing it would gain nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum LoginState {
     SignedIn {
@@ -265,6 +291,40 @@ pub enum LoginState {
     SignedOut,
     /// No answer from the backend: the login stays, but is not proven.
     Unknown,
+}
+
+/// On a test build with tinyasr, the phone hears first while signed in, and the backend is its
+/// backup; with the cloud model chosen on Plus, the other way round.
+#[cfg(feature = "local-stt")]
+fn on_device_first(
+    cloud: &Arc<Cloud>,
+    limits: &Arc<PlanLimits>,
+    uzbek: Arc<dyn SttProvider>,
+    russian: Arc<dyn SttProvider>,
+) -> (Arc<dyn SttProvider>, Arc<dyn SttProvider>) {
+    use yozma_local::{Gate, LocalFirst, ModelSource, TinyAsr, Voice};
+    let Some(source) = ModelSource::find() else {
+        log::error!("local-stt: no tinyasr model in this build, speech stays with the backend");
+        return (uzbek, russian);
+    };
+    let local = Arc::new(TinyAsr::new(source));
+    let signed_in = cloud.clone();
+    let plan = limits.clone();
+    let gate = Gate::new(move || signed_in.is_signed_in()).with_cloud_first(move || plan.cloud_first());
+    (
+        Arc::new(LocalFirst::new(local.clone(), Voice::Uzbek, uzbek, gate.clone())),
+        Arc::new(LocalFirst::new(local, Voice::Russian, russian, gate)),
+    )
+}
+
+#[cfg(not(feature = "local-stt"))]
+fn on_device_first(
+    _cloud: &Arc<Cloud>,
+    _limits: &Arc<PlanLimits>,
+    uzbek: Arc<dyn SttProvider>,
+    russian: Arc<dyn SttProvider>,
+) -> (Arc<dyn SttProvider>, Arc<dyn SttProvider>) {
+    (uzbek, russian)
 }
 
 struct Speech {
@@ -294,6 +354,10 @@ pub struct Yozma {
     donor: Donor,
     /// Wi-Fi or another network that costs nothing per byte, as Android last said.
     unmetered: Arc<AtomicBool>,
+    /// The stop switch of the file being turned into text, while there is one.
+    file_job: Mutex<Option<Arc<AtomicBool>>>,
+    /// The dictation history on the account's other devices, sealed there. Plus and Pro.
+    history: yozma_cloud::history::HistorySyncRunner,
 }
 
 #[uniffi::export]
@@ -322,7 +386,8 @@ impl Yozma {
 
         let limits = Arc::new(PlanLimits::default());
         let routes = yozma_cloud::backend_routes(&cloud, &limits, runtime.handle());
-        let speech = Speech { primary: routes.primary, russian: routes.russian, fallback: routes.fallback };
+        let (primary, russian) = on_device_first(&cloud, &limits, routes.primary, routes.russian);
+        let speech = Speech { primary, russian, fallback: routes.fallback };
         let rewriter: Arc<dyn Rewriter> = Arc::new(CloudRewriter { cloud: cloud.clone(), runtime: runtime.handle().clone() });
 
         runtime.spawn(report_usage_forever(cloud.clone(), Arc::new(StoreOutbox(store.clone()))));
@@ -335,6 +400,8 @@ impl Yozma {
             }
         });
         store.on_library_change(library.nudger());
+        // Dictations from another device show the next time the history screen reads.
+        let history = yozma_cloud::history::HistorySyncRunner::start(runtime.handle(), cloud.clone(), Arc::new(store.clone()), || {});
         // The plan's limits have to be right from the first dictation, and they come with the profile.
         let early = cloud.clone();
         runtime.spawn(async move {
@@ -365,6 +432,8 @@ impl Yozma {
             library,
             donor,
             unmetered,
+            file_job: Mutex::default(),
+            history,
         }))
     }
 
@@ -445,7 +514,21 @@ impl Yozma {
             locale: settings.locale.as_str().to_string(),
             donate_voice: settings.donate_voice,
             style: chosen_style(settings.style_other),
+            live_text: settings.live_text,
+            cloud_model: settings.speech_engine == SpeechEngine::Cloud,
+            on_device: cfg!(feature = "local-stt"),
+            style_own: settings.style_own,
         }
+    }
+
+    pub fn set_live_text(&self, on: bool) -> Result<(), MobileError> {
+        self.set("live_text", if on { "on" } else { "off" })
+    }
+
+    /// The plan still decides: on Free the phone hears whatever this says.
+    pub fn set_cloud_model(&self, on: bool) -> Result<(), MobileError> {
+        let engine = if on { SpeechEngine::Cloud } else { SpeechEngine::Device };
+        self.set("speech_engine", engine.as_str())
     }
 
     /// One style for every app, as on the desktop: the engine keeps one key per kind of app.
@@ -457,6 +540,15 @@ impl Yozma {
             self.set(key, &style)?;
         }
         Ok(())
+    }
+
+    /// The person's own style, in their words. It applies only while the style is `own`.
+    pub fn set_own_style(&self, text: String) -> Result<(), MobileError> {
+        let text = text.trim();
+        if text.chars().count() > yozma_core::settings::MAX_OWN_STYLE_CHARS {
+            return Err(MobileError::Invalid);
+        }
+        self.set("style_own", text)
     }
 
     /// Yes or no on the backend first: only then does the switch here change. A no deletes every
@@ -780,6 +872,7 @@ mod tests {
             self.0.states.lock().unwrap().push(state);
         }
         fn level(&self, _level: f32) {}
+        fn live(&self, _text: String) {}
         fn cue(&self, _start: bool) {}
         fn open_app(&self, _reason: String) {}
         fn read_field(&self, _target: FieldTarget) -> Option<String> {
@@ -857,6 +950,19 @@ mod tests {
     }
 
     #[test]
+    fn live_text_and_the_cloud_model_are_kept() {
+        let yozma = core();
+        let first = yozma.settings();
+        assert!(first.live_text, "live text is on until turned off");
+        assert!(!first.cloud_model, "the phone's own model is the default");
+        assert_eq!(first.on_device, cfg!(feature = "local-stt"));
+        yozma.set_live_text(false).unwrap();
+        yozma.set_cloud_model(true).unwrap();
+        let kept = yozma.settings();
+        assert!(!kept.live_text && kept.cloud_model);
+    }
+
+    #[test]
     fn the_screens_read_and_edit_the_local_database() {
         let yozma = core();
         yozma.add_term("Payme".into(), vec!["peymi".into(), " ".into()]).unwrap();
@@ -865,6 +971,14 @@ mod tests {
         assert_eq!(own[0].term, "Payme");
         assert_eq!(own[0].sounds_like, ["peymi"]);
         assert_eq!(yozma.add_term("  ".into(), vec![]), Err(MobileError::Invalid));
+
+        // A plan that holds one word of one's own: the next new word is refused by name, the word
+        // already there can still be changed.
+        yozma.store.set_dictionary_cap(Some(1));
+        assert_eq!(yozma.add_term("Click".into(), vec![]), Err(MobileError::DictionaryFull));
+        yozma.add_term("Payme".into(), vec!["peyme".into()]).unwrap();
+        yozma.store.set_dictionary_cap(None);
+        yozma.add_term("Click".into(), vec![]).unwrap();
 
         yozma.save_snippet(None, "manzil".into(), "Toshkent, Chilonzor 5".into()).unwrap();
         let snippets = yozma.snippets().unwrap();
@@ -881,6 +995,12 @@ mod tests {
         yozma.set_retention("never".into()).unwrap();
         assert_eq!(yozma.retention(), "never");
         assert_eq!(yozma.set_retention("week".into()), Err(MobileError::Invalid));
+
+        yozma.set_style("own".into()).unwrap();
+        yozma.set_own_style("  qisqa va samimiy  ".into()).unwrap();
+        let settings = yozma.settings();
+        assert_eq!((settings.style.as_str(), settings.style_own.as_str()), ("own", "qisqa va samimiy"));
+        assert_eq!(yozma.set_own_style("a".repeat(501)), Err(MobileError::Invalid));
     }
 
     #[test]

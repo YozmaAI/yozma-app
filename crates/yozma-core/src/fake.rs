@@ -193,6 +193,7 @@ impl AudioSource for FakeAudio {
 pub struct FakeBar {
     pub views: Arc<Mutex<Vec<BarView>>>,
     pub position: Arc<Mutex<Option<(crate::settings::BarPosition, u16)>>>,
+    pub live: Arc<Mutex<Vec<String>>>,
 }
 
 impl BarSink for FakeBar {
@@ -201,6 +202,10 @@ impl BarSink for FakeBar {
     }
 
     fn level(&self, _level: f32) {}
+
+    fn live(&self, text: &str) {
+        self.live.lock().unwrap().push(text.to_string());
+    }
 
     fn set_position(&self, position: crate::settings::BarPosition, x: u16) {
         *self.position.lock().unwrap() = Some((position, x));

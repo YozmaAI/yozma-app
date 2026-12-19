@@ -1080,6 +1080,17 @@ input[type="text"] {
   border-top: 1px solid var(--line);
 }
 
+.group-row.stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.group-row.stacked textarea {
+  width: 100%;
+  resize: vertical;
+}
+
 .group-row h3 {
   font-size: 13px;
   font-weight: 500;
@@ -4640,4 +4651,56 @@ input[type="text"] {
 
 .shortcut-fn p {
   margin: 0;
+}
+
+/* Files: one place to drop or pick an audio file, and how far it got. */
+.file-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  padding: 28px 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--card-r);
+  background: var(--card);
+  text-align: center;
+}
+
+.file-drop.over {
+  border-style: solid;
+  border-color: var(--accent, var(--line));
+}
+
+.file-drop p {
+  margin: 0;
+}
+
+.file-drop-title {
+  font-weight: 600;
+}
+
+.file-drop progress {
+  width: min(320px, 100%);
+}
+
+.problem .inline-btn {
+  margin-left: 10px;
+}
+
+/* History sync: the digits two devices compare, and the recovery code. */
+.sync-code {
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.sync-code.recovery {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 17px;
+  letter-spacing: 0.04em;
+  word-break: break-all;
+  user-select: all;
 }

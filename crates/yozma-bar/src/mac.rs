@@ -4,9 +4,9 @@
 
 use crate::layout::{
     Area, BOTTOM_MARGIN, BUTTON_HEIGHT, CANCEL_BUTTON, CANVAS_HEIGHT, CANVAS_WIDTH, CARD_RADIUS, Content, DRAG_START, Dock, EDGE_GAP,
-    FINISH_BUTTON, HANDS_FREE_WIDTH, HINT_GAP, HINT_HEIGHT, LISTENING_WIDTH, LevelBars, MIC_WIDTH, MessageLayout, PADDING, PILL_HEIGHT,
-    PROCESSING_WIDTH, Rect, TEXT_MAX_WIDTH, TOP_MARGIN, Tone, bar_x_of, capsule_left, capsule_x, content_for, dock_for, dock_of, idle_size,
-    lay_out_message, listening_width,
+    FINISH_BUTTON, HANDS_FREE_WIDTH, HINT_GAP, HINT_HEIGHT, LISTENING_WIDTH, LIVE_MAX_CHARS, LevelBars, MIC_WIDTH, MessageLayout, PADDING,
+    PILL_HEIGHT, PROCESSING_WIDTH, Rect, TEXT_MAX_WIDTH, TOP_MARGIN, Tone, bar_x_of, capsule_left, capsule_x, content_for, dock_for,
+    dock_of, idle_size, lay_out_message, listening_width, live_tail,
 };
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -70,6 +70,8 @@ struct Shared {
     busy: AtomicBool,
     stop: AtomicBool,
     callbacks: Mutex<Option<(OnAction, OnMoved)>>,
+    /// The words heard so far, over the listening pill; drawn on the next frame.
+    live: Mutex<String>,
 }
 
 pub struct Bar {
@@ -86,6 +88,7 @@ impl Bar {
             busy: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             callbacks: Mutex::new(Some((Box::new(on_action), Box::new(on_moved)))),
+            live: Mutex::new(String::new()),
         });
         let for_thread = shared.clone();
         std::thread::Builder::new()
@@ -104,7 +107,15 @@ impl Bar {
 
 impl BarSink for Bar {
     fn show(&self, view: BarView) {
+        // Whatever was heard belongs to the listening view; anything after it starts clean.
+        if !matches!(view, BarView::Listening { warning: None, .. }) {
+            self.shared.live.lock().unwrap().clear();
+        }
         self.shared.view.lock().unwrap().0 = view;
+    }
+
+    fn live(&self, text: &str) {
+        *self.shared.live.lock().unwrap() = live_tail(text, LIVE_MAX_CHARS);
     }
 
     fn level(&self, level: f32) {
@@ -672,6 +683,22 @@ impl State {
         draw_text(hint, f64::from(left + PADDING), centred_y(f64::from(top), f64::from(HINT_HEIGHT), 12.5), 12.5, true, WHITE);
     }
 
+    /// The words heard so far, in a bubble over the pill (under it when the bar is at the top),
+    /// where the hint goes when idle.
+    fn draw_live(&self, capsule: Rect) {
+        let live = self.shared.live.lock().unwrap().clone();
+        if live.is_empty() {
+            return;
+        }
+        let width = measure(&live, 12.5, true).width as f32 + PADDING * 2.0;
+        let left = capsule_left((capsule.left + capsule.right) / 2.0, width);
+        let top = if self.at_top() { capsule.bottom + HINT_GAP } else { capsule.top - HINT_GAP - HINT_HEIGHT };
+        let bubble = Rect { left, top, right: left + width, bottom: top + HINT_HEIGHT };
+        fill_round(bubble, f64::from(HINT_HEIGHT) / 2.0, PILL, 0.98);
+        stroke_round(bubble, f64::from(HINT_HEIGHT) / 2.0, EDGE, 0.14);
+        draw_text(&live, f64::from(left + PADDING), centred_y(f64::from(top), f64::from(HINT_HEIGHT), 12.5), 12.5, true, WHITE);
+    }
+
     fn draw_level(&self, capsule: Rect, hands_free: bool) {
         const BAR_WIDTH: f32 = 2.0;
         const BAR_GAP: f32 = 1.6;
@@ -691,6 +718,7 @@ impl State {
                 1.0,
             );
         }
+        self.draw_live(capsule);
         if hands_free {
             let cancel = inside(capsule, CANCEL_BUTTON);
             let hovered = self.hovered == Some(HoverTarget::Cancel);

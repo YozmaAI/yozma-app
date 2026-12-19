@@ -5,6 +5,7 @@
 //! and its text being inserted, and a disk flush must not be felt there.
 
 mod audio_files;
+mod history_sync;
 mod library;
 mod seal;
 
@@ -13,6 +14,7 @@ pub use seal::TextKey;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use seal::{SEALED_PREFIX, Sealer};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -20,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use yozma_core::Locale;
 use yozma_core::ports::SessionStore;
 use yozma_core::record::SessionRecord;
-use yozma_core::settings::{BAR_X_MAX, BarPosition, Cleanup, Retention, Settings, SttMode};
+use yozma_core::settings::{BAR_X_MAX, BarPosition, Cleanup, Retention, Settings, SpeechEngine, SttMode};
 use yozma_core::transforms::{Transform, builtin_transforms, is_builtin, is_valid_digit};
 use yozma_text::{ApostropheStyle, DictionaryEntry, RussianWords, Script, Snippet, TermKind, TextStyle, normalize_term, seed_entries};
 
@@ -332,6 +334,24 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account, category)
     );
 "#,
+    r#"
+    -- The dictation history on the account's other devices, sealed there (history_sync.rs). Each
+    -- dictation gets a sync id, a uuid apart from its local id, the first time it is sent. What
+    -- is here already is sent too, once the person turns the sync on.
+    ALTER TABLE dictation_session ADD COLUMN sync_id TEXT;
+    ALTER TABLE dictation_session ADD COLUMN sync_updated INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE dictation_session ADD COLUMN sync_sent INTEGER NOT NULL DEFAULT 0;
+    CREATE UNIQUE INDEX dictation_session_sync ON dictation_session (sync_id) WHERE sync_id IS NOT NULL;
+
+    -- A synced dictation the person deleted here, until the other devices hear of it. What the
+    -- retention period removes stays on the other devices: that is this device's choice only.
+    CREATE TABLE history_tombstone (
+        sync_id TEXT PRIMARY KEY,
+        account TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        sent INTEGER NOT NULL DEFAULT 0
+    );
+"#,
 ];
 
 fn now_ms() -> u64 {
@@ -406,6 +426,21 @@ fn seed_dictionary(connection: &mut Connection) -> rusqlite::Result<()> {
         params![SEED_VERSION],
     )?;
     transaction.commit()
+}
+
+fn personal_word_count(connection: &Connection) -> rusqlite::Result<u32> {
+    connection
+        .query_row(&format!("SELECT count(*) FROM dictionary_entry WHERE {PERSONAL_WORDS}"), [], |row| row.get::<_, i64>(0))
+        .map(count_u32)
+}
+
+fn is_personal_word(connection: &Connection, norm: &str) -> rusqlite::Result<bool> {
+    let sql = format!("SELECT count(*) FROM dictionary_entry WHERE term_norm = ?1 AND {PERSONAL_WORDS}");
+    Ok(connection.query_row(&sql, params![norm], |row| row.get::<_, i64>(0))? > 0)
+}
+
+fn count_u32(value: i64) -> u32 {
+    u32::try_from(value.max(0)).unwrap_or(u32::MAX)
 }
 
 /// The starting dictionary, where its words are missing. Whatever is there already stays.
@@ -613,6 +648,9 @@ fn read_settings(connection: &Connection) -> rusqlite::Result<Settings> {
             *style = chosen;
         }
     }
+    if let Some(value) = get_setting(connection, "style_own")? {
+        settings.style_own = value;
+    }
     if let Some(cleanup) = get_setting(connection, "cleanup")?.as_deref().and_then(Cleanup::parse) {
         settings.cleanup = cleanup;
     }
@@ -621,6 +659,12 @@ fn read_settings(connection: &Connection) -> rusqlite::Result<Settings> {
     }
     if let Some(value) = get_setting(connection, "transform_auto")? {
         settings.transform_auto = value;
+    }
+    if let Some(value) = get_setting(connection, "live_text")? {
+        settings.live_text = value != "off";
+    }
+    if let Some(engine) = get_setting(connection, "speech_engine")?.as_deref().and_then(SpeechEngine::parse) {
+        settings.speech_engine = engine;
     }
     Ok(settings)
 }
@@ -767,6 +811,8 @@ pub enum StoreError {
     InvalidTerm,
     /// What the Hub sent cannot be kept, and this says why.
     Invalid(&'static str),
+    /// The plan lets this account keep only so many words of its own, and they are all taken.
+    DictionaryFull(u32),
 }
 
 impl From<rusqlite::Error> for StoreError {
@@ -781,6 +827,7 @@ impl std::fmt::Display for StoreError {
             Self::Sqlite(error) => write!(f, "database error: {error}"),
             Self::InvalidTerm => write!(f, "invalid dictionary term"),
             Self::Invalid(what) => write!(f, "cannot keep this: {what}"),
+            Self::DictionaryFull(limit) => write!(f, "the dictionary holds {limit} words on this plan"),
         }
     }
 }
@@ -798,8 +845,16 @@ pub struct Store {
     audio_dir: PathBuf,
     /// Told after a change to anything that follows the account, so it can be sent soon.
     library_listener: Arc<Mutex<Option<Listener>>>,
+    /// How many words of their own the plan keeps, as the backend last said. `NO_CAP` when it set
+    /// none. Only new words are counted against it: whatever is here already keeps working.
+    dictionary_cap: Arc<AtomicU32>,
     _writer: Arc<WriterThread>,
 }
+
+const NO_CAP: u32 = u32::MAX;
+
+/// Words the person wrote or Yozma learned for them, not the starting list.
+const PERSONAL_WORDS: &str = "source IN ('user', 'learned') AND deleted_at IS NULL";
 
 type Listener = Box<dyn Fn() + Send + Sync>;
 
@@ -889,6 +944,7 @@ impl Store {
             sealer,
             audio_dir,
             library_listener: Arc::new(Mutex::new(None)),
+            dictionary_cap: Arc::new(AtomicU32::new(NO_CAP)),
             _writer: Arc::new(WriterThread { writes, thread: Mutex::new(Some(thread)) }),
         })
     }
@@ -929,14 +985,36 @@ impl Store {
         let (term, norm) = normalize_term(term).map_err(|_| StoreError::InvalidTerm)?;
         let forms: Vec<&str> = sounds_like.iter().map(|form| form.trim()).filter(|form| !form.is_empty()).take(MAX_SOUNDS_LIKE).collect();
         let now = now_ms() as i64;
-        self.reader.lock().unwrap().execute(
+        let reader = self.reader.lock().unwrap();
+        if let Some(limit) = self.dictionary_cap()
+            && !is_personal_word(&reader, &norm)?
+            && personal_word_count(&reader)? >= limit
+        {
+            return Err(StoreError::DictionaryFull(limit));
+        }
+        reader.execute(
             "INSERT INTO dictionary_entry (term, term_norm, sounds_like, created_at, updated_at, dirty) VALUES (?1, ?2, ?3, ?4, ?4, 1)
              ON CONFLICT (locale, term_norm) DO UPDATE SET term = ?1, source = 'user', updated_at = ?4, deleted_at = NULL, dirty = 1,
                  sounds_like = CASE WHEN ?3 = '' THEN sounds_like ELSE ?3 END",
             params![term, norm, forms.join("\n"), now],
         )?;
+        drop(reader);
         self.library_changed();
         Ok(())
+    }
+
+    /// What the backend says this account's plan allows. Words already kept are never taken away.
+    pub fn set_dictionary_cap(&self, cap: Option<u32>) {
+        self.dictionary_cap.store(cap.unwrap_or(NO_CAP), Ordering::Relaxed);
+    }
+
+    pub fn dictionary_cap(&self) -> Option<u32> {
+        Some(self.dictionary_cap.load(Ordering::Relaxed)).filter(|&cap| cap != NO_CAP)
+    }
+
+    /// Words the person wrote or Yozma learned, the ones a plan's limit counts.
+    pub fn personal_word_count(&self) -> Result<u32, StoreError> {
+        Ok(personal_word_count(&self.reader.lock().unwrap())?)
     }
 
     /// A word Yozma picked up from someone correcting a dictation, with what was heard instead.
@@ -944,12 +1022,21 @@ impl Store {
     pub fn learn_term(&self, term: &str, heard: &str) -> Result<bool, StoreError> {
         let (term, norm) = normalize_term(term).map_err(|_| StoreError::InvalidTerm)?;
         let now = now_ms() as i64;
-        let added = self.reader.lock().unwrap().execute(
+        let reader = self.reader.lock().unwrap();
+        // A full dictionary still learns how a word it has sounds, but takes in no new word.
+        if let Some(limit) = self.dictionary_cap()
+            && personal_word_count(&reader)? >= limit
+            && !is_personal_word(&reader, &norm)?
+        {
+            return Ok(false);
+        }
+        let added = reader.execute(
             "INSERT INTO dictionary_entry (term, term_norm, sounds_like, source, created_at, updated_at, dirty) VALUES (?1, ?2, ?3, 'learned', ?4, ?4, 1)
              ON CONFLICT (locale, term_norm) DO UPDATE SET sounds_like = CASE WHEN sounds_like = '' THEN ?3 ELSE sounds_like || char(10) || ?3 END, updated_at = ?4, dirty = 1
              WHERE source = 'learned' AND deleted_at IS NULL AND instr(char(10) || sounds_like || char(10), char(10) || ?3 || char(10)) = 0",
             params![term, norm, heard.trim(), now],
         )?;
+        drop(reader);
         if added > 0 {
             self.library_changed();
         }
@@ -1406,6 +1493,7 @@ impl Store {
     pub fn clear_history(&self) -> Result<(), StoreError> {
         self.flush();
         let reader = self.reader.lock().unwrap();
+        history_sync::bury(&reader, OF_CURRENT_ACCOUNT, [])?;
         reader.execute(&format!("DELETE FROM dictation_session AS s WHERE {OF_CURRENT_ACCOUNT}"), [])?;
         audio_files::sweep(&self.audio_dir, &reader);
         Ok(())
@@ -1428,7 +1516,10 @@ impl Store {
     /// One dictation, its text and its audio. The statistics keep its words: they were said.
     pub fn delete_session(&self, session_id: &str) -> Result<(), StoreError> {
         self.flush();
-        self.reader.lock().unwrap().execute("DELETE FROM dictation_session WHERE id = ?1", params![session_id])?;
+        let reader = self.reader.lock().unwrap();
+        history_sync::bury(&reader, "s.id = ?1", params![session_id])?;
+        reader.execute("DELETE FROM dictation_session WHERE id = ?1", params![session_id])?;
+        drop(reader);
         audio_files::remove(&self.audio_dir, session_id);
         Ok(())
     }
@@ -1446,8 +1537,8 @@ impl Store {
         let Some(original) = stored.and_then(|stored| sealer.open(&stored, session_id, "normalized")) else { return Ok(None) };
         upsert_draft(&reader, sealer, session_id, "final", &original)?;
         reader.execute(
-            "UPDATE dictation_session SET word_count = ?2 WHERE id = ?1",
-            params![session_id, yozma_core::pipeline::word_count(&original)],
+            "UPDATE dictation_session SET word_count = ?2, sync_sent = 0, sync_updated = ?3 WHERE id = ?1",
+            params![session_id, yozma_core::pipeline::word_count(&original), now_ms() as i64],
         )?;
         Ok(Some(original))
     }
@@ -1464,8 +1555,9 @@ impl Store {
         }
         let words = yozma_core::pipeline::word_count(final_text);
         transaction.execute(
-            "UPDATE dictation_session SET word_count = ?2, state = CASE WHEN state = 'failed' THEN 'copied' ELSE state END, error_code = NULL WHERE id = ?1",
-            params![session_id, words],
+            "UPDATE dictation_session SET word_count = ?2, state = CASE WHEN state = 'failed' THEN 'copied' ELSE state END, error_code = NULL,
+                 sync_sent = 0, sync_updated = ?3 WHERE id = ?1",
+            params![session_id, words, now_ms() as i64],
         )?;
         let first_time = transaction
             .execute("UPDATE dictation_session SET counted = 1 WHERE id = ?1 AND counted = 0 AND ?2 > 0", params![session_id, words])?
@@ -1825,6 +1917,31 @@ mod tests {
     }
 
     #[test]
+    fn a_plans_dictionary_limit_stops_new_words_and_keeps_the_rest() {
+        let temp = Temp::new("dictionary-cap");
+        let store = open_store(&temp.0);
+        store.add_term("Aziz", &[]).unwrap();
+        store.add_term("Nodira", &[]).unwrap();
+        store.set_dictionary_cap(Some(2));
+        assert_eq!(store.personal_word_count().unwrap(), 2);
+        assert!(matches!(store.add_term("Dilshod", &[]), Err(StoreError::DictionaryFull(2))));
+        store.add_term("Aziz", &["aziiz".into()]).expect("a word already kept can still be edited");
+        assert_eq!(store.import_terms(&[("Dilshod".into(), vec![]), ("Nodira".into(), vec![])]), 1, "only the word already there");
+        assert!(!store.learn_term("Clarion", "klarion").unwrap(), "no new word is learned when full");
+        assert!(entry(&store, "Payme").is_some(), "the starting list is not counted and keeps working");
+
+        store.delete_term("Nodira").unwrap();
+        store.add_term("Dilshod", &[]).expect("a free place can be taken again");
+
+        store.set_dictionary_cap(Some(1));
+        assert!(entry(&store, "Aziz").is_some() && entry(&store, "Dilshod").is_some(), "a smaller plan takes nothing away");
+
+        store.set_dictionary_cap(None);
+        store.add_term("Nodira", &[]).expect("no limit");
+        assert!(store.learn_term("Clarion", "klarion").unwrap());
+    }
+
+    #[test]
     fn snippets_are_kept_and_edited_and_their_bodies_are_sealed() {
         let temp = Temp::new("snippets");
         let store = open_store(&temp.0);
@@ -2098,6 +2215,12 @@ mod tests {
         assert_eq!(store.settings().bar_x, BAR_X_MAX, "still on the screen");
         store.set_setting("stt_mode", "SMART").unwrap();
         assert_eq!(store.settings().stt_mode, SttMode::Smart);
+        assert!(store.settings().live_text);
+        store.set_setting("live_text", "off").unwrap();
+        assert!(!store.settings().live_text);
+        assert_eq!(store.settings().speech_engine, SpeechEngine::Device);
+        store.set_setting("speech_engine", "cloud").unwrap();
+        assert_eq!(store.settings().speech_engine, SpeechEngine::Cloud);
     }
 
     /// A folder of its own, so the audio files of parallel tests never meet.

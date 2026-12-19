@@ -30,6 +30,14 @@ class AppState(private val prefs: SharedPreferences, val version: String) {
     var creatingNote by mutableStateOf(false)
     /** A short line at the bottom of the screen after an action, cleared by the next one. */
     var toast by mutableStateOf<String?>(null)
+    /** The history sync for the settings: null until read, or when signed out. */
+    var historySync by mutableStateOf<app.yozma.core.HistorySyncInfo?>(null)
+    /** Shown once, right after the account's first device made the key or a new code was made. */
+    var recoveryCode by mutableStateOf<String?>(null)
+    var syncProblem by mutableStateOf<String?>(null)
+    var syncBusy by mutableStateOf(false)
+    /** The file or voice message being turned into text, or how that ended. */
+    var file by mutableStateOf<FileStage>(FileStage.Idle)
     /** A newer version on the site, for copies installed from it. */
     var update by mutableStateOf<app.yozma.Updates.Available?>(null)
     val library = Library()
@@ -64,4 +72,17 @@ class AppState(private val prefs: SharedPreferences, val version: String) {
         private const val ONBOARDED = "onboarded"
         private const val EVER = "ever_onboarded"
     }
+}
+
+/** Where a file is on its way to text. */
+sealed class FileStage {
+    data object Idle : FileStage()
+
+    /** `stage` is reading, with seconds read, or sending, with the part out of how many. */
+    data class Busy(val stage: String = "reading", val part: Int = 0, val parts: Int = 0, val seconds: Long = 0) : FileStage()
+
+    data class Done(val text: String) : FileStage()
+
+    /** The codes are the core's: plan, quota, too_long, unsupported, broken, empty, cancelled, offline, signed_out, busy, failed. */
+    data class Failed(val code: String, val text: String, val seconds: Long, val left: Long) : FileStage()
 }
