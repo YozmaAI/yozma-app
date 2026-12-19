@@ -162,6 +162,13 @@ pub struct Access {
     /// Missing from a backend older than its own model, which means no.
     #[serde(default, rename = "fileFirst")]
     pub file_first: bool,
+    /// Words shown while they are spoken. Missing from a backend older than the field, which
+    /// then means whatever marks a paid plan.
+    #[serde(default, rename = "liveText")]
+    pub live_text: Option<bool>,
+    /// The more accurate cloud model, with the device as its backup. Missing means paid.
+    #[serde(default, rename = "cloudSpeech")]
+    pub cloud_speech: Option<bool>,
 }
 
 fn is_free_tier<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {

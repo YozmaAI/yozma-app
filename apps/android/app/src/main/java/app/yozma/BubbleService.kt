@@ -149,6 +149,10 @@ class BubbleService : Service() {
             bubble?.pushLevel(level)
         }
 
+        override fun live(text: String) {
+            main.post { showLive(text) }
+        }
+
         override fun cue(start: Boolean) {
             main.post { buzz() }
         }
@@ -206,6 +210,15 @@ class BubbleService : Service() {
         recorder = null
         if (prefs.modeB) goForeground(microphone = false)
         Diag.log("Mikrofon yopildi, eng baland ${rec.peak}${rec.error?.let { ", xato $it" } ?: ""}")
+    }
+
+    /** The pill widens once when the first words come and narrows when they are gone. */
+    private fun showLive(text: String) {
+        val view = bubble ?: return
+        if (state !is BubbleState.Listening) return
+        val widened = view.live.isEmpty() != text.isEmpty()
+        view.live = text
+        if (widened) resize()
     }
 
     private fun showState(next: BubbleState) {

@@ -22,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use yozma_core::Locale;
 use yozma_core::ports::SessionStore;
 use yozma_core::record::SessionRecord;
-use yozma_core::settings::{BAR_X_MAX, BarPosition, Cleanup, Retention, Settings, SttMode};
+use yozma_core::settings::{BAR_X_MAX, BarPosition, Cleanup, Retention, Settings, SpeechEngine, SttMode};
 use yozma_core::transforms::{Transform, builtin_transforms, is_builtin, is_valid_digit};
 use yozma_text::{ApostropheStyle, DictionaryEntry, RussianWords, Script, Snippet, TermKind, TextStyle, normalize_term, seed_entries};
 
@@ -659,6 +659,12 @@ fn read_settings(connection: &Connection) -> rusqlite::Result<Settings> {
     }
     if let Some(value) = get_setting(connection, "transform_auto")? {
         settings.transform_auto = value;
+    }
+    if let Some(value) = get_setting(connection, "live_text")? {
+        settings.live_text = value != "off";
+    }
+    if let Some(engine) = get_setting(connection, "speech_engine")?.as_deref().and_then(SpeechEngine::parse) {
+        settings.speech_engine = engine;
     }
     Ok(settings)
 }
@@ -2209,6 +2215,12 @@ mod tests {
         assert_eq!(store.settings().bar_x, BAR_X_MAX, "still on the screen");
         store.set_setting("stt_mode", "SMART").unwrap();
         assert_eq!(store.settings().stt_mode, SttMode::Smart);
+        assert!(store.settings().live_text);
+        store.set_setting("live_text", "off").unwrap();
+        assert!(!store.settings().live_text);
+        assert_eq!(store.settings().speech_engine, SpeechEngine::Device);
+        store.set_setting("speech_engine", "cloud").unwrap();
+        assert_eq!(store.settings().speech_engine, SpeechEngine::Cloud);
     }
 
     /// A folder of its own, so the audio files of parallel tests never meet.

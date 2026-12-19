@@ -183,6 +183,34 @@ pub fn style_group(process_name: &str) -> StyleGroup {
 /// Cyrillic. This pair kept every language in the words it was spoken in (Phase 0 report).
 pub const DEFAULT_LANGUAGE_HINTS: [&str; 2] = ["uz-UZ", "en-US"];
 
+/// Which model hears a dictation when this build can hear speech on the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpeechEngine {
+    /// On the device, with the backend as the way out. Free and unlimited.
+    #[default]
+    Device,
+    /// The backend's more accurate model while the plan's words last (Plus and up), with the
+    /// device as the way out.
+    Cloud,
+}
+
+impl SpeechEngine {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpeechEngine::Device => "device",
+            SpeechEngine::Cloud => "cloud",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "device" => Some(SpeechEngine::Device),
+            "cloud" => Some(SpeechEngine::Cloud),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub script: Script,
@@ -210,6 +238,9 @@ pub struct Settings {
     pub transforms_enabled: bool,
     /// A transform applied to every dictation; empty for none.
     pub transform_auto: String,
+    /// Shows the words on the bar while they are spoken, where the plan and the model allow it.
+    pub live_text: bool,
+    pub speech_engine: SpeechEngine,
 }
 
 /// How long a description of one's own style may be. The backend takes 1 000 characters of
@@ -252,6 +283,8 @@ impl Default for Settings {
             cleanup: Cleanup::default(),
             transforms_enabled: true,
             transform_auto: String::new(),
+            live_text: true,
+            speech_engine: SpeechEngine::default(),
         }
     }
 }
@@ -295,6 +328,16 @@ mod tests {
         assert_eq!(settings.style_for(StyleGroup::Email), TextStyle::Formal);
         assert_eq!(Settings::default().style_for(StyleGroup::Personal), TextStyle::Formal);
         assert_eq!(Cleanup::default(), Cleanup::Light, "by rule, so it costs nothing");
+    }
+
+    #[test]
+    fn the_device_hears_by_default_and_the_engine_round_trips() {
+        assert_eq!(Settings::default().speech_engine, SpeechEngine::Device);
+        assert!(Settings::default().live_text);
+        for engine in [SpeechEngine::Device, SpeechEngine::Cloud] {
+            assert_eq!(SpeechEngine::parse(engine.as_str()), Some(engine));
+        }
+        assert_eq!(SpeechEngine::parse("auto"), None);
     }
 
     #[test]

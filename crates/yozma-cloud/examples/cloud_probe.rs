@@ -54,7 +54,7 @@ fn dictate(provider: &dyn SttProvider, chunks: &[Box<[i16]>], paced: bool) -> Re
         match events.recv_timeout(SETTLE) {
             Ok((_, SttEvent::Ready)) => {}
             Ok((at, SttEvent::Final(text))) => return Ok((text, at.duration_since(ended).as_millis())),
-            Ok((_, SttEvent::Progress(_) | SttEvent::Kept { .. })) => {}
+            Ok((_, SttEvent::Progress(_) | SttEvent::Kept { .. } | SttEvent::Live(_))) => {}
             Ok((_, SttEvent::Failed(failure))) => {
                 return Err(format!("{} ({}, fallback {})", failure.code.as_str(), failure.detail, failure.try_fallback));
             }

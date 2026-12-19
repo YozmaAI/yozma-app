@@ -25,9 +25,10 @@ interface SelectProps<K extends SettingKey> extends Shared {
   label: MessageKey;
   hint?: ReactNode;
   options: { value: Settings[K]; label: string }[];
+  disabled?: boolean;
 }
 
-function SelectRow<K extends SettingKey>({ setting, label, hint, current, options, onChoose }: SelectProps<K>) {
+function SelectRow<K extends SettingKey>({ setting, label, hint, current, options, onChoose, disabled }: SelectProps<K>) {
   const t = useT();
   return (
     <div className="group-row">
@@ -35,7 +36,7 @@ function SelectRow<K extends SettingKey>({ setting, label, hint, current, option
         <h3>{t(label)}</h3>
         {hint && <p>{hint}</p>}
       </div>
-      <Select className="wide" aria-label={t(label)} value={current[setting]} onChange={(event) => onChoose(setting, event.target.value)}>
+      <Select className="wide" aria-label={t(label)} value={current[setting]} disabled={disabled} onChange={(event) => onChoose(setting, event.target.value)}>
         {options.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
@@ -46,7 +47,7 @@ function SelectRow<K extends SettingKey>({ setting, label, hint, current, option
   );
 }
 
-function ToggleRow({ label, hint, on, onChange }: { label: MessageKey; hint?: MessageKey; on: boolean; onChange: (on: boolean) => void }) {
+function ToggleRow({ label, hint, on, onChange, disabled }: { label: MessageKey; hint?: MessageKey; on: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
   const t = useT();
   return (
     <div className="group-row">
@@ -54,7 +55,7 @@ function ToggleRow({ label, hint, on, onChange }: { label: MessageKey; hint?: Me
         <h3>{t(label)}</h3>
         {hint && <p>{t(hint)}</p>}
       </div>
-      <button type="button" className="toggle" role="switch" aria-checked={on} aria-label={t(label)} onClick={() => onChange(!on)} />
+      <button type="button" className="toggle" role="switch" aria-checked={on} aria-label={t(label)} disabled={disabled} onClick={() => onChange(!on)} />
     </div>
   );
 }
@@ -105,6 +106,7 @@ function General({ current, onChoose }: Shared) {
             { value: "ru-RU,en-US", label: t("settings.speechRussian") },
           ]}
         />
+        {current.on_device && <PlusSpeech {...shared} />}
         <div className="group-row">
           <div>
             <h3>{t("settings.script")}</h3>
@@ -140,6 +142,53 @@ function General({ current, onChoose }: Shared) {
       </div>
       {dialog === "mic" && <MicDialog current={current} onChoose={onChoose} onClose={() => setDialog(null)} />}
       {dialog === "shortcut" && <ShortcutDialog current={current} onChoose={onChoose} onClose={() => setDialog(null)} />}
+    </>
+  );
+}
+
+/**
+ * Builds that hear on the computer only. Plus and Pro see the words while speaking and may put the
+ * cloud model first; Free sees both switched off, as the engine treats them, with the way to Plus.
+ * The backend decides what the plan allows; this only shows it.
+ */
+function PlusSpeech({ current, onChoose }: Shared) {
+  const t = useT();
+  const plan = usePlan();
+  const [plansOpen, setPlansOpen] = useState(false);
+  const locked = plan === "free";
+  return (
+    <>
+      {locked && (
+        <div className="group-row">
+          <div className="style-lock" role="note">
+            <Lock size={15} strokeWidth={1.6} />
+            <p>{t("settings.plusLocked")}</p>
+            <button type="button" className="btn" onClick={() => setPlansOpen(true)}>
+              {t("usage.plans")}
+            </button>
+          </div>
+        </div>
+      )}
+      <ToggleRow
+        label="settings.liveText"
+        hint="settings.liveTextHint"
+        on={!locked && current.live_text === "on"}
+        disabled={locked}
+        onChange={(on) => onChoose("live_text", on ? "on" : "off")}
+      />
+      <SelectRow
+        current={locked ? { ...current, speech_engine: "device" } : current}
+        onChoose={onChoose}
+        setting="speech_engine"
+        label="settings.engine"
+        hint={t("settings.engineHint")}
+        disabled={locked}
+        options={[
+          { value: "device", label: t("settings.engineDevice") },
+          { value: "cloud", label: t("settings.engineCloud") },
+        ]}
+      />
+      {plansOpen && <PlansDialog onClose={() => setPlansOpen(false)} />}
     </>
   );
 }

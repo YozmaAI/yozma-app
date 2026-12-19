@@ -336,6 +336,20 @@ class MainActivity : ComponentActivity(), Actions {
         }
     }
 
+    override fun setLiveText(on: Boolean) {
+        Core.run(this, { core -> core.setLiveText(on) }) { result ->
+            result.onFailure { Diag.log("Jonli matn saqlanmadi: ${it.javaClass.simpleName}") }
+            reload()
+        }
+    }
+
+    override fun setCloudModel(on: Boolean) {
+        Core.run(this, { core -> core.setCloudModel(on) }) { result ->
+            result.onFailure { Diag.log("Model tanlovi saqlanmadi: ${it.javaClass.simpleName}") }
+            reload()
+        }
+    }
+
     override fun setStyle(style: String) {
         Core.run(this, { core -> core.setStyle(style) }) { result ->
             result.onFailure { Diag.log("Uslub saqlanmadi: ${it.javaClass.simpleName}") }

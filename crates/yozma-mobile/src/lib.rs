@@ -31,6 +31,7 @@ use yozma_cloud::{
 use yozma_core::Locale;
 use yozma_core::engine::{Deps, Engine, EngineEvent, Hotkey};
 use yozma_core::ports::{AudioEvent, BarAction, PlanLimits, Rewriter, SessionStore, SttProvider};
+use yozma_core::settings::SpeechEngine;
 use yozma_store::{Store, TextKey};
 use yozma_text::{ApostropheStyle, Script};
 
@@ -219,6 +220,12 @@ pub struct PhoneSettings {
     /// `formal`, `casual` or `very_casual`: punctuation and capitals only, Plus and Pro only.
     /// `own`: a model rewrites the text as `style_own` describes, Plus and Pro only.
     pub style: String,
+    /// The words heard so far are shown while listening. Plus and Pro only.
+    pub live_text: bool,
+    /// The backend's model hears first and the phone's is its backup. Plus and Pro only.
+    pub cloud_model: bool,
+    /// This build can hear on the phone itself, so the two choices above mean something.
+    pub on_device: bool,
     /// How the person describes their own style, at most 500 characters.
     pub style_own: String,
 }
@@ -286,6 +293,40 @@ pub enum LoginState {
     Unknown,
 }
 
+/// On a test build with tinyasr, the phone hears first while signed in, and the backend is its
+/// backup; with the cloud model chosen on Plus, the other way round.
+#[cfg(feature = "local-stt")]
+fn on_device_first(
+    cloud: &Arc<Cloud>,
+    limits: &Arc<PlanLimits>,
+    uzbek: Arc<dyn SttProvider>,
+    russian: Arc<dyn SttProvider>,
+) -> (Arc<dyn SttProvider>, Arc<dyn SttProvider>) {
+    use yozma_local::{Gate, LocalFirst, ModelSource, TinyAsr, Voice};
+    let Some(source) = ModelSource::find() else {
+        log::error!("local-stt: no tinyasr model in this build, speech stays with the backend");
+        return (uzbek, russian);
+    };
+    let local = Arc::new(TinyAsr::new(source));
+    let signed_in = cloud.clone();
+    let plan = limits.clone();
+    let gate = Gate::new(move || signed_in.is_signed_in()).with_cloud_first(move || plan.cloud_first());
+    (
+        Arc::new(LocalFirst::new(local.clone(), Voice::Uzbek, uzbek, gate.clone())),
+        Arc::new(LocalFirst::new(local, Voice::Russian, russian, gate)),
+    )
+}
+
+#[cfg(not(feature = "local-stt"))]
+fn on_device_first(
+    _cloud: &Arc<Cloud>,
+    _limits: &Arc<PlanLimits>,
+    uzbek: Arc<dyn SttProvider>,
+    russian: Arc<dyn SttProvider>,
+) -> (Arc<dyn SttProvider>, Arc<dyn SttProvider>) {
+    (uzbek, russian)
+}
+
 struct Speech {
     primary: Arc<dyn SttProvider>,
     russian: Arc<dyn SttProvider>,
@@ -345,7 +386,8 @@ impl Yozma {
 
         let limits = Arc::new(PlanLimits::default());
         let routes = yozma_cloud::backend_routes(&cloud, &limits, runtime.handle());
-        let speech = Speech { primary: routes.primary, russian: routes.russian, fallback: routes.fallback };
+        let (primary, russian) = on_device_first(&cloud, &limits, routes.primary, routes.russian);
+        let speech = Speech { primary, russian, fallback: routes.fallback };
         let rewriter: Arc<dyn Rewriter> = Arc::new(CloudRewriter { cloud: cloud.clone(), runtime: runtime.handle().clone() });
 
         runtime.spawn(report_usage_forever(cloud.clone(), Arc::new(StoreOutbox(store.clone()))));
@@ -472,8 +514,21 @@ impl Yozma {
             locale: settings.locale.as_str().to_string(),
             donate_voice: settings.donate_voice,
             style: chosen_style(settings.style_other),
+            live_text: settings.live_text,
+            cloud_model: settings.speech_engine == SpeechEngine::Cloud,
+            on_device: cfg!(feature = "local-stt"),
             style_own: settings.style_own,
         }
+    }
+
+    pub fn set_live_text(&self, on: bool) -> Result<(), MobileError> {
+        self.set("live_text", if on { "on" } else { "off" })
+    }
+
+    /// The plan still decides: on Free the phone hears whatever this says.
+    pub fn set_cloud_model(&self, on: bool) -> Result<(), MobileError> {
+        let engine = if on { SpeechEngine::Cloud } else { SpeechEngine::Device };
+        self.set("speech_engine", engine.as_str())
     }
 
     /// One style for every app, as on the desktop: the engine keeps one key per kind of app.
@@ -817,6 +872,7 @@ mod tests {
             self.0.states.lock().unwrap().push(state);
         }
         fn level(&self, _level: f32) {}
+        fn live(&self, _text: String) {}
         fn cue(&self, _start: bool) {}
         fn open_app(&self, _reason: String) {}
         fn read_field(&self, _target: FieldTarget) -> Option<String> {
@@ -891,6 +947,19 @@ mod tests {
         assert_eq!(yozma.set_languages(vec![]), Err(MobileError::Invalid));
         assert_eq!(yozma.set_languages(vec!["uz-UZ,ru-RU".into()]), Err(MobileError::Invalid));
         assert_eq!(yozma.set_locale("de".into()), Err(MobileError::Invalid));
+    }
+
+    #[test]
+    fn live_text_and_the_cloud_model_are_kept() {
+        let yozma = core();
+        let first = yozma.settings();
+        assert!(first.live_text, "live text is on until turned off");
+        assert!(!first.cloud_model, "the phone's own model is the default");
+        assert_eq!(first.on_device, cfg!(feature = "local-stt"));
+        yozma.set_live_text(false).unwrap();
+        yozma.set_cloud_model(true).unwrap();
+        let kept = yozma.settings();
+        assert!(!kept.live_text && kept.cloud_model);
     }
 
     #[test]

@@ -180,6 +180,28 @@ impl Content {
     }
 }
 
+/// How much of what is being heard fits over the listening pill: one line, small enough to leave
+/// the work under it in view.
+pub const LIVE_MAX_CHARS: usize = 56;
+
+/// The end of what has been heard so far, which is what the person is saying now. Cut at a word
+/// where it can be, with an ellipsis for what went before. Empty when nothing is heard yet.
+pub fn live_tail(text: &str, max_chars: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text;
+    }
+    let room = max_chars.saturating_sub(1);
+    let tail: String = text.chars().skip(count - room).collect();
+    // A word cut in half reads as a mistake; start at the next whole word if one is near.
+    let tail = match tail.find(' ') {
+        Some(space) if space < room / 3 => &tail[space + 1..],
+        _ => tail.as_str(),
+    };
+    format!("…{tail}")
+}
+
 /// The listening pill.
 pub fn listening_width(hands_free: bool) -> f32 {
     if hands_free { HANDS_FREE_WIDTH } else { LISTENING_WIDTH }
@@ -642,5 +664,17 @@ mod tests {
             bars.advance();
         }
         assert!(bars.heights().iter().all(|&height| height <= 1.0));
+    }
+
+    #[test]
+    fn what_is_heard_shows_its_end_from_a_whole_word() {
+        assert_eq!(live_tail("  salom   dunyo ", 56), "salom dunyo");
+        assert_eq!(live_tail("", 56), "");
+        let long = "bugun ertalab shaharga borib bozordan non va sut olib keldim";
+        let shown = live_tail(long, 30);
+        assert!(shown.starts_with('…'), "{shown}");
+        assert!(shown.chars().count() <= 30, "{shown}");
+        assert!(shown.ends_with("olib keldim"), "{shown}");
+        assert!(!shown.starts_with("…r"), "starts at a whole word: {shown}");
     }
 }

@@ -184,7 +184,7 @@ mod tests {
             assert!(!text.chars().any(|ch| ch.is_ascii_alphabetic()), "{label:?}");
         }
         for notice in notices() {
-            let text = notice_text(notice, Locale::UzCyrillic).replace("Yozma", "").replace("Ctrl+Z", "");
+            let text = notice_text(notice, Locale::UzCyrillic).replace("Yozma", "").replace("Ctrl+Z", "").replace("⌘Z", "");
             let text = text.trim_end_matches([':', ' ']);
             assert!(!text.chars().any(|ch| ch.is_ascii_alphabetic()), "{notice:?}");
         }

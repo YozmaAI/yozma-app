@@ -149,6 +149,24 @@ fun Settings(state: AppState, actions: Actions) {
                         actions.saveLanguages(languages, false, it)
                     }
                 }
+                if (settings.onDevice) {
+                    // Plus and Pro only, as the core decides: without an account it is Free.
+                    val locked = state.account?.plan?.let { it == "free" } ?: true
+                    Toggle(t("settings.liveText"), settings.liveText && !locked) { on ->
+                        if (locked) actions.openUrl("https://yozma.app/#pricing") else actions.setLiveText(on)
+                    }
+                    Text(t("settings.liveTextHint"), style = Yozma.Small)
+                    Text(t("settings.engine"), style = Yozma.Small, modifier = Modifier.padding(top = 8.dp))
+                    Options(
+                        listOf("device" to t("settings.engineDevice"), "cloud" to t("settings.engineCloud")),
+                        if (settings.cloudModel && !locked) "cloud" else "device",
+                    ) { if (locked) actions.openUrl("https://yozma.app/#pricing") else actions.setCloudModel(it == "cloud") }
+                    Text(t("settings.engineHint"), style = Yozma.Small, modifier = Modifier.padding(bottom = 8.dp))
+                    if (locked) {
+                        Text(t("settings.plusLocked"), style = Yozma.Small)
+                        Link(t("settings.plans")) { actions.openUrl("https://yozma.app/#pricing") }
+                    }
+                }
             }
         }
 

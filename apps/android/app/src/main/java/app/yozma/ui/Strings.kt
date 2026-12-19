@@ -499,6 +499,25 @@ private val TEXTS: Map<String, Array<String>> = mapOf(
     "settings.interface" to arrayOf("Interfeys tili", "Язык интерфейса", "App language"),
     "settings.script" to arrayOf("Yozuv", "Алфавит", "Alphabet"),
     "settings.apostrophe" to arrayOf("[[Oʻ]] va [[gʻ]]", "oʻ и gʻ", "oʻ and gʻ"),
+    "settings.liveText" to arrayOf("Gapirayotganda matnni körsatiş", "Показывать текст во время речи", "Show text while speaking"),
+    "settings.liveTextHint" to arrayOf(
+        "Sözlar tugmada gapirgan sari çiqadi. Kiritiladigan matn tasdiqlaganingizda tayyor böladi.",
+        "Слова появляются на кнопке по мере речи. Вставляемый текст готов, когда вы подтверждаете.",
+        "Words appear on the button as you speak. The text that goes in is ready when you confirm.",
+    ),
+    "settings.engine" to arrayOf("Nutqni taniş", "Распознавание речи", "Speech recognition"),
+    "settings.engineDevice" to arrayOf("Telefonda", "На телефоне", "On this phone"),
+    "settings.engineCloud" to arrayOf("Bulut modeli", "Облачная модель", "Cloud model"),
+    "settings.engineHint" to arrayOf(
+        "Bulut modeli aniqroq. Internet yoki limit yetmasa, telefoningizdagi model yozib beradi.",
+        "Облачная модель точнее. Если нет интернета или лимит исчерпан, текст запишет модель на телефоне.",
+        "The cloud model is more accurate. Without internet or with the limit used up, the model on your phone writes it.",
+    ),
+    "settings.plusLocked" to arrayOf(
+        "Jonli matn va bulut modeli Plus va Pro tariflarida.",
+        "Живой текст и облачная модель доступны в Plus и Pro.",
+        "Live text and the cloud model come with Plus and Pro.",
+    ),
     "settings.style" to arrayOf("Uslub", "Стиль", "Style"),
     "settings.styleHint" to arrayOf(
         "Rasmiy, Erkin va Juda erkin faqat tiniş belgilari va boş harflarni özgartiradi, sözlarni emas. Hamma ilovada bir xil.",

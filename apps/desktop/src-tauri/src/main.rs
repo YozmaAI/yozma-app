@@ -83,6 +83,12 @@ struct SettingsDto {
     transforms_enabled: &'static str,
     transform_auto: String,
     onboarded: bool,
+    /// Words shown while speaking, where the plan has them (Plus and up).
+    live_text: &'static str,
+    /// "device" or "cloud": which model hears first, where the plan has the cloud model.
+    speech_engine: &'static str,
+    /// This build hears on the computer (`local-stt`), so the two settings above mean something.
+    on_device: bool,
 }
 
 #[derive(Serialize)]
@@ -924,6 +930,9 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         transforms_enabled: if settings.transforms_enabled { "on" } else { "off" },
         transform_auto: settings.transform_auto,
         onboarded: is_onboarded(&app),
+        live_text: if settings.live_text { "on" } else { "off" },
+        speech_engine: settings.speech_engine.as_str(),
+        on_device: cfg!(feature = "local-stt"),
     }
 }
 
@@ -1019,6 +1028,8 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "style_own" => value.chars().count() <= yozma_core::settings::MAX_OWN_STYLE_CHARS,
         "cleanup" => Cleanup::parse(value).is_some(),
         "transforms_enabled" => matches!(value, "on" | "off"),
+        "live_text" => matches!(value, "on" | "off"),
+        "speech_engine" => yozma_core::settings::SpeechEngine::parse(value).is_some(),
         // Any key: a transform that is gone by the time it matters simply does not run.
         "transform_auto" => value.len() <= MAX_TRANSFORM_KEY,
         _ => false,
@@ -1572,6 +1583,9 @@ mod tests {
         assert!(is_valid_setting("cleanup", "medium"));
         assert!(!is_valid_setting("cleanup", "heavy"));
         assert!(is_valid_setting("transforms_enabled", "off"));
+        assert!(is_valid_setting("live_text", "off"));
+        assert!(is_valid_setting("speech_engine", "cloud"));
+        assert!(!is_valid_setting("speech_engine", "server"));
         assert!(is_valid_setting("transform_auto", ""));
         assert!(!is_valid_setting("transform_auto", &"x".repeat(65)));
         assert!(is_valid_setting("onboarded", "1"));

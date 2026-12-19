@@ -54,9 +54,15 @@ export interface Settings {
   /** Which transform runs on every dictation. Empty means none. */
   transform_auto: string;
   onboarded: boolean;
+  /** Words shown while speaking, where the plan has them (Plus and up). */
+  live_text: "on" | "off";
+  /** Which model hears first, where the plan has the cloud model. */
+  speech_engine: "device" | "cloud";
+  /** This build hears on the computer, so the two settings above mean something. */
+  on_device: boolean;
 }
 
-export type SettingKey = Exclude<keyof Settings, "onboarded" | "voice_donation">;
+export type SettingKey = Exclude<keyof Settings, "onboarded" | "voice_donation" | "on_device">;
 
 export interface AuthState {
   available: boolean;

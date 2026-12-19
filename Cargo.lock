@@ -6234,6 +6234,7 @@ dependencies = [
  "yozma-cloud",
  "yozma-core",
  "yozma-files",
+ "yozma-local",
  "yozma-store",
  "yozma-text",
 ]

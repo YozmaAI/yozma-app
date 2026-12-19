@@ -3,9 +3,9 @@
 
 use crate::layout::{
     Area, BUTTON_HEIGHT, CANCEL_BUTTON, CANVAS_HEIGHT, CANVAS_WIDTH, CARD_RADIUS, Content, DRAG_START, Dock, EDGE_GAP, FINISH_BUTTON,
-    HANDS_FREE_WIDTH, HINT_GAP, HINT_HEIGHT, IDLE_HEIGHT, IDLE_WIDTH, LISTENING_WIDTH, LevelBars, MIC_WIDTH, MessageLayout, PADDING,
-    PILL_HEIGHT, PROCESSING_WIDTH, Rect, TEXT_MAX_WIDTH, Tone, bar_x_of, canvas_origin, capsule_left, capsule_x, content_for, dock_for,
-    dock_of, idle_size, lay_out_message, listening_width,
+    HANDS_FREE_WIDTH, HINT_GAP, HINT_HEIGHT, IDLE_HEIGHT, IDLE_WIDTH, LISTENING_WIDTH, LIVE_MAX_CHARS, LevelBars, MIC_WIDTH, MessageLayout,
+    PADDING, PILL_HEIGHT, PROCESSING_WIDTH, Rect, TEXT_MAX_WIDTH, Tone, bar_x_of, canvas_origin, capsule_left, capsule_x, content_for,
+    dock_for, dock_of, idle_size, lay_out_message, listening_width, live_tail,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, AtomicU32, Ordering};
@@ -95,6 +95,9 @@ struct Shared {
     at_top: AtomicBool,
     /// Which of its three places it is in. See `dock_of`.
     bar_x: AtomicU16,
+    /// The words heard so far, over the listening pill. The level animation repaints every frame
+    /// while listening, so storing them is enough.
+    live: Mutex<String>,
 }
 
 /// Handle to the bar. The window lives on its own thread with its own message loop.
@@ -112,6 +115,7 @@ impl Bar {
             hwnd: AtomicIsize::new(0),
             at_top: AtomicBool::new(false),
             bar_x: AtomicU16::new(BAR_X_MIDDLE),
+            live: Mutex::new(String::new()),
         });
         let for_thread = shared.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -131,8 +135,16 @@ impl Bar {
 
 impl BarSink for Bar {
     fn show(&self, view: BarView) {
+        // Whatever was heard belongs to the listening view; anything after it starts clean.
+        if !matches!(view, BarView::Listening { warning: None, .. }) {
+            self.shared.live.lock().unwrap().clear();
+        }
         self.shared.view.lock().unwrap().0 = view;
         self.poke(WM_YOZMA_UPDATE);
+    }
+
+    fn live(&self, text: &str) {
+        *self.shared.live.lock().unwrap() = live_tail(text, LIVE_MAX_CHARS);
     }
 
     fn level(&self, level: f32) {
@@ -800,6 +812,25 @@ impl State {
         }
     }
 
+    /// The words heard so far, in a bubble over the pill (under it when the bar is at the top),
+    /// where the hint goes when idle.
+    fn draw_live(&self, capsule: Rect) {
+        let live = self.shared.live.lock().unwrap().clone();
+        if live.is_empty() {
+            return;
+        }
+        let painter = &self.painter;
+        if let Ok((layout, width)) = painter.layout(&live, &painter.text_format, HINT_HEIGHT) {
+            let bubble_width = width + PADDING * 2.0;
+            let left = capsule_left((capsule.left + capsule.right) / 2.0, bubble_width);
+            let top = if self.at_top() { capsule.bottom + HINT_GAP } else { capsule.top - HINT_GAP - HINT_HEIGHT };
+            let bubble = Rect { left, top, right: left + bubble_width, bottom: top + HINT_HEIGHT };
+            painter.fill_round(bubble, HINT_HEIGHT / 2.0, PILL, 0.98);
+            painter.stroke_round(bubble, HINT_HEIGHT / 2.0, EDGE, 0.14);
+            painter.draw_layout(&layout, left + PADDING, top, WHITE);
+        }
+    }
+
     fn draw_level(&self, capsule: Rect, hands_free: bool) {
         const BAR_WIDTH: f32 = 2.0;
         const BAR_GAP: f32 = 1.6;
@@ -816,6 +847,7 @@ impl State {
             let bar = Rect { left: x, top: middle - height / 2.0, right: x + BAR_WIDTH, bottom: middle + height / 2.0 };
             painter.fill_round(bar, BAR_WIDTH / 2.0, CREAM, 1.0);
         }
+        self.draw_live(capsule);
         if hands_free {
             let cancel = inside(capsule, CANCEL_BUTTON);
             let hovered = self.hovered_action == Some(HoverTarget::Cancel);
@@ -908,6 +940,7 @@ pub fn render_preview(view: BarView, locale: Locale, level: f32, hovered: bool, 
         hwnd: AtomicIsize::new(0),
         at_top: AtomicBool::new(at_top),
         bar_x: AtomicU16::new(BAR_X_MIDDLE),
+        live: Mutex::new(String::new()),
     });
     let width = CANVAS_WIDTH.ceil() as i32;
     let height = CANVAS_HEIGHT.ceil() as i32;

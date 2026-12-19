@@ -18,6 +18,9 @@ required-features = ["bindgen"]
 [features]
 # Only the host needs the generator; the phone's library leaves it out.
 bindgen = ["uniffi/cli"]
+# Test builds only: Uzbek speech on the phone with tinyasr (GPL-3.0), the backend as its backup.
+# Built with YOZMA_TINYASR_DIR set, the models go inside the library and so inside the APK.
+local-stt = ["dep:yozma-local"]
 
 [dependencies]
 log = "0.4"
@@ -25,6 +28,7 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 uniffi = "0.29"
 yozma-cloud = { path = "../yozma-cloud" }
 yozma-core = { path = "../yozma-core" }
+yozma-local = { path = "../yozma-local", optional = true }
 yozma-files = { path = "../yozma-files" }
 yozma-store = { path = "../yozma-store" }
 yozma-text = { path = "../yozma-text" }

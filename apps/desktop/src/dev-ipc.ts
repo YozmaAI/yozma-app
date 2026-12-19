@@ -58,6 +58,9 @@ const state: Settings = {
   transforms_enabled: "on",
   transform_auto: "",
   onboarded: !query.has("setup"),
+  live_text: "on",
+  speech_engine: "device",
+  on_device: query.has("ondevice"),
 };
 
 let signedIn = !query.has("signedout");

@@ -33,6 +33,14 @@ class BubbleView(context: Context) : View(context) {
         set(value) {
             field = value
             levels.fill(0f)
+            live = ""
+            invalidate()
+        }
+
+    /** The words heard so far while listening, on a plan with live text. Empty shows the voice bars. */
+    var live: String = ""
+        set(value) {
+            field = value
             invalidate()
         }
 
@@ -55,7 +63,7 @@ class BubbleView(context: Context) : View(context) {
 
     fun widthPx(): Int = when (val current = look) {
         Look.Idle -> (IDLE_DP * density).toInt()
-        Look.Listening -> (LISTENING_DP * density).toInt()
+        Look.Listening -> ((if (live.isEmpty()) LISTENING_DP else LIVE_DP) * density).toInt()
         Look.Processing -> (PROCESSING_DP * density).toInt()
         is Look.Message -> {
             val padding = 2 * 16 * density
@@ -99,8 +107,17 @@ class BubbleView(context: Context) : View(context) {
                 val tick = Paint(stroke).apply { color = GREEN }
                 canvas.drawLine(r - 6 * density, c, r - 2 * density, c + 4 * density, tick)
                 canvas.drawLine(r - 2 * density, c + 4 * density, r + 6 * density, c - 5 * density, tick)
-                val heights = FloatArray(levels.size) { 0.12f + 0.88f * levels[it] }
-                drawBars(canvas, heights, h, w - h, h, 0.38f)
+                if (live.isEmpty()) {
+                    val heights = FloatArray(levels.size) { 0.12f + 0.88f * levels[it] }
+                    drawBars(canvas, heights, h, w - h, h, 0.38f)
+                } else {
+                    // The newest words, between the cross and the check mark; older ones give way.
+                    val from = h + 4 * density
+                    val room = w - h - 4 * density - from
+                    val text = TextUtils.ellipsize(live, label, room, TextUtils.TruncateAt.START).toString()
+                    val y = h / 2 - (label.descent() + label.ascent()) / 2
+                    canvas.drawText(text, from, y, label)
+                }
             }
             Look.Processing -> {
                 val t = SystemClock.uptimeMillis() / 160.0
@@ -160,6 +177,7 @@ class BubbleView(context: Context) : View(context) {
         const val CREAM = 0xFFFDFBF7.toInt()
         const val IDLE_DP = 48
         const val LISTENING_DP = 176
+        const val LIVE_DP = 280
         const val PROCESSING_DP = 96
         const val MESSAGE_MAX_DP = 280
         const val HEIGHT_DP = 48

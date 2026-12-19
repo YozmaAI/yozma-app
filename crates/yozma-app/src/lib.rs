@@ -184,7 +184,7 @@ fn backend_speech(url: &str, config: &AppConfig, limits: &Arc<PlanLimits>, runti
     let cloud_config = CloudConfig { base_url: url.to_string(), app_version: APP_VERSION.to_string() };
     let cloud = Cloud::new(cloud_config, account::credential_store(config.credentials))?;
     let routes = yozma_cloud::backend_routes(&cloud, limits, runtime);
-    let (primary, russian) = on_device_first(&cloud, routes.primary, routes.russian);
+    let (primary, russian) = on_device_first(&cloud, limits, routes.primary, routes.russian);
     Ok(Speech { primary, russian: Some(russian), fallback: Some(routes.fallback), backend: Some((cloud, routes.tokens)) })
 }
 
@@ -193,6 +193,7 @@ fn backend_speech(url: &str, config: &AppConfig, limits: &Arc<PlanLimits>, runti
 #[cfg(feature = "local-stt")]
 fn on_device_first(
     cloud: &Arc<Cloud>,
+    limits: &Arc<PlanLimits>,
     uzbek: Arc<dyn SttProvider>,
     russian: Arc<dyn SttProvider>,
 ) -> (Arc<dyn SttProvider>, Arc<dyn SttProvider>) {
@@ -203,7 +204,9 @@ fn on_device_first(
     };
     let local = Arc::new(TinyAsr::new(source));
     let signed_in = cloud.clone();
-    let gate = Gate::new(move || signed_in.is_signed_in());
+    let plan = limits.clone();
+    // Plus with the cloud model chosen: the backend first, this computer as its backup.
+    let gate = Gate::new(move || signed_in.is_signed_in()).with_cloud_first(move || plan.cloud_first());
     (
         Arc::new(LocalFirst::new(local.clone(), Voice::Uzbek, uzbek, gate.clone())),
         Arc::new(LocalFirst::new(local, Voice::Russian, russian, gate)),
@@ -213,6 +216,7 @@ fn on_device_first(
 #[cfg(not(feature = "local-stt"))]
 fn on_device_first(
     _cloud: &Arc<Cloud>,
+    _limits: &Arc<PlanLimits>,
     uzbek: Arc<dyn SttProvider>,
     russian: Arc<dyn SttProvider>,
 ) -> (Arc<dyn SttProvider>, Arc<dyn SttProvider>) {

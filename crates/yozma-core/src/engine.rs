@@ -10,7 +10,7 @@ use crate::ports::{
 };
 use crate::record::{InsertMethod, InsertionAttempt, LatencyReport, SessionRecord, app_category};
 use crate::session::{Effect, Input, InsertResult, MIC_SILENCE_MS, Machine, Phase, SttRoute, Timer, Trigger};
-use crate::settings::{Cleanup, Settings, StyleGroup, style_group};
+use crate::settings::{Cleanup, Settings, SpeechEngine, StyleGroup, style_group};
 use crate::transforms::{Transform, TransformAction};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -253,6 +253,7 @@ impl Engine {
         let transforms = deps.store.transforms();
         deps.bar.set_locale(settings.locale);
         deps.bar.set_position(settings.bar_position, settings.bar_x);
+        deps.limits.choose_cloud(settings.speech_engine == SpeechEngine::Cloud);
         primary_provider(&deps, &settings).prepare();
         Self {
             machine: Machine::new(deps.fallback.is_some()),
@@ -415,6 +416,7 @@ impl Engine {
                 self.transforms = self.deps.store.transforms();
                 self.deps.bar.set_locale(self.settings.locale);
                 self.deps.bar.set_position(self.settings.bar_position, self.settings.bar_x);
+                self.deps.limits.choose_cloud(self.settings.speech_engine == SpeechEngine::Cloud);
                 primary_provider(&self.deps, &self.settings).prepare();
             }
             EngineEvent::Shutdown => {}
@@ -473,6 +475,15 @@ impl Engine {
                     current.record.final_text = Some(text);
                 }
                 self.persist(self.machine.phase());
+            }
+            SttEvent::Live(text) => {
+                // Only while the words are still coming: once the key is let go the bar shows
+                // the work being finished, and the final text is what lands.
+                let speaking = matches!(self.machine.phase(), Phase::Recording | Phase::Stopping);
+                if speaking && self.settings.live_text && self.deps.limits.live_text() {
+                    let shown = pipeline::preview(&self.after_what_was_kept(&text), self.context());
+                    self.deps.bar.live(&shown);
+                }
             }
             SttEvent::Kept { text, unsent } => {
                 self.kept_text = self.after_what_was_kept(&text);
