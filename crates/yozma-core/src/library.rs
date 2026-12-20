@@ -39,10 +39,12 @@ pub enum LibraryData {
         trigger: String,
         body: String,
     },
-    /// `created_at` in milliseconds since 1970.
+    /// `created_at` in milliseconds since 1970. `meta` is `None` from a version that knew only the
+    /// words: then whatever the note has here stays as it is.
     Note {
         body: String,
         created_at: i64,
+        meta: Option<NoteMeta>,
     },
     Setting {
         value: String,
@@ -53,6 +55,19 @@ pub enum LibraryData {
         digit: Option<u8>,
         prompt: String,
     },
+}
+
+pub use yozma_text::Repeat;
+
+/// What a note has besides its words: a reminder, whether it is done, whether it stays on top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NoteMeta {
+    /// When to remind, in milliseconds since 1970 (UTC). `None` for no reminder.
+    pub remind_at: Option<i64>,
+    /// Only with a reminder: it comes back each day or week.
+    pub repeat: Option<Repeat>,
+    pub done: bool,
+    pub pinned: bool,
 }
 
 /// One item as it travels. The id is the word's or trigger's normal form, a note's uuid, or a

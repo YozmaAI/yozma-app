@@ -17,7 +17,7 @@ const OPUS_RATE: u32 = 48_000;
 const OPUS_MAX_FRAME: usize = 48 * 120;
 
 /// The file extensions the window offers. Others are tried too, by their content.
-pub const EXTENSIONS: [&str; 12] = ["mp3", "m4a", "aac", "mp4", "ogg", "oga", "opus", "webm", "flac", "wav", "aiff", "caf"];
+pub use crate::opened::EXTENSIONS;
 
 /// A file read from disk each time it is read. Nothing decoded is written anywhere.
 pub struct FileSource {

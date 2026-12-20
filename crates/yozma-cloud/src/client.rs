@@ -176,6 +176,22 @@ fn is_free_tier<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<boo
     Ok(String::deserialize(deserializer)? != "paid")
 }
 
+/// The referral discounts this account's next payments will take.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingDiscount {
+    pub percent: u64,
+    pub available: u64,
+}
+
+/// Which plan renews through RunPay, and whether it still will after the person cancelled.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Subscription {
+    pub plan: String,
+    pub renewing: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -193,6 +209,12 @@ pub struct Account {
     /// Independent of the older Payme/Click switch. Older servers omit it.
     #[serde(default)]
     pub runpay_enabled: bool,
+    /// A RunPay subscription that asks for payment each month. Older servers omit it.
+    #[serde(default)]
+    pub subscription: Option<Subscription>,
+    /// Discounts from invited friends waiting for this account's next payment. Older servers omit it.
+    #[serde(default)]
+    pub referral_discount: Option<WaitingDiscount>,
     /// Whether the backend takes donated voices at all right now.
     #[serde(default)]
     pub voice_donation_enabled: bool,
@@ -310,7 +332,7 @@ impl Surface {
 #[serde(rename_all = "camelCase")]
 pub struct Referral {
     pub enabled: bool,
-    /// `words` or `plus_trial`.
+    /// `discount` (the default), `words` or `plus_trial`.
     pub mode: String,
     pub code: String,
     pub link: String,
@@ -319,8 +341,19 @@ pub struct Referral {
     pub reward_words: u64,
     pub bonus_words: u64,
     pub trial: ReferralTrial,
+    /// The discount on the next payment for friends who bought a plan. Older servers omit it.
+    #[serde(default)]
+    pub discount: Option<ReferralDiscount>,
     pub can_enter_code: bool,
     pub invited_by: bool,
+}
+
+/// For each invited friend who bought a plan, a discount on this account's next payment.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct ReferralDiscount {
+    pub percent: u64,
+    pub bought: u64,
+    pub available: u64,
 }
 
 /// A week of Plus for inviting a few friends who really use Yozma.
@@ -725,6 +758,16 @@ impl Cloud {
         }
         let order: Order = self.post_json("/v1/pay/orders", serde_json::json!({ "plan": plan, "provider": provider }).to_string()).await?;
         Ok(order.url)
+    }
+
+    /// Stops the monthly RunPay subscription. The paid time stays until it ends.
+    pub async fn cancel_subscription(&self) -> Result<Option<Subscription>, CloudError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            subscription: Option<Subscription>,
+        }
+        let answer: Answer = self.post_json("/v1/pay/runpay/cancel", "{}".to_string()).await?;
+        Ok(answer.subscription)
     }
 
     /// Whatever the code gives is on the account the moment this returns.

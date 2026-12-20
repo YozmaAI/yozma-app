@@ -3,7 +3,18 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useDictionaryLimit } from "./AccountPanel";
 import { Art } from "./Art";
 import { PageHead } from "./PageHead";
-import { type DictionaryWord, copyText, dictionaryAdd, dictionaryDelete, dictionaryImport, dictionaryList } from "./api";
+import {
+  type DictionaryWord,
+  type LearnedWord,
+  copyText,
+  dictionaryAcceptWaiting,
+  dictionaryAdd,
+  dictionaryDelete,
+  dictionaryDismissWaiting,
+  dictionaryImport,
+  dictionaryList,
+  dictionaryWaiting,
+} from "./api";
 import { useT } from "./i18n";
 import { dictionaryIsFull, exportWords, isDictionaryFull, showDictionaryCount } from "./words";
 import { useLibraryChanges } from "./library-events";
@@ -11,7 +22,14 @@ import { useLibraryChanges } from "./library-events";
 /** Shown on the empty banner as examples. The ready-made list works inside and is never listed. */
 const EXAMPLES = ["Toshkent", "Samarqand", "Payme", "Telegram"];
 
-export function DictionaryPage({ onPlans }: { onPlans: () => void }) {
+interface DictionaryPageProps {
+  onPlans: () => void;
+  /** Learning a word when someone fixes a dictation in the field right after it. */
+  learning: boolean;
+  onLearning: (on: boolean) => void;
+}
+
+export function DictionaryPage({ onPlans, learning, onLearning }: DictionaryPageProps) {
   const t = useT();
   const limit = useDictionaryLimit();
   const [words, setWords] = useState<DictionaryWord[]>([]);
@@ -22,6 +40,7 @@ export function DictionaryPage({ onPlans }: { onPlans: () => void }) {
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const [exported, setExported] = useState(false);
+  const [waiting, setWaiting] = useState<LearnedWord[]>([]);
 
   const refresh = useCallback(() => {
     dictionaryList()
@@ -30,6 +49,10 @@ export function DictionaryPage({ onPlans }: { onPlans: () => void }) {
         setProblem(null);
       })
       .catch(() => setProblem(t("words.readProblem")));
+    // Words learned while the plan had no room. Nothing to show is no problem.
+    dictionaryWaiting()
+      .then(setWaiting)
+      .catch(() => setWaiting([]));
   }, [t]);
 
   useEffect(refresh, [refresh]);
@@ -46,6 +69,24 @@ export function DictionaryPage({ onPlans }: { onPlans: () => void }) {
   const remove = async (term: string) => {
     try {
       await dictionaryDelete(term);
+      refresh();
+    } catch {
+      setProblem(t("words.saveProblem"));
+    }
+  };
+
+  const acceptWaiting = async (word: LearnedWord) => {
+    try {
+      await dictionaryAcceptWaiting(word.term, word.heard);
+      refresh();
+    } catch (error) {
+      setProblem(isDictionaryFull(error) && limit !== null ? t("words.full", { limit }) : t("words.saveProblem"));
+    }
+  };
+
+  const dismissWaiting = async (word: LearnedWord) => {
+    try {
+      await dictionaryDismissWaiting(word.term, word.heard);
       refresh();
     } catch {
       setProblem(t("words.saveProblem"));
@@ -109,12 +150,43 @@ export function DictionaryPage({ onPlans }: { onPlans: () => void }) {
           {problem}
         </p>
       )}
+      <div className="field-row learn-row">
+        <div>
+          <span>{t("settings.learnWords")}</span>
+          <p className="group-note">{t("settings.learnWordsHint")}</p>
+        </div>
+        <button type="button" className="toggle" role="switch" aria-checked={learning} aria-label={t("settings.learnWords")} onClick={() => onLearning(!learning)} />
+      </div>
       {full && limit !== null && (
         <section className="promo" role="status">
           <p>{t("words.fullNote", { limit })}</p>
           <button type="button" className="btn soft" onClick={onPlans}>
             {t("usage.plans")}
           </button>
+        </section>
+      )}
+      {waiting.length > 0 && (
+        <section className="waiting-words" aria-label={t("words.waitingTitle")}>
+          <h3>{t("words.waitingTitle")}</h3>
+          <p className="group-note">{t("words.waitingBody")}</p>
+          <ul className="word-list">
+            {waiting.map((word) => (
+              <li key={`${word.term}\n${word.heard}`}>
+                {word.heard !== "" && <span className="word-heard muted selectable">{word.heard} →</span>}
+                <span className="word-term selectable">{word.term}</span>
+                <span className="learned" aria-hidden="true">
+                  <Sparkles size={13} strokeWidth={1.8} />
+                </span>
+                <span className="row-push" />
+                <button type="button" className="btn soft" disabled={full} title={full && limit !== null ? t("words.full", { limit }) : undefined} onClick={() => void acceptWaiting(word)}>
+                  {t("words.waitingAdd")}
+                </button>
+                <button type="button" className="btn" onClick={() => void dismissWaiting(word)}>
+                  {t("words.waitingDismiss")}
+                </button>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
       {personal.length === 0 && (

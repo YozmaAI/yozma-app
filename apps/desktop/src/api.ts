@@ -36,7 +36,7 @@ export interface Settings {
   /** Donating voices. Only `setVoiceDonation` changes it, after the backend has the answer. */
   voice_donation: "on" | "off";
   /** Learning a word when someone fixes it in the field right after a dictation. */
-  learn_words: "on" | "off";
+  dictionary_learning: "on" | "off";
   theme: "system" | "light" | "dark";
   /** Empty means whatever Windows has as its default. */
   mic_device: string;
@@ -85,6 +85,11 @@ export interface Account {
   /** Legacy Payme/Click checkout. RunPay takes precedence when both are on. */
   paymentsEnabled: boolean;
   runpayEnabled?: boolean;
+  /** The plan RunPay asks to pay for each month, until the person cancels. Null when nothing renews. */
+  renewingPlan?: string | null;
+  /** Referral discounts waiting for the next payment, and their percent. */
+  referralDiscountAvailable?: number;
+  referralDiscountPercent?: number;
   freeTier: boolean;
   allowed: boolean;
   /** Whether the backend takes donated voices at all right now. */
@@ -171,6 +176,15 @@ export interface DictionaryWord {
   source: "user" | "seed" | "learned";
 }
 
+/** A word Yozma learned from a fix, or one it was sure of with no room left on the plan. */
+export interface LearnedWord {
+  term: string;
+  /** What was heard instead; empty when only the spelling was learned. */
+  heard: string;
+  /** False when a word already there only learned another way it gets misheard. */
+  newWord: boolean;
+}
+
 export interface Snippet {
   id: number;
   trigger: string;
@@ -186,18 +200,49 @@ export interface Transform {
   prompt: string;
 }
 
+export type NoteRepeat = "daily" | "weekly";
+
 export interface Note {
   id: number;
   body: string;
   createdAt: number;
   updatedAt: number;
+  /** When to remind, in milliseconds since 1970; null for no reminder. */
+  remindAt: number | null;
+  /** Only with a reminder. */
+  repeat: NoteRepeat | null;
+  done: boolean;
+  /** Kept on top of the list. */
+  pinned: boolean;
+}
+
+export interface NoteMeta {
+  remindAt: number | null;
+  repeat: NoteRepeat | null;
+  done: boolean;
+  pinned: boolean;
+}
+
+/** A moment on this computer's clock; months from 1. */
+export interface LocalTime {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+}
+
+/** A time the core heard said in a note. */
+export interface SpokenTime {
+  at: LocalTime;
+  repeat: NoteRepeat | null;
 }
 
 /** This account's invite code and link, and what inviting has earned so far. */
 export interface Referral {
   enabled: boolean;
-  /** `words` gives both friends words; `plus_trial` gives the inviter a Plus week after a few friends. */
-  mode: "words" | "plus_trial";
+  /** `discount` (the default): a friend who buys gives the inviter a discount on their next payment. `words` gives both friends words; `plus_trial` gives the inviter a Pro week after a few friends. */
+  mode: "discount" | "words" | "plus_trial";
   code: string;
   link: string;
   invited: number;
@@ -205,6 +250,8 @@ export interface Referral {
   rewardWords: number;
   bonusWords: number;
   trial: { friends: number; days: number; words: number; granted: boolean };
+  /** Friends who bought a plan, the percent each gives, and the discounts not used yet. Older servers omit it. */
+  discount?: { percent: number; bought: number; available: number } | null;
   /** A friend's code can still be typed in: in the first days, and only once. */
   canEnterCode: boolean;
   invitedBy: boolean;
@@ -223,6 +270,12 @@ export const paceRank = () => invoke<number | null>("pace_rank");
 export const dictionaryList = () => invoke<DictionaryWord[]>("dictionary_list");
 export const dictionaryAdd = (term: string, soundsLike: string[]) => invoke<void>("dictionary_add", { term, soundsLike });
 export const dictionaryDelete = (term: string) => invoke<void>("dictionary_delete", { term });
+/** Undo on the "Yozma learned" note: the word, or only the mishearing it learned, goes for good. */
+export const dictionaryUnlearn = (term: string, heard: string) => invoke<boolean>("dictionary_unlearn", { term, heard });
+/** Words Yozma was sure of while the plan's dictionary was full, newest first. */
+export const dictionaryWaiting = () => invoke<LearnedWord[]>("dictionary_waiting");
+export const dictionaryAcceptWaiting = (term: string, heard: string) => invoke<boolean>("dictionary_accept_waiting", { term, heard });
+export const dictionaryDismissWaiting = (term: string, heard: string) => invoke<void>("dictionary_dismiss_waiting", { term, heard });
 /** True once after the bar's "plans" button was pressed. */
 export const takePlansRequest = () => invoke<boolean>("take_plans_request");
 export const dictionaryImport = (text: string) => invoke<number>("dictionary_import", { words: parseWords(text) });
@@ -232,6 +285,12 @@ export const snippetDelete = (id: number) => invoke<void>("snippet_delete", { id
 export const notesList = () => invoke<Note[]>("notes_list");
 export const noteSave = (id: number | null, body: string) => invoke<number>("note_save", { id, body });
 export const noteDelete = (id: number) => invoke<void>("note_delete", { id });
+/** A note's reminder, done tick and pin, all at once. */
+export const noteSetMeta = (id: number, meta: NoteMeta) => invoke<void>("note_set_meta", { id, ...meta });
+/** A time said in the note's words, read against `now` on this computer's clock; null when there is none. */
+export const noteSpokenTime = (text: string, now: LocalTime) => invoke<SpokenTime | null>("note_spoken_time", { text, now });
+/** The note whose reminder showed a moment ago, once. */
+export const takeRemindedNote = () => invoke<number | null>("take_reminded_note");
 /** Telegram contact for Custom and when online checkout is unavailable. */
 export const openSalesChat = () => invoke<void>("open_sales_chat");
 /** Opens ChatGPT, a new Google Doc or a Gmail draft for the first try; the app holds the addresses. */
@@ -251,6 +310,8 @@ export const finishSetup = () => invoke<void>("set_setting", { key: "onboarded",
 export const sessionAudio = (id: string) => invoke<ArrayBuffer>("session_audio", { id });
 /** Saves the audio into Downloads and says where. */
 export const exportSessionAudio = (id: string, name: string) => invoke<string>("export_session_audio", { id, name });
+/** Saves text as a .txt in Downloads and returns the full path. */
+export const saveTextFile = (text: string, name: string) => invoke<string>("save_text_file", { text, name });
 export const deleteSession = (id: string) => invoke<void>("delete_session", { id });
 /** The text from before cleanup becomes the one kept; `null` when there is none. */
 export const restoreOriginal = (id: string) => invoke<string | null>("restore_original", { id });
@@ -275,6 +336,7 @@ export const recordConsent = (version: string) => invoke<void>("record_consent",
 export const recordSurvey = (source: string | null, uses: string[], role: string | null) => invoke<void>("record_survey", { source, uses, role });
 export type PaymentProvider = "runpay" | "payme" | "click";
 export const payForPlan = (plan: "plus" | "pro", provider: PaymentProvider) => invoke<void>("pay_for_plan", { plan, provider });
+export const cancelSubscription = () => invoke<void>("cancel_subscription");
 export const checkLogin = () => invoke<LoginCheck>("check_login");
 export const signOut = () => invoke<void>("sign_out");
 export const deleteAccount = () => invoke<void>("delete_account");
@@ -298,6 +360,18 @@ export interface FileDone {
   text: string;
   seconds: number;
   secondsLeft: number | null;
+  /** Its place in the Files page's history, or null when nothing is kept. Older apps leave it out. */
+  historyId?: number | null;
+}
+
+/** A file turned into text earlier, kept on this computer for as long as the history is. */
+export interface FileHistoryItem {
+  id: number;
+  /** The file's own name. Empty when it had none. */
+  name: string;
+  seconds: number;
+  createdAt: number;
+  text: string;
 }
 
 export type FileFailCode =
@@ -333,9 +407,18 @@ export const FILE_PROGRESS = "file-progress";
 export const FILE_EXTENSIONS = ["mp3", "m4a", "aac", "mp4", "ogg", "oga", "opus", "webm", "flac", "wav", "aiff", "caf"] as const;
 
 export const fileTranscribePath = (path: string) => invoke<FileDone>("file_transcribe_path", { path });
-export const fileTranscribeBytes = (bytes: Uint8Array, extension: string) =>
-  invoke<FileDone>("file_transcribe_bytes", bytes, { headers: { "x-file-extension": extension } });
+/** `name` goes percent-encoded: a header carries ASCII only, and names are often Uzbek or Russian. */
+export const fileTranscribeBytes = (bytes: Uint8Array, extension: string, name = "") =>
+  invoke<FileDone>("file_transcribe_bytes", bytes, { headers: { "x-file-extension": extension, "x-file-name": encodeURIComponent(name) } });
 export const fileCancel = () => invoke<void>("file_cancel");
+/** Newest first. */
+export const fileHistory = () => invoke<FileHistoryItem[]>("file_history");
+export const deleteFileHistoryItem = (id: number) => invoke<void>("delete_file_history_item", { id });
+export const clearFileHistory = () => invoke<void>("clear_file_history");
+/** Said by the app when a file opened with Yozma ("Open with", a double click) is waiting. */
+export const FILE_OPENED = "file-opened";
+/** The path of that file, once: taking it clears it. Null when none is waiting. */
+export const takeOpenedFile = () => invoke<string | null>("take_opened_file");
 
 /** The dictation history on the account's other devices, sealed on the devices. Plus and Pro. */
 export interface HistorySyncState {

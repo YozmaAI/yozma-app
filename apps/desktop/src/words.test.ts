@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { DictionaryWord } from "./api";
-import { showDictionaryCount, dictionaryIsFull, exportWords, isDictionaryFull, parseWords } from "./words";
+import type { DictionaryWord, LearnedWord } from "./api";
+import { addLearned, showDictionaryCount, dictionaryIsFull, exportWords, isDictionaryFull, learnedNames, parseWords } from "./words";
 
 const word = (term: string, soundsLike: string[] = []): DictionaryWord => ({ term, soundsLike, source: "user" });
 
@@ -30,15 +30,32 @@ describe("the dictionary limit", () => {
     expect(dictionaryIsFull(5_000, null)).toBe(false);
   });
 
-  it("shows the count only past half the limit", () => {
-    expect(showDictionaryCount(10, 5_000)).toBe(false);
-    expect(showDictionaryCount(25, 50)).toBe(true);
+  it("shows the count whenever the plan has a limit, and none without one", () => {
+    expect(showDictionaryCount(0, 50)).toBe(true);
+    expect(showDictionaryCount(50, 50)).toBe(true);
     expect(showDictionaryCount(4_000, null)).toBe(false);
+    expect(dictionaryIsFull(50, 50)).toBe(true);
+    expect(dictionaryIsFull(49, 50)).toBe(false);
+    expect(dictionaryIsFull(10_000, null)).toBe(false);
   });
 
   it("tells a full dictionary apart from a bad word", () => {
     expect(isDictionaryFull("DICTIONARY_FULL")).toBe(true);
     expect(isDictionaryFull(new Error("DICTIONARY_FULL"))).toBe(true);
     expect(isDictionaryFull("invalid dictionary term")).toBe(false);
+  });
+});
+
+describe("the note on a learned word", () => {
+  const learned = (term: string, heard: string): LearnedWord => ({ term, heard, newWord: true });
+
+  it("keeps what it already shows and adds what is new, once", () => {
+    const shown = [learned("Clarion", "klarion")];
+    expect(addLearned(shown, [learned("Clarion", "klarion"), learned("Payme", "peymi")])).toEqual([learned("Clarion", "klarion"), learned("Payme", "peymi")]);
+    expect(shown).toHaveLength(1);
+  });
+
+  it("names each word once, even when it learned two mishearings", () => {
+    expect(learnedNames([learned("Clarion", "klarion"), learned("Clarion", "klarian"), learned("Payme", "peymi")])).toBe("Clarion, Payme");
   });
 });

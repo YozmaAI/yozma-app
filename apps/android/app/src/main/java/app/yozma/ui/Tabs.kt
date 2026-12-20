@@ -1,5 +1,18 @@
 package app.yozma.ui
 
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDecoration
+import java.util.Calendar
+import kotlinx.coroutines.delay
 import android.view.Gravity
 import android.widget.EditText
 import androidx.compose.foundation.background
@@ -110,8 +123,8 @@ fun DictionaryTab(state: AppState, actions: Actions) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         item {
             TabBanner(R.drawable.art_banner_dictionary, t("tab.dictionary"), t("dict.explain"))
-            // Far below the limit the count is only noise.
-            if (limit != null && own.size * 2 >= limit) {
+            // Free keeps 50 words of its own: the count is always in view there. Paid plans have none.
+            if (limit != null) {
                 Text(t("dict.count", own.size, limit), style = Yozma.Small, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
             }
             if (full) {
@@ -228,19 +241,174 @@ private fun SnippetDialog(snippet: SnippetItem?, onDismiss: () -> Unit, onDelete
 
 @Composable
 fun NotesTab(state: AppState, actions: Actions) {
+    var query by remember { mutableStateOf("") }
+    val wanted = query.trim().lowercase()
+    val found = state.library.notes.filter { wanted.isEmpty() || it.body.lowercase().contains(wanted) }
+    // Open notes first, pinned on top as the core keeps them; ticked-off ones after.
+    val shown = found.filter { !it.done } + found.filter { it.done }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         item {
             TabBanner(R.drawable.art_banner_notes, t("tab.notes"), t("notes.explain"))
             PrimaryButton("+  " + t("notes.new")) { state.creatingNote = true }
             Spacer(Modifier.height(16.dp))
             if (state.library.notes.isEmpty()) Text(t("notes.none"), style = Yozma.Small, modifier = Modifier.padding(start = 4.dp))
-        }
-        items(state.library.notes, key = { it.id }) { note ->
-            CardBox(Modifier.padding(bottom = 10.dp), padding = 16.dp, onClick = { state.editingNote = note }) {
-                Text(note.body.ifBlank { t("notes.empty") }, style = Yozma.Body, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(8.dp))
-                Text("${I18n.day(note.updatedAtMs)}, ${timeOfDay(note.updatedAtMs)}", style = Yozma.Small.copy(color = Yozma.Faint))
+            if (state.library.notes.size > 3) {
+                Field(query, { query = it }, t("notes.search"))
+                Spacer(Modifier.height(12.dp))
+                if (shown.isEmpty()) Text(t("notes.noMatch"), style = Yozma.Small, modifier = Modifier.padding(start = 4.dp))
             }
+        }
+        items(shown, key = { it.id }) { note ->
+            CardBox(Modifier.padding(bottom = 10.dp), padding = 16.dp, onClick = { state.editingNote = note }) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Column(Modifier.weight(1f)) {
+                        if (note.pinned) Text(t("notes.pinned"), style = Yozma.Small.copy(color = Yozma.Green, fontSize = 12.sp))
+                        Text(
+                            note.body.ifBlank { t("notes.empty") },
+                            style = if (note.done) Yozma.Body.copy(color = Yozma.Faint, textDecoration = TextDecoration.LineThrough) else Yozma.Body,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val remindAt = note.remindAtMs
+                        if (remindAt != null && !note.done) {
+                            Spacer(Modifier.height(6.dp))
+                            val past = remindAt < System.currentTimeMillis() && note.repeat == null
+                            Text(
+                                if (past) t("notes.remindPast") else "⏰ " + reminderLabel(remindAt, note.repeat),
+                                style = Yozma.Small.copy(color = if (past) Yozma.Faint else Yozma.Green),
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text("${I18n.day(note.updatedAtMs)}, ${timeOfDay(note.updatedAtMs)}", style = Yozma.Small.copy(color = Yozma.Faint))
+                    }
+                    Checkbox(
+                        checked = note.done,
+                        onCheckedChange = { actions.setNoteMeta(note.id, note.remindAtMs, note.repeat, it, note.pinned) },
+                        colors = CheckboxDefaults.colors(checkedColor = Yozma.Green, uncheckedColor = Yozma.LineStrong),
+                        modifier = Modifier.semantics { contentDescription = t("notes.done") },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** "Today, 19:00", "Tomorrow, 09:00" or the date, and how often. */
+fun reminderLabel(at: Long, repeat: String?): String {
+    val day = Calendar.getInstance().apply { timeInMillis = at }
+    val today = Calendar.getInstance()
+    val tomorrow = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, 1) }
+    fun same(a: Calendar, b: Calendar) = a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+    val time = timeOfDay(at)
+    val whenText = when {
+        same(day, today) -> t("notes.remindToday", time)
+        same(day, tomorrow) -> t("notes.remindTomorrow", time)
+        else -> "${I18n.day(at)}, $time"
+    }
+    return when (repeat) {
+        "daily" -> "$whenText · ${t("notes.repeatDaily")}"
+        "weekly" -> "$whenText · ${t("notes.repeatWeekly")}"
+        else -> whenText
+    }
+}
+
+/** In an hour, this evening while it is still ahead, and tomorrow morning: keys with their times. */
+private fun quickChoices(): List<Pair<String, Long>> {
+    val now = Calendar.getInstance()
+    val hour = (now.clone() as Calendar).apply {
+        add(Calendar.HOUR_OF_DAY, 1)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val evening = (now.clone() as Calendar).apply {
+        set(Calendar.HOUR_OF_DAY, 19)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val morning = (evening.clone() as Calendar).apply {
+        add(Calendar.DAY_OF_YEAR, 1)
+        set(Calendar.HOUR_OF_DAY, 9)
+    }
+    return buildList {
+        add("notes.remindHour" to hour.timeInMillis)
+        if (evening.timeInMillis - now.timeInMillis >= 30 * 60_000L) add("notes.remindEvening" to evening.timeInMillis)
+        add("notes.remindMorning" to morning.timeInMillis)
+    }
+}
+
+/** A small rounded choice; green when chosen. */
+@Composable
+private fun NoteChoice(text: String, chosen: Boolean = false, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Text(
+        text,
+        style = Yozma.Small.copy(color = if (chosen) Yozma.Paper else Yozma.Ink),
+        modifier = Modifier
+            .padding(end = 8.dp, bottom = 8.dp)
+            .clip(shape)
+            .background(if (chosen) Yozma.Green else Yozma.Paper)
+            .border(1.dp, if (chosen) Yozma.Green else Yozma.LineStrong, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    )
+}
+
+/** The phone's own date, then time, picker; `onPicked` gets the moment chosen. */
+private fun pickTime(context: android.content.Context, from: Long, onPicked: (Long) -> Unit) {
+    val start = Calendar.getInstance().apply { timeInMillis = from }
+    DatePickerDialog(context, { _, year, month, day ->
+        TimePickerDialog(context, { _, hour, minute ->
+            val at = Calendar.getInstance().apply {
+                clear()
+                set(year, month, day, hour, minute)
+            }
+            onPicked(at.timeInMillis)
+        }, start.get(Calendar.HOUR_OF_DAY), start.get(Calendar.MINUTE), true).show()
+    }, start.get(Calendar.YEAR), start.get(Calendar.MONTH), start.get(Calendar.DAY_OF_MONTH)).show()
+}
+
+/** A note's reminder, its repeat, done tick and pin, above the words. A time said in the words is offered. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NoteMetaBar(
+    remindAt: Long?,
+    repeat: String?,
+    done: Boolean,
+    pinned: Boolean,
+    heard: Pair<Long, String?>?,
+    onChange: (Long?, String?, Boolean, Boolean) -> Unit,
+    onDismissHeard: () -> Unit,
+) {
+    val context = LocalContext.current
+    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+        if (heard != null && remindAt == null) {
+            Text(t("notes.heard", reminderLabel(heard.first, heard.second)), style = Yozma.Small)
+            Spacer(Modifier.height(6.dp))
+            FlowRow {
+                NoteChoice(t("notes.useHeard"), chosen = true) { onChange(heard.first, heard.second, false, pinned) }
+                NoteChoice("✕") { onDismissHeard() }
+            }
+        }
+        if (remindAt == null) {
+            FlowRow {
+                quickChoices().forEach { (key, at) -> NoteChoice(t(key)) { onChange(at, null, done, pinned) } }
+                NoteChoice(t("notes.remindPick")) { pickTime(context, System.currentTimeMillis() + 60 * 60_000L) { onChange(it, null, done, pinned) } }
+            }
+        } else {
+            FlowRow {
+                NoteChoice("⏰ " + reminderLabel(remindAt, null), chosen = true) { pickTime(context, remindAt) { onChange(it, repeat, done, pinned) } }
+                NoteChoice(t("notes.remindOff")) { onChange(null, null, done, pinned) }
+            }
+            FlowRow {
+                NoteChoice(t("notes.repeatNone"), chosen = repeat == null) { onChange(remindAt, null, done, pinned) }
+                NoteChoice(t("notes.repeatDaily"), chosen = repeat == "daily") { onChange(remindAt, "daily", done, pinned) }
+                NoteChoice(t("notes.repeatWeekly"), chosen = repeat == "weekly") { onChange(remindAt, "weekly", done, pinned) }
+            }
+        }
+        FlowRow {
+            NoteChoice("✓ " + t("notes.done"), chosen = done) { onChange(remindAt, repeat, !done, pinned) }
+            NoteChoice(t("notes.pin"), chosen = pinned) { onChange(remindAt, repeat, done, !pinned) }
         }
     }
 }
@@ -256,16 +424,41 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
     var savedId by remember(note?.id) { mutableStateOf(note?.id) }
     var saved by remember(note?.id) { mutableStateOf(note?.body.orEmpty()) }
     var creating by remember(note?.id) { mutableStateOf(false) }
+    // The reminder, repeat, done tick and pin as shown, and as last saved.
+    val first = NoteMetaValue(note?.remindAtMs, note?.repeat, note?.done ?: false, note?.pinned ?: false)
+    var meta by remember(note?.id) { mutableStateOf(first) }
+    var savedMeta by remember(note?.id) { mutableStateOf(first) }
+    var heard by remember(note?.id) { mutableStateOf<Pair<Long, String?>?>(null) }
+    var dismissed by remember(note?.id) { mutableStateOf<Pair<Long, String?>?>(null) }
+    // A time said in the words is read a moment after they stop changing, and only offered.
+    LaunchedEffect(note?.id, body, meta.remindAt) {
+        if (meta.remindAt != null || body.isBlank()) {
+            heard = null
+            return@LaunchedEffect
+        }
+        delay(400)
+        actions.spokenReminder(body) { heard = it }
+    }
+    fun persistMeta(id: Long) {
+        val wanted = meta
+        if (wanted == savedMeta) return
+        actions.setNoteMeta(id, wanted.remindAt, wanted.repeat, wanted.done, wanted.pinned) { savedMeta = wanted }
+    }
     fun persist() {
         val text = body
-        if (text == saved || (savedId == null && text.isBlank())) return
+        val id = savedId
+        if (text == saved || (id == null && text.isBlank())) {
+            if (id != null) persistMeta(id)
+            return
+        }
         // A new note still on its way: wait for its id rather than create a second one.
-        if (savedId == null && creating) return
-        if (savedId == null) creating = true
-        actions.saveNote(savedId, text) { id ->
-            savedId = id
+        if (id == null && creating) return
+        if (id == null) creating = true
+        actions.saveNote(id, text) { newId ->
+            savedId = newId
             saved = text
             creating = false
+            persistMeta(newId)
         }
     }
     DisposableEffect(note?.id) {
@@ -288,6 +481,15 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
             }
             SmallAction(t("common.save")) { close() }
         }
+        NoteMetaBar(
+            remindAt = meta.remindAt,
+            repeat = meta.repeat,
+            done = meta.done,
+            pinned = meta.pinned,
+            heard = heard?.takeIf { it != dismissed },
+            onChange = { remindAt, repeat, done, pinned -> meta = NoteMetaValue(remindAt, if (remindAt == null) null else repeat, done, pinned) },
+            onDismissHeard = { dismissed = heard },
+        )
         AndroidView(
             factory = { context ->
                 EditText(context).apply {
@@ -314,3 +516,6 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
         )
     }
 }
+
+/** What a note has besides its words, as the editor holds it. */
+private data class NoteMetaValue(val remindAt: Long?, val repeat: String?, val done: Boolean, val pinned: Boolean)

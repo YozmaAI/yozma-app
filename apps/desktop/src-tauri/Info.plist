@@ -15,5 +15,38 @@
       </array>
     </dict>
   </array>
+  <!-- "Open With → Yozma" for voice messages saved from Telegram Desktop and other audio: they go
+       to text on the Files page. Alternate rank only, so Yozma never becomes the default player. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Audio</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.mp3</string>
+        <string>public.mpeg-4-audio</string>
+        <string>com.microsoft.waveform-audio</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Voice message</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>ogg</string>
+        <string>oga</string>
+        <string>opus</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>

@@ -22,6 +22,21 @@ export function extensionOf(name: string): string {
   return (FILE_EXTENSIONS as readonly string[]).includes(extension) ? extension : "";
 }
 
+/** The first of the dropped paths Yozma reads, so a document dropped by mistake changes nothing. */
+export function firstAudioPath(paths: readonly string[]): string | null {
+  return paths.find((path) => extensionOf(path.split(/[\\/]/).pop() ?? "") !== "") ?? null;
+}
+
+/** A file on its way to the Files page. A new one gets the next number, even when it is the same file again. */
+export interface IncomingFile {
+  path: string;
+  id: number;
+}
+
+export function nextIncoming(old: IncomingFile | null, path: string): IncomingFile {
+  return { path, id: (old?.id ?? 0) + 1 };
+}
+
 const MESSAGES: Record<Exclude<FileFail["code"], "too_long" | "cancelled">, MessageKey> = {
   plan: "files.locked",
   quota: "files.err.quota",
@@ -48,4 +63,25 @@ export function asFail(error: unknown): FileFail {
     return { code: fail.code, text: fail.text ?? "", seconds: fail.seconds ?? 0, left: fail.left ?? 0 };
   }
   return { code: "failed", text: "", seconds: 0, left: 0 };
+}
+
+/** What the Files page's history calls a file: its own name, or "Voice message" when it had none. */
+export function fileTitle(name: string, t: Translate): string {
+  return name.trim() || t("files.untitled");
+}
+
+/** Whether a kept file fits what was typed in the search: its name or its text, any case. */
+export function fileMatches(item: { name: string; text: string }, query: string): boolean {
+  const wanted = query.trim().toLocaleLowerCase();
+  return wanted === "" || item.name.toLocaleLowerCase().includes(wanted) || item.text.toLocaleLowerCase().includes(wanted);
+}
+
+/** The .txt a kept file's text is saved as: its name without the extension, or the day it was made. */
+export function textFileName(item: { name: string; createdAt: number }): string {
+  const dot = item.name.lastIndexOf(".");
+  const stem = (dot > 0 ? item.name.slice(0, dot) : item.name).trim();
+  if (stem) return stem;
+  const day = new Date(item.createdAt);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `Yozma ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
 }

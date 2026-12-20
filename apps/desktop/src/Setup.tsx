@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, ChevronRight, Pencil, RotateCcw, SendHorizontal, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronRight, Pencil, RotateCcw, SendHorizontal, X } from "lucide-react";
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { SignInButtons, useAuthState } from "./AccountPanel";
 import { Art } from "./Art";
@@ -31,15 +31,20 @@ import { LOCALES, LOCALE_NAMES, LocaleContext, type MessageKey, useT } from "./i
 import { shortcutLabel } from "./shortcut";
 import {
   HEARD_LEVEL,
+  SPEECH_LANGUAGES,
+  SPEECH_MODEL_MB,
   STAGES,
   type SignIn,
+  type SpeechLanguage,
   type Step,
   TYPICAL_SPEAKING_RATE,
   TYPICAL_TYPING_RATE,
   canLeave,
   correctLength,
+  hintsFor,
   hoursSaved,
   isSkippable,
+  languagesOf,
   micProblem,
   needsProof,
   progressOf,
@@ -48,6 +53,7 @@ import {
   stageState,
   stepsFor,
   timesFaster,
+  toggleLanguage,
   typingRate,
 } from "./setup-flow";
 
@@ -213,6 +219,7 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
         />
       )}
       {step === "about" && <AboutStep nav={nav} onDone={() => go(1)} />}
+      {step === "languages" && <LanguagesStep nav={nav} current={current} onChoose={onChoose} onNext={() => go(1)} />}
       {step === "mic" && <MicStep nav={nav} current={current} onChoose={onChoose} heard={micHeard} onHeard={heard} onNext={() => go(1)} />}
       {step === "key" && <KeyStep nav={nav} current={current} onChoose={onChoose} onPressed={pressed} onLetGo={keyLetGo} onNext={() => go(1)} />}
       {step === "practice" && <PracticeStep nav={nav} next={next()} hotkey={current.hotkey} result={practice} onResult={setPractice} />}
@@ -395,6 +402,70 @@ function AboutStep({ nav, onDone }: StepNav & { onDone: () => void }) {
       </div>
       <div className="split-right painted">
         <Art name="setup-side.webp" />
+      </div>
+    </div>
+  );
+}
+
+interface LanguagesStepProps extends StepNav {
+  current: Settings;
+  onChoose: (key: SettingKey, value: string) => void;
+  onNext: () => void;
+}
+
+const LANGUAGE_NAME: Record<SpeechLanguage, MessageKey> = { uz: "settings.speechUzbek", ru: "settings.speechRussian" };
+
+/**
+ * Which languages the person speaks. Each has its own on-device model, and only the one the speech
+ * setting names listens, so this sets that setting: Uzbek whenever it is ticked, as the setting
+ * holds one language at a time. Both models come inside the app today, so each says the room it
+ * takes rather than a download. The sizes are left out of a build that hears only in the cloud.
+ */
+function LanguagesStep({ nav, current, onChoose, onNext }: LanguagesStepProps) {
+  const t = useT();
+  const [chosen, setChosen] = useState<SpeechLanguage[]>(() => languagesOf(current.language_hints));
+  const hints = hintsFor(chosen);
+
+  const proceed = () => {
+    if (!hints) return;
+    if (hints !== current.language_hints) onChoose("language_hints", hints);
+    onNext();
+  };
+
+  return (
+    <div className="setup-body ribbons">
+      <div className="center-screen">
+        {nav}
+        <h1>{t("setup.langTitle")}</h1>
+        {current.on_device && <p className="lead">{t("setup.langBody")}</p>}
+        <section className="float-card wide">
+          <div className="lang-options" role="group" aria-label={t("setup.langTitle")}>
+            {SPEECH_LANGUAGES.map((language) => {
+              const on = chosen.includes(language);
+              return (
+                <button key={language} type="button" role="checkbox" aria-checked={on} className="lang-option" onClick={() => setChosen((now) => toggleLanguage(now, language))}>
+                  <span className="lang-tick" aria-hidden="true">
+                    {on && <Check size={12} strokeWidth={2.4} />}
+                  </span>
+                  <span className="lang-text">
+                    <b>{t(LANGUAGE_NAME[language])}</b>
+                    {current.on_device && <small>{t("setup.langOnDevice", { size: SPEECH_MODEL_MB[language] })}</small>}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="float-note">{t("setup.langMixed")}</p>
+          {chosen.length > 1 && <p className="float-note">{t("setup.langBoth")}</p>}
+          <div className="float-actions">
+            <button type="button" className="btn solid" data-action="next" disabled={!hints} onClick={proceed}>
+              {t("setup.next")}
+            </button>
+          </div>
+        </section>
+        <p className="under-card" role="status">
+          {hints ? " " : t("setup.langNone")}
+        </p>
       </div>
     </div>
   );

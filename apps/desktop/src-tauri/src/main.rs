@@ -15,16 +15,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 use updates::Updates;
 use yozma_app::{
     Account, App, AppConfig, AudioChoice, CloudLink, DictationKey, ErrorKind, FileError, FileInput, FileProgress, FileReadError,
     HistorySync, HistorySyncError, LoginCheck, OPEN_HUB_LINK, Provider, Referral, StartError, SttChoice, TurnedOn, forward_deep_link,
+    opened_files,
 };
 use yozma_core::Locale;
+use yozma_core::library::NoteMeta;
 use yozma_core::ports::{Notice, SessionStore};
 use yozma_core::settings::{Cleanup, Retention};
 use yozma_core::transforms::Transform;
-use yozma_text::{ApostropheStyle, DictionaryEntry, Script, TermKind, TextStyle};
+use yozma_store::NoteRow;
+use yozma_store::reminders::{Reminder, Reminders, reminder_line};
+use yozma_text::{ApostropheStyle, DictionaryEntry, LocalTime, Repeat, Script, TermKind, TextStyle, find_spoken_time};
 use yozma_win::system::{register_url_scheme, set_run_at_login, show_error};
 
 pub(crate) const HUB_LABEL: &str = "hub";
@@ -69,7 +74,8 @@ struct SettingsDto {
     save_audio: &'static str,
     /// Changed only through `voice_donation_set`, after the backend has the answer.
     voice_donation: &'static str,
-    learn_words: String,
+    /// Learning a word when someone fixes a dictation in the field right after it.
+    dictionary_learning: String,
     theme: String,
     mic_device: String,
     hotkey: String,
@@ -149,6 +155,20 @@ impl From<DictionaryEntry> for DictionaryWordDto {
     }
 }
 
+/// A word Yozma learned from a fix, or one it was sure of but had no room for on the plan.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct LearnedWordDto {
+    term: String,
+    /// What was heard instead; empty when only the spelling was learned.
+    heard: String,
+    /// False when a word already there only learned another way it gets misheard.
+    new_word: bool,
+}
+
+/// Sent to the Hub when a fix taught the dictionary words, for its note with Undo.
+const WORD_LEARNED: &str = "word-learned";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ImportedWordDto {
@@ -163,6 +183,44 @@ struct NoteDto {
     body: String,
     created_at: i64,
     updated_at: i64,
+    /// Milliseconds since 1970, UTC.
+    remind_at: Option<i64>,
+    /// "daily" or "weekly", only with a reminder.
+    repeat: Option<&'static str>,
+    done: bool,
+    pinned: bool,
+}
+
+impl From<NoteRow> for NoteDto {
+    fn from(row: NoteRow) -> Self {
+        Self {
+            id: row.id,
+            body: row.body,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            remind_at: row.meta.remind_at,
+            repeat: row.meta.repeat.map(Repeat::as_str),
+            done: row.meta.done,
+            pinned: row.meta.pinned,
+        }
+    }
+}
+
+/// A moment on the computer's own clock, as the Hub reads it.
+#[derive(Serialize, Deserialize)]
+struct LocalTimeDto {
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+}
+
+/// A time said in a note, for the Hub to offer as its reminder.
+#[derive(Serialize)]
+struct SpokenTimeDto {
+    at: LocalTimeDto,
+    repeat: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -223,6 +281,11 @@ struct AccountDto {
     resets_at: u64,
     payments_enabled: bool,
     runpay_enabled: bool,
+    /// The plan RunPay renews each month, while it still will. `None` when nothing renews.
+    renewing_plan: Option<String>,
+    /// Referral discounts waiting for the next payment, and their percent. 0 when none.
+    referral_discount_available: u64,
+    referral_discount_percent: u64,
     free_tier: bool,
     allowed: bool,
     voice_donation_enabled: bool,
@@ -260,6 +323,9 @@ impl From<Account> for AccountDto {
             resets_at: account.quota.resets_at,
             payments_enabled: account.payments_enabled,
             runpay_enabled: account.runpay_enabled,
+            renewing_plan: account.subscription.filter(|sub| sub.renewing).map(|sub| sub.plan),
+            referral_discount_available: account.referral_discount.as_ref().map_or(0, |discount| discount.available),
+            referral_discount_percent: account.referral_discount.as_ref().map_or(0, |discount| discount.percent),
             free_tier: account.access.free_tier,
             allowed: account.access.allowed,
             voice_donation_enabled: account.voice_donation_enabled,
@@ -304,7 +370,23 @@ struct FileDoneDto {
     text: String,
     seconds: u64,
     seconds_left: Option<u64>,
+    /// Its place in the Files page's history, or null when nothing is kept.
+    history_id: Option<i64>,
 }
+
+/// One file in the Files page's history.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileHistoryDto {
+    id: i64,
+    name: String,
+    seconds: u64,
+    created_at: u64,
+    text: String,
+}
+
+/// How many files the Files page lists. Older ones stay until the retention period takes them.
+const FILE_HISTORY_LIMIT: u32 = 500;
 
 /// `code` is one of plan, quota, too_long, unsupported, broken, empty, cancelled, offline,
 /// signed_out, busy and failed. `text` is what came back before a stop.
@@ -365,7 +447,8 @@ async fn file_transcribe_path(handle: AppHandle, app: State<'_, App>, path: Stri
     run_file_job(handle, &app, FileInput::Path(PathBuf::from(path))).await
 }
 
-/// A file picked in the Hub, read there: the bytes come as the body, the extension in a header.
+/// A file picked in the Hub, read there: the bytes come as the body, the extension and the file's
+/// name in headers. The name is percent-encoded there, since a header carries ASCII only.
 #[tauri::command]
 async fn file_transcribe_bytes(
     handle: AppHandle,
@@ -381,7 +464,80 @@ async fn file_transcribe_bytes(
         .and_then(|value| value.to_str().ok())
         .map(|value| value.trim_start_matches('.').to_ascii_lowercase())
         .unwrap_or_default();
-    run_file_job(handle, &app, FileInput::Bytes { bytes: bytes.clone(), extension }).await
+    let name = request.headers().get("x-file-name").and_then(|value| value.to_str().ok()).map(percent_decode).unwrap_or_default();
+    run_file_job(handle, &app, FileInput::Bytes { bytes: bytes.clone(), extension, name }).await
+}
+
+/// `encodeURIComponent` undone. Whatever does not decode stays as it came.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = |at: usize| bytes.get(at).and_then(|byte| (*byte as char).to_digit(16));
+        match (bytes[index], hex(index + 1), hex(index + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                index += 3;
+            }
+            (byte, _, _) => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
+/// The files turned into text, newest first.
+#[tauri::command]
+fn file_history(app: State<'_, App>) -> Result<Vec<FileHistoryDto>, String> {
+    let rows = app.store().file_history(FILE_HISTORY_LIMIT).map_err(describe)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| FileHistoryDto { id: row.id, name: row.name, seconds: row.seconds, created_at: row.created_at_ms, text: row.text })
+        .collect())
+}
+
+#[tauri::command]
+fn delete_file_history_item(app: State<'_, App>, id: i64) -> Result<(), String> {
+    app.store().delete_file_transcript(id).map_err(describe)
+}
+
+#[tauri::command]
+fn clear_file_history(app: State<'_, App>) -> Result<(), String> {
+    app.store().clear_file_history().map_err(describe)
+}
+
+/// An audio file the system asked Yozma to open ("Open with", a double click on a voice message
+/// saved from Telegram), waiting for the Hub to take it to the Files page.
+#[derive(Default)]
+struct OpenedFile(std::sync::Mutex<Option<PathBuf>>);
+
+/// Told to the Hub when a file is waiting, so an open Hub takes it at once.
+const FILE_OPENED: &str = "file-opened";
+
+/// The file waiting for the Files page, once: taking it clears it.
+#[tauri::command]
+fn take_opened_file(opened: State<'_, OpenedFile>) -> Option<String> {
+    opened.0.lock().unwrap().take().map(|path| path.to_string_lossy().into_owned())
+}
+
+/// On the main thread: the Hub comes to the front and goes to the Files page with this file. The
+/// plan is asked there, the same as for a file dropped on the window.
+fn hand_file_to_hub(handle: &AppHandle, path: PathBuf) {
+    *handle.state::<OpenedFile>().0.lock().unwrap() = Some(path);
+    open_hub(handle);
+    let _ = handle.emit(FILE_OPENED, ());
+}
+
+/// Another Yozma is running: it gets the file this process was started with, or else is asked to
+/// show its window. `false` when nothing is listening.
+fn hand_to_running_app(file: Option<&Path>) -> bool {
+    match file.and_then(opened_files::message_for) {
+        Some(message) => forward_deep_link(&message),
+        None => forward_deep_link(OPEN_HUB_LINK),
+    }
 }
 
 #[tauri::command]
@@ -428,7 +584,7 @@ async fn run_file_job(handle: AppHandle, app: &App, file: FileInput) -> Result<F
         log::error!("the file job stopped: {error}");
         FileFailDto::code("failed")
     })??;
-    Ok(FileDoneDto { text: done.text, seconds: done.seconds, seconds_left: done.seconds_left })
+    Ok(FileDoneDto { text: done.text, seconds: done.seconds, seconds_left: done.seconds_left, history_id: done.history_id })
 }
 
 /// The history sync, for the privacy settings.
@@ -649,24 +805,36 @@ fn session_audio(app: State<'_, App>, id: String) -> Result<tauri::ipc::Response
     app.session_wav(&id).map(tauri::ipc::Response::new).ok_or_else(|| "no audio".to_string())
 }
 
-/// Saves the audio into Downloads and returns where. The name comes from the Hub, made safe here.
-#[tauri::command]
-fn export_session_audio(app: State<'_, App>, id: String, name: String) -> Result<String, String> {
-    let wav = app.session_wav(&id).ok_or("no audio")?;
+/// Writes into Downloads under a name made safe here, never over an existing file, and returns where.
+fn save_to_downloads(name: &str, extension: &str, bytes: &[u8]) -> Result<String, String> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok_or("no home folder")?;
     let folder = std::path::PathBuf::from(home).join("Downloads");
     std::fs::create_dir_all(&folder).map_err(describe)?;
     let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.')).take(60).collect();
     let stem = if safe.trim().is_empty() { "Yozma".to_string() } else { safe.trim().to_string() };
-    let mut path = folder.join(format!("{stem}.wav"));
+    let mut path = folder.join(format!("{stem}.{extension}"));
     for copy in 2..100 {
         if !path.exists() {
             break;
         }
-        path = folder.join(format!("{stem} ({copy}).wav"));
+        path = folder.join(format!("{stem} ({copy}).{extension}"));
     }
-    std::fs::write(&path, wav).map_err(describe)?;
+    std::fs::write(&path, bytes).map_err(describe)?;
     Ok(path.display().to_string())
+}
+
+/// Saves the audio into Downloads and returns where. The name comes from the Hub, made safe here.
+#[tauri::command]
+fn export_session_audio(app: State<'_, App>, id: String, name: String) -> Result<String, String> {
+    let wav = app.session_wav(&id).ok_or("no audio")?;
+    save_to_downloads(&name, "wav", &wav)
+}
+
+/// A file's text into Downloads as a .txt, and where it went. The WebView's own download link does
+/// nothing inside the app window, so the Files page saves through here.
+#[tauri::command]
+fn save_text_file(text: String, name: String) -> Result<String, String> {
+    save_to_downloads(&name, "txt", text.as_bytes())
 }
 
 #[tauri::command]
@@ -819,6 +987,41 @@ fn dictionary_delete(app: State<'_, App>, term: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Undo on the "Yozma learned" note: the word, or only the mishearing it learned, goes, and the
+/// same fix is never learned again. False when there was nothing left to undo.
+#[tauri::command]
+fn dictionary_unlearn(handle: AppHandle, app: State<'_, App>, term: String, heard: String) -> Result<bool, String> {
+    let undone = app.store().unlearn(&term, &heard).map_err(describe)?;
+    if undone {
+        app.settings_changed();
+        // An open Dictionary page shows the word gone at once.
+        let _ = handle.emit("library-changed", ());
+    }
+    Ok(undone)
+}
+
+/// Words Yozma was sure of while the plan's dictionary was full, newest first.
+#[tauri::command]
+fn dictionary_waiting(app: State<'_, App>) -> Result<Vec<LearnedWordDto>, String> {
+    let waiting = app.store().waiting_for_room().map_err(describe)?;
+    Ok(waiting.into_iter().map(|(term, heard)| LearnedWordDto { term, heard, new_word: true }).collect())
+}
+
+#[tauri::command]
+fn dictionary_accept_waiting(app: State<'_, App>, term: String, heard: String) -> Result<bool, String> {
+    let added = app.store().accept_waiting(&term, &heard).map_err(|error| match error {
+        yozma_store::StoreError::DictionaryFull(_) => DICTIONARY_FULL.to_string(),
+        other => describe(other),
+    })?;
+    app.settings_changed();
+    Ok(added)
+}
+
+#[tauri::command]
+fn dictionary_dismiss_waiting(app: State<'_, App>, term: String, heard: String) -> Result<(), String> {
+    app.store().dismiss_waiting(&term, &heard).map_err(describe)
+}
+
 #[tauri::command]
 fn dictionary_import(app: State<'_, App>, words: Vec<ImportedWordDto>) -> u32 {
     let words: Vec<(String, Vec<String>)> = words.into_iter().map(|word| (word.term, word.sounds_like)).collect();
@@ -850,7 +1053,49 @@ fn snippet_delete(app: State<'_, App>, id: i64) -> Result<(), String> {
 #[tauri::command]
 fn notes_list(app: State<'_, App>) -> Result<Vec<NoteDto>, String> {
     let rows = app.store().note_rows().map_err(describe)?;
-    Ok(rows.into_iter().map(|row| NoteDto { id: row.id, body: row.body, created_at: row.created_at, updated_at: row.updated_at }).collect())
+    Ok(rows.into_iter().map(NoteDto::from).collect())
+}
+
+/// A note's reminder, done tick and pin, all at once.
+#[tauri::command]
+fn note_set_meta(
+    app: State<'_, App>,
+    reminders: State<'_, Reminders>,
+    id: i64,
+    remind_at: Option<i64>,
+    repeat: Option<String>,
+    done: bool,
+    pinned: bool,
+) -> Result<(), String> {
+    let repeat = match repeat.as_deref() {
+        None => None,
+        Some(value) => Some(Repeat::parse(value).ok_or("unknown repeat")?),
+    };
+    app.store().set_note_meta(id, NoteMeta { remind_at, repeat, done, pinned }).map_err(describe)?;
+    reminders.nudge();
+    Ok(())
+}
+
+/// The time said in a note, read from the words, relative to `now` on the computer's clock.
+#[tauri::command]
+fn note_spoken_time(text: String, now: LocalTimeDto) -> Option<SpokenTimeDto> {
+    if text.chars().count() > MAX_NOTE_SCAN {
+        return None;
+    }
+    let now = LocalTime::new(now.year, now.month, now.day, now.hour, now.minute);
+    let found = find_spoken_time(&text, now)?;
+    let at = found.at;
+    Some(SpokenTimeDto {
+        at: LocalTimeDto { year: at.year, month: at.month, day: at.day, hour: at.hour, minute: at.minute },
+        repeat: found.repeat.map(Repeat::as_str),
+    })
+}
+
+/// The note whose reminder showed a moment ago, once: a click on the notification brings the Hub,
+/// which then opens it.
+#[tauri::command]
+fn take_reminded_note(shown: State<'_, ReminderShown>) -> Option<i64> {
+    shown.take()
 }
 
 #[tauri::command]
@@ -916,7 +1161,7 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         sounds: if settings.sounds { "on" } else { "off" },
         save_audio: if settings.save_audio { "on" } else { "off" },
         voice_donation: if settings.donate_voice { "on" } else { "off" },
-        learn_words: hub_setting_or(&app, "learn_words", "on"),
+        dictionary_learning: hub_setting_or(&app, yozma_store::LEARNING_SETTING, "on"),
         theme: hub_setting_or(&app, "theme", "system"),
         mic_device: hub_setting_or(&app, "mic_device", ""),
         hotkey: hub_setting_or(&app, "hotkey", yozma_win::hook::DEFAULT_HOTKEY),
@@ -1019,7 +1264,7 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "bar_position" => yozma_core::settings::BarPosition::parse(value).is_some(),
         "sounds" => matches!(value, "on" | "off"),
         "save_audio" => matches!(value, "on" | "off"),
-        "learn_words" => matches!(value, "on" | "off"),
+        "dictionary_learning" => matches!(value, "on" | "off"),
         "script" => matches!(value, "latin" | "cyrillic"),
         "apostrophe" => matches!(value, "new" | "official" | "ascii"),
         "locale" => yozma_core::Locale::parse(value).is_some(),
@@ -1093,6 +1338,13 @@ async fn pay_for_plan(app: State<'_, App>, plan: String, provider: String) -> Re
         return Err("unexpected payment address".into());
     }
     yozma_win::system::open_uri(&url);
+    Ok(())
+}
+
+/// Stops the monthly subscription; the time already paid for runs out as usual.
+#[tauri::command]
+async fn cancel_subscription(app: State<'_, App>) -> Result<(), String> {
+    cloud(&app)?.cancel_subscription().await.map_err(describe)?;
     Ok(())
 }
 
@@ -1209,6 +1461,57 @@ fn say_if_updated(core: &App) {
     }
 }
 
+/// Long enough for any note; a longer text is not read for a time.
+const MAX_NOTE_SCAN: usize = 20_000;
+/// A click on a reminder brings the Hub within this long; later, opening the Hub is just that.
+const REMINDER_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The note of the reminder shown last, and when, until the Hub takes it.
+#[derive(Default)]
+struct ReminderShown(std::sync::Mutex<Option<(i64, std::time::Instant)>>);
+
+impl ReminderShown {
+    fn set(&self, id: i64) {
+        *self.0.lock().unwrap() = Some((id, std::time::Instant::now()));
+    }
+
+    fn take(&self) -> Option<i64> {
+        self.0.lock().unwrap().take().filter(|(_, at)| at.elapsed() < REMINDER_CLICK_WINDOW).map(|(id, _)| id)
+    }
+}
+
+/// A reminder's notification title, in the language of the interface.
+fn reminder_title(locale: Locale, reminder: &Reminder) -> String {
+    match (reminder, locale) {
+        (Reminder::One { late: false, .. }, Locale::UzLatin) => "Eslatma".into(),
+        (Reminder::One { late: false, .. }, Locale::UzCyrillic) => "Эслатма".into(),
+        (Reminder::One { late: false, .. }, Locale::Russian) => "Напоминание".into(),
+        (Reminder::One { late: false, .. }, Locale::English) => "Reminder".into(),
+        (Reminder::One { late: true, .. }, Locale::UzLatin) => "Ötib ketgan eslatma".into(),
+        (Reminder::One { late: true, .. }, Locale::UzCyrillic) => "Ўтиб кетган эслатма".into(),
+        (Reminder::One { late: true, .. }, Locale::Russian) => "Пропущенное напоминание".into(),
+        (Reminder::One { late: true, .. }, Locale::English) => "Missed reminder".into(),
+        (Reminder::Missed { count, .. }, Locale::UzLatin) => format!("{count} ta eslatma ötib ketdi"),
+        (Reminder::Missed { count, .. }, Locale::UzCyrillic) => format!("{count} та эслатма ўтиб кетди"),
+        (Reminder::Missed { count, .. }, Locale::Russian) => format!("Пропущено напоминаний: {count}"),
+        (Reminder::Missed { count, .. }, Locale::English) => format!("{count} missed reminders"),
+    }
+}
+
+/// On the reminders' thread: the system's own notification, and the Hub, if open, reads again.
+fn show_reminder(handle: &AppHandle, reminder: &Reminder) {
+    let locale = handle.state::<App>().store().settings().locale;
+    let body = match reminder {
+        Reminder::One { note, .. } => reminder_line(&note.body),
+        Reminder::Missed { latest, .. } => reminder_line(&latest.body),
+    };
+    handle.state::<ReminderShown>().set(reminder.note_id());
+    if let Err(error) = handle.notification().builder().title(reminder_title(locale, reminder)).body(body).show() {
+        log::warn!("could not show a reminder: {error}");
+    }
+    let _ = handle.emit("library-changed", ());
+}
+
 /// The tray menu's two lines, in the language of the interface.
 fn tray_labels(locale: Locale) -> (&'static str, &'static str) {
     match locale {
@@ -1295,13 +1598,15 @@ fn main() {
     if link.as_deref().is_some_and(forward_deep_link) {
         return;
     }
+    // "Open with → Yozma" on Windows starts Yozma with the file's path.
+    let opened = opened_files::file_in_args(std::env::args_os().skip(1));
 
     let mut config = AppConfig::standard();
     dev_overrides(&mut config);
     let core = match App::start(config) {
         Ok(core) => core,
         // Someone started it again, looking for the window. There is nothing wrong to report.
-        Err(StartError::AlreadyRunning) if forward_deep_link(OPEN_HUB_LINK) => return,
+        Err(StartError::AlreadyRunning) if hand_to_running_app(opened.as_deref()) => return,
         Err(error) => {
             show_error("Yozma", &error.to_string());
             return;
@@ -1324,14 +1629,21 @@ fn main() {
         // Hub, Caps Lock went unseen, turned on capitals, and the key step could never succeed.
         .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .manage(core)
         .manage(Updates::default())
         .manage(FileJob::default())
+        .manage(OpenedFile(std::sync::Mutex::new(opened)))
+        .manage(ReminderShown::default())
         .invoke_handler(tauri::generate_handler![
             update_ready,
             file_transcribe_path,
             file_transcribe_bytes,
+            file_history,
+            delete_file_history_item,
+            clear_file_history,
             file_cancel,
+            take_opened_file,
             history_sync,
             history_sync_on,
             history_sync_approve,
@@ -1347,6 +1659,7 @@ fn main() {
             take_plans_request,
             session_audio,
             export_session_audio,
+            save_text_file,
             delete_session,
             restore_original,
             retry_session,
@@ -1359,6 +1672,10 @@ fn main() {
             dictionary_list,
             dictionary_add,
             dictionary_delete,
+            dictionary_unlearn,
+            dictionary_waiting,
+            dictionary_accept_waiting,
+            dictionary_dismiss_waiting,
             dictionary_import,
             snippets_list,
             snippet_save,
@@ -1379,12 +1696,16 @@ fn main() {
             referral,
             enter_referral,
             pay_for_plan,
+            cancel_subscription,
             open_legal_page,
             open_sales_chat,
             open_try_place,
             notes_list,
             note_save,
             note_delete,
+            note_set_meta,
+            note_spoken_time,
+            take_reminded_note,
             record_consent,
             record_survey,
             check_login,
@@ -1436,9 +1757,24 @@ fn main() {
                 let for_main = for_bar.clone();
                 let _ = for_bar.run_on_main_thread(move || open_hub(&for_main));
             });
+            // Reminders show from the start, missed ones once; a repeating one then moves on.
+            let for_reminders = app.handle().clone();
+            let reminders = Reminders::start(core.store().clone(), move |reminder| show_reminder(&for_reminders, &reminder));
+            app.manage(reminders.clone());
             // Words, snippets, notes, transforms or settings from another device: the open page reads again.
             let for_hub = app.handle().clone();
             core.on_library_pulled(move || {
+                reminders.nudge();
+                let _ = for_hub.emit("library-changed", ());
+            });
+            // A fix taught the dictionary a word: the Hub says so, with Undo, if it is open.
+            let for_hub = app.handle().clone();
+            core.on_word_learned(move |words| {
+                let words: Vec<LearnedWordDto> = words
+                    .iter()
+                    .map(|word| LearnedWordDto { term: word.term.clone(), heard: word.heard.clone(), new_word: word.new_word })
+                    .collect();
+                let _ = for_hub.emit(WORD_LEARNED, words);
                 let _ = for_hub.emit("library-changed", ());
             });
             if let Some(link) = core.cloud() {
@@ -1448,12 +1784,19 @@ fn main() {
                     let for_main = handle.clone();
                     let _ = handle.run_on_main_thread(move || open_hub(&for_main));
                 });
+                // A file opened with Yozma while it was already running.
+                let handle = app.handle().clone();
+                link.on_file_opened(move |path| {
+                    let for_main = handle.clone();
+                    let _ = handle.run_on_main_thread(move || hand_file_to_hub(&for_main, path));
+                });
             }
             // Normally the app starts quietly in the tray. Without a login it could not do anything,
             // and whoever has never been through the setup would not know it is there.
             let needs_login = core.cloud().is_some_and(|link| !link.is_signed_in());
             let needs_setup = !is_onboarded(&core);
-            if needs_login || needs_setup || std::env::args().any(|arg| arg == "--hub" || arg.starts_with("yozma://")) {
+            let file_waiting = app.state::<OpenedFile>().0.lock().unwrap().is_some();
+            if needs_login || needs_setup || file_waiting || std::env::args().any(|arg| arg == "--hub" || arg.starts_with("yozma://")) {
                 open_hub(app.handle());
             }
             Ok(())
@@ -1487,10 +1830,19 @@ fn main() {
         // A click on the Dock icon, and a yozma:// link the system hands to the running app.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => open_hub(handle),
+        // Also "Open With → Yozma" in the Finder, which comes as a file:// address. Only those are
+        // files: a yozma:// link never opens one.
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => {
             for url in urls {
-                forward_deep_link(url.as_str());
+                if url.scheme() == "file" {
+                    match url.to_file_path() {
+                        Ok(path) if opened_files::openable(&path) => hand_file_to_hub(handle, path),
+                        _ => log::warn!("a file Yozma does not open was handed over"),
+                    }
+                } else {
+                    forward_deep_link(url.as_str());
+                }
             }
         }
         _ => {}
@@ -1500,6 +1852,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picked_files_name_comes_through_its_header_whole() {
+        assert_eq!(percent_decode("ovozli%20xabar%20%E2%84%961.ogg"), "ovozli xabar №1.ogg");
+        assert_eq!(percent_decode("%D0%B3%D0%BE%D0%BB%D0%BE%D1%81.m4a"), "голос.m4a");
+        assert_eq!(percent_decode("plain.mp3"), "plain.mp3");
+        assert_eq!(percent_decode("100%.wav"), "100%.wav", "a lone percent stays");
+        assert_eq!(percent_decode("%FF.wav"), "%FF.wav", "what is not UTF-8 stays as it came");
+    }
 
     #[test]
     fn the_first_try_opens_only_known_places() {

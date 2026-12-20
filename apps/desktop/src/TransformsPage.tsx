@@ -1,5 +1,6 @@
-import { Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { Lock, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { PlansDialog, usePlan } from "./AccountPanel";
 import { Art } from "./Art";
 import { PageHead } from "./PageHead";
 import { TransformIntro } from "./TransformIntro";
@@ -13,15 +14,25 @@ const NAMES: Record<string, MessageKey> = {
   polish: "transforms.polish",
   formal: "transforms.formal",
   script: "transforms.script",
+  alphabet: "transforms.alphabet",
 };
 
 const NOTES: Record<string, MessageKey> = {
   polish: "transforms.polishNote",
   formal: "transforms.formalNote",
   script: "transforms.scriptNote",
+  alphabet: "transforms.alphabetNote",
 };
 
 const MAX_SHORTCUT = 9;
+
+/** Transforms that change the alphabet by rule, with no model: free for everyone. */
+const BY_RULE = new Set(["script", "alphabet"]);
+
+/** Every other transform asks a model, which is for paid plans. */
+export function needsModel(key: string): boolean {
+  return !BY_RULE.has(key);
+}
 
 function Shortcut({ digit }: { digit: number | null }) {
   const t = useT();
@@ -48,6 +59,9 @@ export function TransformsPage({ current, onChoose }: TransformsPageProps) {
   const [editing, setEditing] = useState<Transform | "new" | null>(null);
   const [resetting, setResetting] = useState(false);
   const [intro, setIntro] = useState(false);
+  const [plansOpen, setPlansOpen] = useState(false);
+  // Edits by a model are for paid plans; the engine and the backend hold Free to the same.
+  const locked = usePlan() === "free";
 
   const refresh = useCallback(() => {
     transformsList()
@@ -103,16 +117,31 @@ export function TransformsPage({ current, onChoose }: TransformsPageProps) {
         </button>
       </section>
       {intro && <TransformIntro onTurnOn={() => !on && onChoose("transforms_enabled", "on")} onClose={() => setIntro(false)} />}
+      {locked && (
+        <div className="style-lock" role="note">
+          <Lock size={15} strokeWidth={1.6} />
+          <p>{t("transforms.locked")}</p>
+          <button type="button" className="btn" onClick={() => setPlansOpen(true)}>
+            {t("usage.plans")}
+          </button>
+        </div>
+      )}
       <div className="auto-row">
         <div>
           <h3>{t("transforms.autoTitle")}</h3>
           <p className="muted">{t("transforms.autoBody")}</p>
         </div>
         <div className="auto-controls">
-          <Select className="wide" aria-label={t("transforms.autoTitle")} value={current.transform_auto} onChange={(event) => onChoose("transform_auto", event.target.value)}>
+          <Select
+            className="wide"
+            aria-label={t("transforms.autoTitle")}
+            value={locked ? "" : current.transform_auto}
+            disabled={locked}
+            onChange={(event) => onChoose("transform_auto", event.target.value)}
+          >
             <option value="">{t("transforms.autoOff")}</option>
             {transforms
-              .filter((transform) => transform.key !== "script")
+              .filter((transform) => !BY_RULE.has(transform.key))
               .map((transform) => (
                 <option key={transform.key} value={transform.key}>
                   {label(transform)}
@@ -128,20 +157,31 @@ export function TransformsPage({ current, onChoose }: TransformsPageProps) {
             <RotateCcw size={13} strokeWidth={1.6} />
             {t(resetting ? "transforms.resetSure" : "transforms.reset")}
           </button>
-          <button type="button" className="btn solid" onClick={() => setEditing("new")}>
+          <button type="button" className="btn solid" onClick={() => (locked ? setPlansOpen(true) : setEditing("new"))}>
             {t("transforms.create")}
           </button>
         </div>
       </div>
       <div className="transform-cards">
-        {transforms.map((transform) => (
-          <button key={transform.key} type="button" className="transform-card" onClick={() => transform.custom && setEditing(transform)} disabled={!transform.custom}>
-            <Shortcut digit={transform.digit} />
-            <h3>{label(transform)}</h3>
-            <p>{NOTES[transform.key] ? t(NOTES[transform.key]!) : transform.prompt}</p>
-          </button>
-        ))}
-        <button type="button" className="transform-card" onClick={() => setEditing("new")}>
+        {transforms.map((transform) => {
+          const paidOnly = locked && needsModel(transform.key);
+          return (
+            <button
+              key={transform.key}
+              type="button"
+              className="transform-card"
+              onClick={() => (paidOnly ? setPlansOpen(true) : transform.custom && setEditing(transform))}
+              disabled={!transform.custom && !paidOnly}
+            >
+              <Shortcut digit={transform.digit} />
+              <h3>
+                {paidOnly && <Lock size={13} strokeWidth={1.6} aria-label="Plus" />} {label(transform)}
+              </h3>
+              <p>{NOTES[transform.key] ? t(NOTES[transform.key]!) : transform.prompt}</p>
+            </button>
+          );
+        })}
+        <button type="button" className="transform-card" onClick={() => (locked ? setPlansOpen(true) : setEditing("new"))}>
           <span className="round-plus">
             <Plus size={12} strokeWidth={1.8} />
           </span>
@@ -157,6 +197,7 @@ export function TransformsPage({ current, onChoose }: TransformsPageProps) {
           onSaved={refresh}
         />
       )}
+      {plansOpen && <PlansDialog onClose={() => setPlansOpen(false)} />}
     </div>
   );
 }

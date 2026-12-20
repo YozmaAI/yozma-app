@@ -41,6 +41,10 @@ class TransformActivity : ComponentActivity() {
     private var status by mutableStateOf<String?>(null)
     private var busy by mutableStateOf(false)
     private var items by mutableStateOf<List<TransformItem>>(emptyList())
+    /** Free, as the account last said: edits by a model are for paid plans. Unknown counts as not. */
+    private var free by mutableStateOf(false)
+    /** The way to the plans, after an edit by a model was asked for on Free. */
+    private var showPlans by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,6 +56,7 @@ class TransformActivity : ComponentActivity() {
             return
         }
         Core.run(this, { it.transforms() }) { result -> result.onSuccess { items = it } }
+        Core.run(this, { it.account() }) { result -> result.onSuccess { free = it.plan == "free" } }
 
         setContent {
             Box(
@@ -77,7 +82,7 @@ class TransformActivity : ComponentActivity() {
                     Spacer(Modifier.height(8.dp))
                     items.forEach { item ->
                         Text(
-                            label(item),
+                            if (free && item.needsModel) "🔒 " + label(item) else label(item),
                             style = Yozma.Label.copy(color = if (busy) Yozma.Muted else Yozma.Ink),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -90,6 +95,15 @@ class TransformActivity : ComponentActivity() {
                         Spacer(Modifier.height(8.dp))
                         Text(it, style = Yozma.Body.copy(color = Yozma.Green))
                     }
+                    if (showPlans) {
+                        Text(
+                            t("settings.plans"),
+                            style = Yozma.Label.copy(color = Yozma.Green),
+                            modifier = Modifier
+                                .clickable { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://yozma.app/#pricing"))) }
+                                .padding(vertical = 8.dp),
+                        )
+                    }
                 }
             }
         }
@@ -97,14 +111,22 @@ class TransformActivity : ComponentActivity() {
 
     private fun label(item: TransformItem) = when (item.key) {
         "script" -> t("transform.script")
+        "alphabet" -> t("transform.alphabet")
         "polish" -> t("transform.polish")
         "formal" -> t("transform.formal")
         else -> item.name
     }
 
     private fun run(item: TransformItem, text: String, readOnly: Boolean) {
+        // Edits by a model are for paid plans; the backend says so too, should this be out of date.
+        if (free && item.needsModel) {
+            status = t("transform.locked")
+            showPlans = true
+            return
+        }
+        showPlans = false
         busy = true
-        status = if (item.key == "script") null else t("transform.working")
+        status = if (!item.needsModel) null else t("transform.working")
         Core.run(this, { it.runTransform(item.key, text) }) { result ->
             busy = false
             result.onSuccess { edited ->
@@ -117,7 +139,13 @@ class TransformActivity : ComponentActivity() {
                 }
             }.onFailure {
                 Diag.log("Transform bo'lmadi: ${it.javaClass.simpleName}")
-                status = t("transform.failed")
+                if (it is app.yozma.core.MobileException.PlanRequired) {
+                    free = true
+                    showPlans = true
+                    status = t("transform.locked")
+                } else {
+                    status = t("transform.failed")
+                }
             }
         }
     }

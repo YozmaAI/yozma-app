@@ -21,9 +21,76 @@ export const REFERRAL_QUALIFY_WORDS = 100;
 export const REFERRAL_WORDS = 300;
 /** At most this many friends a month earn the inviter words, so nobody farms accounts for them. */
 export const REFERRAL_MONTHLY_CAP = 10;
-/** The later reward: this many friends who count give a Plus trial, once per account. */
+/**
+ * The default reward: this many friends who count give the inviter a Pro trial, once per account.
+ * The mode keeps its first name, `plus_trial`, in the config and in what was already given: trials
+ * given before it became Pro stay the Plus weeks they were.
+ */
 export const REFERRAL_TRIAL_FRIENDS = 3;
+export const REFERRAL_TRIAL_PLAN = "pro";
 export const REFERRAL_TRIAL_DAYS = 7;
 export const REFERRAL_TRIAL_WORDS = 3_000;
+/** The discount on the inviter's next payment for each invited friend who buys a plan. The panel can change it. */
+export const REFERRAL_DISCOUNT_PERCENT = 30;
 /** How long after signing up someone may still type in a friend's code. */
 export const REFERRAL_CODE_DAYS = 7;
+
+/**
+ * What each plan may use beyond dictated words: Plus and Pro, variant 2 of the plan split.
+ * `null` means no limit, `0` means not on this plan. Periods follow the word limit: the free week,
+ * or the paid month. The server lays the panel's `plan_limits` over these, so the apps read the
+ * numbers from `GET /v1/me/entitlements` and never keep their own copy.
+ */
+export const LIMIT_NAMES = [
+  "fileSeconds",
+  "dictionaryTerms",
+  "kotibMeetings",
+  "kotibSeconds",
+  "meetingQuestions",
+  "historyItems",
+  "historyBytes",
+] as const;
+export type LimitName = (typeof LIMIT_NAMES)[number];
+export type PlanLimits = Record<LimitName, number | null>;
+
+const MB = 1024 * 1024;
+
+export const PLAN_LIMITS: Record<"free" | "plus" | "pro" | "custom", PlanLimits> = {
+  free: { fileSeconds: 0, dictionaryTerms: 50, kotibMeetings: 0, kotibSeconds: 0, meetingQuestions: 0, historyItems: 0, historyBytes: 0 },
+  plus: { fileSeconds: 5 * 3600, dictionaryTerms: null, kotibMeetings: 3, kotibSeconds: null, meetingQuestions: 0, historyItems: 10_000, historyBytes: 10 * MB },
+  pro: { fileSeconds: 20 * 3600, dictionaryTerms: null, kotibMeetings: null, kotibSeconds: 20 * 3600, meetingQuestions: 200, historyItems: 50_000, historyBytes: 50 * MB },
+  custom: { fileSeconds: 20 * 3600, dictionaryTerms: null, kotibMeetings: null, kotibSeconds: 20 * 3600, meetingQuestions: 200, historyItems: 50_000, historyBytes: 50 * MB },
+};
+
+export const FEATURE_NAMES = ["realtime", "cloudModel", "files", "librarySync", "historySync", "customStyles", "earlyAccess", "kotib", "meetingQa", "mcp"] as const;
+export type FeatureName = (typeof FEATURE_NAMES)[number];
+
+const PAID_FEATURES: Record<FeatureName, boolean> = {
+  realtime: true,
+  cloudModel: true,
+  files: true,
+  librarySync: true,
+  historySync: true,
+  customStyles: true,
+  earlyAccess: true,
+  kotib: true,
+  meetingQa: false,
+  mcp: false,
+};
+
+export const PLAN_FEATURES: Record<"free" | "plus" | "pro" | "custom", Record<FeatureName, boolean>> = {
+  free: { ...PAID_FEATURES, realtime: false, cloudModel: false, files: false, historySync: false, customStyles: false, earlyAccess: false, kotib: false },
+  plus: PAID_FEATURES,
+  pro: { ...PAID_FEATURES, meetingQa: true, mcp: true },
+  custom: { ...PAID_FEATURES, meetingQa: true, mcp: true },
+};
+
+/** Values the owner has not decided yet. Shown as such in the panel and in the entitlements answer. */
+export const UNDECIDED_LIMITS: readonly (LimitName | FeatureName)[] = ["kotibMeetings", "kotibSeconds", "historyItems", "historyBytes", "librarySync"];
+
+/** One file or voice-message part, in seconds. The app splits longer audio, at a pause if it can. */
+export const FILE_PART_MAX_SECONDS = 300;
+/** One sealed history item, and one push of them. */
+export const HISTORY_BLOB_MAX_BYTES = 128 * 1024;
+export const HISTORY_PUSH_MAX_ITEMS = 200;
+export const HISTORY_PAGE_ITEMS = 500;

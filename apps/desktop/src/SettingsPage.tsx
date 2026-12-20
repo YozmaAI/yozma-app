@@ -1,5 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { Check, CircleUser, CreditCard, Laptop, Lock, RefreshCw, ShieldCheck, SlidersHorizontal, Type } from "lucide-react";
+import { AudioLines, Check, CircleUser, CreditCard, Laptop, Lock, RefreshCw, ShieldCheck, SlidersHorizontal, Type } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { AccountPanel, PlansDialog, usePlan } from "./AccountPanel";
 import { HistorySync } from "./HistorySync";
@@ -13,7 +13,7 @@ import { LOCALES, LOCALE_NAMES, type MessageKey, useT } from "./i18n";
 import { writingSample } from "./setup-flow";
 import { shortcutLabel } from "./shortcut";
 
-export type Section = "general" | "style" | "system" | "account" | "billing" | "privacy";
+export type Section = "general" | "speech" | "style" | "system" | "account" | "billing" | "privacy";
 
 interface Shared {
   current: Settings;
@@ -96,6 +96,32 @@ function General({ current, onChoose }: Shared) {
             {t("settings.change")}
           </button>
         </div>
+        <SelectRow {...shared} setting="locale" label="settings.locale" options={LOCALES.map((locale) => ({ value: locale, label: LOCALE_NAMES[locale] }))} />
+        <SelectRow
+          {...shared}
+          setting="theme"
+          label="settings.theme"
+          options={[
+            { value: "system", label: t("settings.themeSystem") },
+            { value: "light", label: t("settings.themeLight") },
+            { value: "dark", label: t("settings.themeDark") },
+          ]}
+        />
+      </div>
+      {dialog === "mic" && <MicDialog current={current} onChoose={onChoose} onClose={() => setDialog(null)} />}
+      {dialog === "shortcut" && <ShortcutDialog current={current} onChoose={onChoose} onClose={() => setDialog(null)} />}
+    </>
+  );
+}
+
+/** How speech is heard and how the words come out: languages, the model, live text, the alphabet. */
+function Speech({ current, onChoose }: Shared) {
+  const t = useT();
+  const shared = { current, onChoose };
+  return (
+    <>
+      <h1>{t("settings.speechPage")}</h1>
+      <div className="group">
         <SelectRow
           {...shared}
           setting="language_hints"
@@ -128,20 +154,7 @@ function General({ current, onChoose }: Shared) {
             <option value="cyrillic">{t("settings.scriptCyrillic")}</option>
           </Select>
         </div>
-        <SelectRow {...shared} setting="locale" label="settings.locale" options={LOCALES.map((locale) => ({ value: locale, label: LOCALE_NAMES[locale] }))} />
-        <SelectRow
-          {...shared}
-          setting="theme"
-          label="settings.theme"
-          options={[
-            { value: "system", label: t("settings.themeSystem") },
-            { value: "light", label: t("settings.themeLight") },
-            { value: "dark", label: t("settings.themeDark") },
-          ]}
-        />
       </div>
-      {dialog === "mic" && <MicDialog current={current} onChoose={onChoose} onClose={() => setDialog(null)} />}
-      {dialog === "shortcut" && <ShortcutDialog current={current} onChoose={onChoose} onClose={() => setDialog(null)} />}
     </>
   );
 }
@@ -285,13 +298,22 @@ const STYLE_BODIES: Record<StyleChoice, MessageKey> = {
   own: "settings.styleOwnBody",
 };
 
+/**
+ * The three styles are for everyone. The own style is a model's rewrite, for Plus and Pro, and only
+ * while the cloud model hears; elsewhere the engine writes Formal, so Free sees Formal chosen.
+ */
+export function ownStyleState(plan: string | null, current: Pick<Settings, "on_device" | "speech_engine">): "locked" | "needsCloud" | "on" {
+  if (plan === "free") return "locked";
+  return current.on_device && current.speech_engine !== "cloud" ? "needsCloud" : "on";
+}
+
 function Style({ current, onChoose }: Shared) {
   const t = useT();
   const plan = usePlan();
   const [plansOpen, setPlansOpen] = useState(false);
-  // Plus and Pro only; Free keeps the text as Formal whatever was chosen, as the engine does.
-  const locked = plan === "free";
-  const chosen = locked ? "formal" : styleChoice(current.style_other);
+  const own = ownStyleState(plan, current);
+  const picked = styleChoice(current.style_other);
+  const chosen = picked === "own" && own === "locked" ? "formal" : picked;
   const [described, setDescribed] = useState(current.style_own);
   useEffect(() => setDescribed(current.style_own), [current.style_own]);
   const save = () => {
@@ -301,15 +323,6 @@ function Style({ current, onChoose }: Shared) {
   return (
     <>
       <h1>{t("settings.style")}</h1>
-      {locked && (
-        <div className="style-lock" role="note">
-          <Lock size={15} strokeWidth={1.6} />
-          <p>{t("settings.styleLocked")}</p>
-          <button type="button" className="btn" onClick={() => setPlansOpen(true)}>
-            {t("usage.plans")}
-          </button>
-        </div>
-      )}
       <div className="group">
         <div className="group-row">
           <div>
@@ -320,20 +333,40 @@ function Style({ current, onChoose }: Shared) {
             className="wide"
             aria-label={t("settings.style")}
             value={chosen}
-            disabled={locked}
             onChange={(event) => {
+              // The own style is for paid plans: on Free the choice opens the plans instead.
+              if (event.target.value === "own" && own === "locked") {
+                setPlansOpen(true);
+                return;
+              }
               for (const key of STYLE_KEYS) onChoose(key, event.target.value);
             }}
           >
             {(Object.keys(STYLE_LABELS) as StyleChoice[]).map((rule) => (
               <option key={rule} value={rule}>
-                {t(STYLE_LABELS[rule])}
+                {rule === "own" && own === "locked" ? `${t(STYLE_LABELS[rule])} · Plus` : t(STYLE_LABELS[rule])}
               </option>
             ))}
           </Select>
         </div>
+        {own === "locked" && (
+          <div className="group-row">
+            <div className="style-lock" role="note">
+              <Lock size={15} strokeWidth={1.6} />
+              <p>{t("settings.styleOwnLocked")}</p>
+              <button type="button" className="btn" onClick={() => setPlansOpen(true)}>
+                {t("usage.plans")}
+              </button>
+            </div>
+          </div>
+        )}
         {chosen === "own" ? (
           <div className="group-row stacked">
+            {own === "needsCloud" && (
+              <p className="muted" role="note">
+                {t("settings.styleOwnCloud")}
+              </p>
+            )}
             <div>
               <h3>{t("settings.styleOwnLabel")}</h3>
               <p>{t(STYLE_BODIES.own)}</p>
@@ -403,7 +436,7 @@ function Privacy({ current, onChoose }: Shared) {
           ]}
         />
         <ToggleRow label="settings.saveAudio" hint="settings.saveAudioHint" on={current.save_audio === "on"} onChange={(on) => onChoose("save_audio", on ? "on" : "off")} />
-        <ToggleRow label="settings.learnWords" hint="settings.learnWordsHint" on={current.learn_words === "on"} onChange={(on) => onChoose("learn_words", on ? "on" : "off")} />
+        <ToggleRow label="settings.learnWords" hint="settings.learnWordsHint" on={current.dictionary_learning === "on"} onChange={(on) => onChoose("dictionary_learning", on ? "on" : "off")} />
         <div className="group-row">
           <div>
             <h3>{t("settings.clearTitle")}</h3>
@@ -572,10 +605,11 @@ export function SettingsSheet({ section, onSection, current, onChoose, onClose }
 
   return (
     <div className="scrim" role="dialog" aria-modal="true" aria-label={t("nav.settings")} onClick={(event) => event.target === event.currentTarget && onClose()}>
-      <div className={section === "billing" ? "sheet wide-sheet" : "sheet"}>
+      <div className="sheet">
         <nav className="sheet-side">
           <span className="overline">{t("nav.settings")}</span>
           {item("general", "settings.general", <SlidersHorizontal size={15} strokeWidth={1.6} />)}
+          {item("speech", "settings.speechPage", <AudioLines size={15} strokeWidth={1.6} />)}
           {item("style", "settings.style", <Type size={15} strokeWidth={1.6} />)}
           {item("system", "settings.system", <Laptop size={15} strokeWidth={1.6} />)}
           <div className="gap" />
@@ -599,6 +633,7 @@ export function SettingsSheet({ section, onSection, current, onChoose, onClose }
         </nav>
         <div className="sheet-body">
           {section === "general" && <General {...shared} />}
+          {section === "speech" && <Speech {...shared} />}
           {section === "style" && <Style {...shared} />}
           {section === "system" && <System {...shared} />}
           {section === "privacy" && <Privacy {...shared} />}

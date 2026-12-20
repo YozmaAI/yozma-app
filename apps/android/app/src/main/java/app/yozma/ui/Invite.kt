@@ -43,6 +43,7 @@ enum class CodeOutcome { DONE, INVALID, PROBLEM }
 fun InviteCard(info: InviteInfo, onOpen: () -> Unit) {
     val trial = info.mode == "plus_trial"
     val line = when {
+        info.mode == "discount" -> t("invite.cardDiscount", info.discountPercent)
         trial && info.trialGranted -> t("invite.trialDone", info.trialDays)
         trial -> t("invite.cardTrial", minOf(info.qualified, info.trialFriends), info.trialFriends, info.trialDays)
         else -> t("invite.cardBody", spaced(info.rewardWords.toLong()))
@@ -64,6 +65,7 @@ fun InviteCard(info: InviteInfo, onOpen: () -> Unit) {
 fun InviteScreen(state: AppState, actions: Actions) {
     val info = state.invite ?: return
     val trial = info.mode == "plus_trial"
+    val discount = info.mode == "discount"
     val words = spaced(info.rewardWords.toLong())
 
     Column(
@@ -80,7 +82,11 @@ fun InviteScreen(state: AppState, actions: Actions) {
                 .padding(bottom = 20.dp),
         ) {
             Text(
-                if (trial) t("invite.bodyTrial", words, info.trialFriends, info.trialDays) else t("invite.body", words),
+                when {
+                    discount -> t("invite.bodyDiscount", info.discountPercent)
+                    trial -> t("invite.bodyTrial", words, info.trialFriends, info.trialDays)
+                    else -> t("invite.body", words)
+                },
                 style = Yozma.Body,
                 modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 14.dp),
             )
@@ -102,8 +108,19 @@ fun InviteScreen(state: AppState, actions: Actions) {
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Stat(info.invited.toString(), t("invite.invited"), Modifier.weight(1f))
-                Stat(info.qualified.toString(), t("invite.qualified"), Modifier.weight(1f))
-                Stat(spaced(info.bonusWords.toLong()), t("invite.earned"), Modifier.weight(1f))
+                if (discount) {
+                    Stat(info.discountBought.toString(), t("invite.bought"), Modifier.weight(1f))
+                    Stat(info.discountAvailable.toString(), t("invite.discounts"), Modifier.weight(1f))
+                } else {
+                    Stat(info.qualified.toString(), t("invite.qualified"), Modifier.weight(1f))
+                    Stat(spaced(info.bonusWords.toLong()), t("invite.earned"), Modifier.weight(1f))
+                }
+            }
+
+            if (discount && info.discountAvailable > 0uL) {
+                CardBox(Modifier.padding(top = 12.dp), padding = 16.dp) {
+                    Text(t("invite.discountReady", info.discountPercent, info.discountAvailable), style = Yozma.Body)
+                }
             }
 
             if (trial) {
@@ -128,7 +145,7 @@ fun InviteScreen(state: AppState, actions: Actions) {
                 }
             }
 
-            Text(t("invite.fine"), style = Yozma.Small, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 14.dp))
+            Text(t(if (discount) "invite.fineDiscount" else "invite.fine"), style = Yozma.Small, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 14.dp))
 
             if (info.canEnterCode) FriendCode(actions)
         }

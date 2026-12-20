@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { Account } from "./api";
 import {
+  SPEECH_MODEL_MB,
   STAGES,
   canLeave,
   correctLength,
+  hintsFor,
   hoursSaved,
   isSkippable,
+  languagesOf,
   micProblem,
   needsProof,
   progressOf,
@@ -14,13 +17,14 @@ import {
   stageState,
   stepsFor,
   timesFaster,
+  toggleLanguage,
   typingRate,
   writingSample,
 } from "./setup-flow";
 
 describe("the steps", () => {
   it("run in the planned order and end with being ready", () => {
-    expect(stepsFor(true)).toEqual(["signIn", "about", "mic", "key", "practice", "handsFree", "result", "savings"]);
+    expect(stepsFor(true)).toEqual(["signIn", "about", "languages", "mic", "key", "practice", "handsFree", "result", "savings"]);
   });
 
   it("leave out signing in when there is no backend to sign in to", () => {
@@ -43,7 +47,8 @@ describe("the steps", () => {
 
   it("keep Continue for what has actually worked", () => {
     for (const step of ["mic", "key", "practice", "handsFree"] as const) expect(needsProof(step), step).toBe(true);
-    for (const step of ["about", "result", "savings"] as const) expect(needsProof(step), step).toBe(false);
+    for (const step of ["about", "languages", "result", "savings"] as const) expect(needsProof(step), step).toBe(false);
+    expect(isSkippable("languages"), "a speech setting has to come out of it").toBe(false);
   });
 
   it("never leave a step with neither way forward", () => {
@@ -63,6 +68,7 @@ describe("the strip along the top", () => {
 
   it("knows what is behind, what is now and what is ahead", () => {
     expect(STAGES.map((stage) => stageState(stage, "key", steps))).toEqual(["past", "now", "later", "later"]);
+    expect(STAGES.map((stage) => stageState(stage, "languages", steps))).toEqual(["past", "now", "later", "later"]);
     expect(STAGES.map((stage) => stageState(stage, "signIn", steps))).toEqual(["now", "later", "later", "later"]);
   });
 
@@ -71,6 +77,31 @@ describe("the strip along the top", () => {
     expect(line).toEqual([...line].sort((a, b) => a - b));
     expect(new Set(line).size).toBe(steps.length);
     expect(line[line.length - 1]).toBeLessThan(100);
+  });
+});
+
+describe("the languages", () => {
+  it("start from what the speech setting says", () => {
+    expect(languagesOf("uz-UZ,en-US")).toEqual(["uz"]);
+    expect(languagesOf("ru-RU,en-US")).toEqual(["ru"]);
+  });
+
+  it("make the speech setting, Uzbek first whenever it is chosen", () => {
+    expect(hintsFor(["uz"])).toBe("uz-UZ,en-US");
+    expect(hintsFor(["ru"])).toBe("ru-RU,en-US");
+    expect(hintsFor(["ru", "uz"])).toBe("uz-UZ,en-US");
+    expect(hintsFor([]), "nothing chosen saves nothing").toBeNull();
+  });
+
+  it("tick on and off and keep their order", () => {
+    expect(toggleLanguage(["uz"], "ru")).toEqual(["uz", "ru"]);
+    expect(toggleLanguage(["ru"], "uz")).toEqual(["uz", "ru"]);
+    expect(toggleLanguage(["uz", "ru"], "uz")).toEqual(["ru"]);
+    expect(toggleLanguage(["uz"], "uz")).toEqual([]);
+  });
+
+  it("each say how much room their model takes", () => {
+    for (const size of Object.values(SPEECH_MODEL_MB)) expect(size).toBeGreaterThan(0);
   });
 });
 

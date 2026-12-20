@@ -5,10 +5,15 @@
 //! and its text being inserted, and a disk flush must not be felt there.
 
 mod audio_files;
+mod file_history;
 mod history_sync;
+mod learning;
 mod library;
+pub mod reminders;
 mod seal;
 
+pub use file_history::FileTranscriptRow;
+pub use learning::{LEARNING_SETTING, LearnedWord, Observed};
 pub use seal::TextKey;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -20,11 +25,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 use yozma_core::Locale;
+use yozma_core::library::NoteMeta;
 use yozma_core::ports::SessionStore;
 use yozma_core::record::SessionRecord;
 use yozma_core::settings::{BAR_X_MAX, BarPosition, Cleanup, Retention, Settings, SpeechEngine, SttMode};
-use yozma_core::transforms::{Transform, builtin_transforms, is_builtin, is_valid_digit};
-use yozma_text::{ApostropheStyle, DictionaryEntry, RussianWords, Script, Snippet, TermKind, TextStyle, normalize_term, seed_entries};
+use yozma_core::transforms::{Transform, builtin_transforms, digit_reserved, is_builtin, is_valid_digit, with_builtins};
+use yozma_text::{
+    ApostropheStyle, DictionaryEntry, Repeat, RussianWords, Script, Snippet, TermKind, TextStyle, normalize_term, seed_entries,
+};
 
 /// Whoever the lists here belong to now: the dictations shown are theirs. Before anyone signed
 /// in, that is nobody, and the dictations of nobody are shown.
@@ -352,6 +360,23 @@ const MIGRATIONS: &[&str] = &[
         sent INTEGER NOT NULL DEFAULT 0
     );
 "#,
+    r#"
+    -- A note can remind: when (milliseconds since 1970, UTC), and again each day or week. It can
+    -- be ticked off and kept on top. These follow the account with the note. `notified_at` is
+    -- the reminder this device has already shown, so it shows once; it stays on this device.
+    ALTER TABLE note ADD COLUMN remind_at INTEGER;
+    ALTER TABLE note ADD COLUMN repeat TEXT;
+    ALTER TABLE note ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE note ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE note ADD COLUMN notified_at INTEGER;
+    CREATE INDEX note_remind ON note (remind_at) WHERE remind_at IS NOT NULL AND done = 0;
+    ALTER TABLE stash_note ADD COLUMN remind_at INTEGER;
+    ALTER TABLE stash_note ADD COLUMN repeat TEXT;
+    ALTER TABLE stash_note ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE stash_note ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE stash_note ADD COLUMN notified_at INTEGER;
+"#,
+    file_history::MIGRATION,
 ];
 
 fn now_ms() -> u64 {
@@ -578,6 +603,8 @@ fn write_record(transaction: &Transaction, record: &SessionRecord, sealer: Optio
 fn purge(connection: &Connection, retention: Retention) -> rusqlite::Result<usize> {
     let Some(keep_ms) = retention.keep_ms() else { return Ok(0) };
     let cutoff = now_ms().saturating_sub(keep_ms) as i64;
+    // Files turned into text go by the same period as dictations.
+    file_history::purge(connection, retention)?;
     connection.execute("DELETE FROM dictation_session WHERE started_at < ?1", params![cutoff])
 }
 
@@ -689,11 +716,8 @@ fn read_transforms(connection: &Connection) -> rusqlite::Result<Vec<Transform>> 
     let custom = statement.query_map([], |row| {
         Ok(Transform { key: row.get(0)?, name: row.get(1)?, digit: row.get(2)?, prompt: row.get(3)?, custom: true })
     })?;
-    let mut all = builtin_transforms();
-    for transform in custom {
-        all.push(transform?);
-    }
-    Ok(all)
+    let own = custom.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(with_builtins(own))
 }
 
 /// One row of the history screen.
@@ -781,6 +805,20 @@ pub struct NoteRow {
     pub body: String,
     pub created_at: i64,
     pub updated_at: i64,
+    pub meta: NoteMeta,
+}
+
+/// A note's reminder, done tick and pin, read from the four columns starting at `first`:
+/// `remind_at, repeat, done, pinned`. A repeat without a time means nothing.
+pub(crate) fn note_meta(row: &rusqlite::Row, first: usize) -> rusqlite::Result<NoteMeta> {
+    let remind_at: Option<i64> = row.get(first)?;
+    let repeat: Option<String> = row.get(first + 1)?;
+    Ok(NoteMeta {
+        remind_at,
+        repeat: remind_at.and(repeat.as_deref().and_then(Repeat::parse)),
+        done: row.get::<_, i64>(first + 2)? != 0,
+        pinned: row.get::<_, i64>(first + 3)? != 0,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -879,6 +917,7 @@ impl Store {
         let mut writer = Connection::open(path)?;
         configure(&writer)?;
         migrate(&mut writer)?;
+        learning::ensure_table(&writer)?;
         seed_dictionary(&mut writer)?;
         migrate_alphabet(&writer)?;
         if let Some(sealer) = &sealer {
@@ -1017,30 +1056,17 @@ impl Store {
         Ok(personal_word_count(&self.reader.lock().unwrap())?)
     }
 
-    /// A word Yozma picked up from someone correcting a dictation, with what was heard instead.
-    /// Never overrides a word the person wrote themselves, or one they deleted.
+    /// A word Yozma picked up from someone correcting a dictation, with what was heard instead,
+    /// learned straight away. A word the person wrote keeps its spelling; one they deleted stays
+    /// deleted; a full dictionary takes in no new word. True when anything was added.
+    /// `observe_correction` is the careful way in, which counts how sure a fix is first.
     pub fn learn_term(&self, term: &str, heard: &str) -> Result<bool, StoreError> {
-        let (term, norm) = normalize_term(term).map_err(|_| StoreError::InvalidTerm)?;
-        let now = now_ms() as i64;
-        let reader = self.reader.lock().unwrap();
-        // A full dictionary still learns how a word it has sounds, but takes in no new word.
-        if let Some(limit) = self.dictionary_cap()
-            && personal_word_count(&reader)? >= limit
-            && !is_personal_word(&reader, &norm)?
-        {
-            return Ok(false);
-        }
-        let added = reader.execute(
-            "INSERT INTO dictionary_entry (term, term_norm, sounds_like, source, created_at, updated_at, dirty) VALUES (?1, ?2, ?3, 'learned', ?4, ?4, 1)
-             ON CONFLICT (locale, term_norm) DO UPDATE SET sounds_like = CASE WHEN sounds_like = '' THEN ?3 ELSE sounds_like || char(10) || ?3 END, updated_at = ?4, dirty = 1
-             WHERE source = 'learned' AND deleted_at IS NULL AND instr(char(10) || sounds_like || char(10), char(10) || ?3 || char(10)) = 0",
-            params![term, norm, heard.trim(), now],
-        )?;
-        drop(reader);
-        if added > 0 {
+        let outcome = learning::learn_into(&self.reader.lock().unwrap(), self.dictionary_cap(), term, heard)?;
+        let added = matches!(outcome, learning::Outcome::Added { .. });
+        if added {
             self.library_changed();
         }
-        Ok(added > 0)
+        Ok(added)
     }
 
     /// The words that came from `learn_term` and are still as learned, for the ✨ in the Hub.
@@ -1145,24 +1171,98 @@ impl Store {
         Ok(())
     }
 
-    /// The latest changed first. A note the key does not open is left out rather than shown empty.
+    /// Pinned ones first, then the latest changed. A note the key does not open is left out rather
+    /// than shown empty.
     pub fn note_rows(&self) -> Result<Vec<NoteRow>, StoreError> {
+        self.notes_where("1", params![])
+    }
+
+    fn notes_where(&self, condition: &str, values: &[&dyn rusqlite::ToSql]) -> Result<Vec<NoteRow>, StoreError> {
         let Some(sealer) = self.sealer.as_deref() else { return Ok(Vec::new()) };
         let reader = self.reader.lock().unwrap();
-        let mut statement = reader.prepare("SELECT id, body, created_at, updated_at FROM note ORDER BY updated_at DESC, id DESC")?;
-        let rows = statement.query_map([], |row| {
+        let mut statement = reader.prepare(&format!(
+            "SELECT id, body, created_at, updated_at, remind_at, repeat, done, pinned FROM note WHERE {condition}
+             ORDER BY pinned DESC, updated_at DESC, id DESC"
+        ))?;
+        let rows = statement.query_map(values, |row| {
             let stored: String = row.get(1)?;
             let created_at: i64 = row.get(2)?;
-            Ok((row.get::<_, i64>(0)?, sealer.open(&stored, &created_at.to_string(), NOTE_KIND), created_at, row.get::<_, i64>(3)?))
+            let meta = note_meta(row, 4)?;
+            Ok((row.get::<_, i64>(0)?, sealer.open(&stored, &created_at.to_string(), NOTE_KIND), created_at, row.get::<_, i64>(3)?, meta))
         })?;
         let mut notes = Vec::new();
         for row in rows {
-            let (id, body, created_at, updated_at) = row?;
+            let (id, body, created_at, updated_at, meta) = row?;
             if let Some(body) = body {
-                notes.push(NoteRow { id, body, created_at, updated_at });
+                notes.push(NoteRow { id, body, created_at, updated_at, meta });
             }
         }
         Ok(notes)
+    }
+
+    /// Sets a note's reminder, done tick and pin, all at once. A changed reminder shows again.
+    pub fn set_note_meta(&self, id: i64, meta: NoteMeta) -> Result<(), StoreError> {
+        if meta.remind_at.is_some_and(|at| at < 0) || (meta.repeat.is_some() && meta.remind_at.is_none()) {
+            return Err(StoreError::Invalid("the reminder"));
+        }
+        let changed = self.reader.lock().unwrap().execute(
+            "UPDATE note SET remind_at = ?1, repeat = ?2, done = ?3, pinned = ?4, updated_at = ?5, dirty = 1,
+                 notified_at = CASE WHEN remind_at IS ?1 THEN notified_at ELSE NULL END
+             WHERE id = ?6",
+            params![meta.remind_at, meta.repeat.map(Repeat::as_str), meta.done, meta.pinned, now_ms() as i64, id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::Invalid("no such note"));
+        }
+        self.library_changed();
+        Ok(())
+    }
+
+    /// Reminders due by `now` (milliseconds since 1970) that this device has not shown yet,
+    /// missed ones included. Done notes never remind.
+    pub fn due_reminders(&self, now: i64) -> Result<Vec<NoteRow>, StoreError> {
+        self.notes_where(
+            "done = 0 AND remind_at IS NOT NULL AND remind_at <= ?1 AND (notified_at IS NULL OR notified_at <> remind_at)",
+            params![now],
+        )
+    }
+
+    /// The earliest reminder still to show, to know how long to wait.
+    pub fn next_reminder_at(&self) -> Result<Option<i64>, StoreError> {
+        let reader = self.reader.lock().unwrap();
+        Ok(reader.query_row(
+            "SELECT MIN(remind_at) FROM note WHERE done = 0 AND remind_at IS NOT NULL AND (notified_at IS NULL OR notified_at <> remind_at)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The reminder `remind_at` of note `id` has been shown. A repeating one moves on to its next
+    /// time after `now`, which travels to the other devices; any other is shown only once.
+    pub fn mark_reminded(&self, id: i64, remind_at: i64, now: i64) -> Result<(), StoreError> {
+        let repeat: Option<Option<String>> = {
+            let reader = self.reader.lock().unwrap();
+            reader
+                .query_row("SELECT repeat FROM note WHERE id = ?1 AND remind_at = ?2", params![id, remind_at], |row| row.get(0))
+                .optional()?
+        };
+        let Some(repeat) = repeat else { return Ok(()) };
+        match repeat.as_deref().and_then(Repeat::parse) {
+            Some(repeat) => {
+                let period = repeat.period_minutes() * 60_000;
+                let missed = (now - remind_at).max(0) / period + 1;
+                let next = remind_at + missed * period;
+                self.reader.lock().unwrap().execute(
+                    "UPDATE note SET remind_at = ?1, notified_at = NULL, updated_at = ?2, dirty = 1 WHERE id = ?3",
+                    params![next, now, id],
+                )?;
+                self.library_changed();
+            }
+            None => {
+                self.reader.lock().unwrap().execute("UPDATE note SET notified_at = remind_at WHERE id = ?1", params![id])?;
+            }
+        }
+        Ok(())
     }
 
     /// `id` is `None` for a new note. Returns the note's id, so the Hub can keep editing the same one.
@@ -1238,7 +1338,19 @@ impl Store {
             return Err(StoreError::Invalid("a built-in transform"));
         }
         if let Some(digit) = digit {
-            let taken = builtin_transforms().iter().any(|transform| transform.digit == Some(digit));
+            // 4 belongs to the alphabet transform for new ones; one that has it already keeps it.
+            let kept = key.is_some_and(|key| {
+                self.reader
+                    .lock()
+                    .unwrap()
+                    .query_row("SELECT digit FROM transform WHERE key = ?1", params![key], |row| row.get::<_, Option<u8>>(0))
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    == Some(digit)
+            });
+            let taken = digit_reserved(digit) || (digit == yozma_core::transforms::ALPHABET_DIGIT && !kept);
             if taken || !is_valid_digit(digit) {
                 return Err(StoreError::Invalid("the digit"));
             }
@@ -1677,7 +1789,7 @@ mod tests {
         TextKey::from_encoded("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap()
     }
 
-    fn open_store(path: &Path) -> Store {
+    pub(crate) fn open_store(path: &Path) -> Store {
         Store::open(path, Some(test_key())).unwrap()
     }
 
@@ -1993,6 +2105,52 @@ mod tests {
     }
 
     #[test]
+    fn a_note_reminds_once_and_a_repeating_one_comes_back() {
+        let temp = Temp::new("note-reminders");
+        let store = open_store(&temp.0);
+        let first = store.save_note(None, "dorixona").unwrap();
+        let second = store.save_note(None, "sport").unwrap();
+        let third = store.save_note(None, "kitob").unwrap();
+        assert_eq!(store.note_rows().unwrap()[0].meta, NoteMeta::default());
+        assert!(store.set_note_meta(first, NoteMeta { repeat: Some(Repeat::Daily), ..NoteMeta::default() }).is_err());
+        assert!(store.set_note_meta(9_999, NoteMeta::default()).is_err());
+
+        let day = 86_400_000;
+        store.set_note_meta(first, NoteMeta { remind_at: Some(1_000), ..NoteMeta::default() }).unwrap();
+        store.set_note_meta(second, NoteMeta { remind_at: Some(2_000), repeat: Some(Repeat::Daily), ..NoteMeta::default() }).unwrap();
+        store.set_note_meta(third, NoteMeta { remind_at: Some(1_500), done: true, pinned: true, ..NoteMeta::default() }).unwrap();
+        assert_eq!(store.note_rows().unwrap()[0].id, third, "a pinned note stays on top");
+        assert_eq!(store.next_reminder_at().unwrap(), Some(1_000), "a done note never reminds");
+        assert!(store.due_reminders(999).unwrap().is_empty());
+        let due: Vec<i64> = store.due_reminders(5_000).unwrap().iter().map(|note| note.id).collect();
+        assert_eq!(due.len(), 2);
+        assert!(due.contains(&first) && due.contains(&second));
+
+        // Shown long after it was due, the daily one moves on to its next time after now.
+        store.mark_reminded(first, 1_000, 3 * day).unwrap();
+        store.mark_reminded(second, 2_000, 3 * day).unwrap();
+        assert!(store.due_reminders(3 * day).unwrap().is_empty());
+        let rows = store.note_rows().unwrap();
+        let moved = rows.iter().find(|note| note.id == second).unwrap();
+        assert_eq!(moved.meta.remind_at, Some(2_000 + 3 * day));
+        assert_eq!(rows.iter().find(|note| note.id == first).unwrap().meta.remind_at, Some(1_000), "kept, shown once");
+        assert_eq!(store.next_reminder_at().unwrap(), Some(2_000 + 3 * day));
+        // A stale mark for a time no longer set does nothing.
+        store.mark_reminded(second, 2_000, 4 * day).unwrap();
+        assert_eq!(store.next_reminder_at().unwrap(), Some(2_000 + 3 * day));
+
+        // A new time shows again.
+        store.set_note_meta(first, NoteMeta { remind_at: Some(4_000), ..NoteMeta::default() }).unwrap();
+        assert_eq!(store.due_reminders(5_000).unwrap()[0].id, first);
+        // Ticked off, it does not.
+        store.set_note_meta(first, NoteMeta { remind_at: Some(4_000), done: true, ..NoteMeta::default() }).unwrap();
+        assert!(store.due_reminders(5_000).unwrap().is_empty());
+        // Editing the words keeps the reminder.
+        store.save_note(Some(second), "sport zali").unwrap();
+        assert_eq!(store.note_rows().unwrap().iter().find(|note| note.id == second).unwrap().meta.repeat, Some(Repeat::Daily));
+    }
+
+    #[test]
     fn a_snippet_can_only_be_kept_with_a_key_and_read_with_the_right_one() {
         let temp = Temp::new("snippets-key");
         {
@@ -2014,14 +2172,33 @@ mod tests {
         let store = open_store(&temp.0);
         assert_eq!(store.transforms(), builtin_transforms());
 
-        store.save_transform(None, "Qisqa", Some(4), "Qisqartir").unwrap();
+        store.save_transform(None, "Qisqa", Some(5), "Qisqartir").unwrap();
         let mine = store.transforms().into_iter().find(|transform| transform.custom).unwrap();
-        assert_eq!((mine.name.as_str(), mine.digit, mine.prompt.as_str()), ("Qisqa", Some(4), "Qisqartir"));
+        assert_eq!((mine.name.as_str(), mine.digit, mine.prompt.as_str()), ("Qisqa", Some(5), "Qisqartir"));
 
         store.save_transform(Some(&mine.key), "Qisqaroq", None, "Yanada qisqartir").unwrap();
         let edited = store.transforms().into_iter().find(|transform| transform.custom).unwrap();
         assert_eq!((edited.name.as_str(), edited.digit), ("Qisqaroq", None));
         assert_eq!(edited.key, mine.key);
+
+        assert!(store.save_transform(None, "Yangi", Some(4), "x").is_err(), "4 is the alphabet's now");
+        assert!(store.save_transform(None, "Yangi", Some(3), "x").is_err());
+    }
+
+    #[test]
+    fn an_older_transform_on_4_keeps_it_and_may_be_edited() {
+        let temp = Temp::new("transforms-four");
+        let store = open_store(&temp.0);
+        store
+            .reader
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO transform (key, name, digit, prompt, created_at, updated_at, dirty) VALUES ('custom-1', 'Eski', 4, 'x', 1, 1, 0)", [])
+            .unwrap();
+        let all = store.transforms();
+        assert_eq!(all.iter().find(|t| t.key == "alphabet").unwrap().digit, None);
+        store.save_transform(Some("custom-1"), "Eski", Some(4), "y").unwrap();
+        assert_eq!(store.transforms().iter().find(|t| t.key == "custom-1").unwrap().digit, Some(4));
     }
 
     #[test]
@@ -2224,7 +2401,7 @@ mod tests {
     }
 
     /// A folder of its own, so the audio files of parallel tests never meet.
-    fn store_in_own_dir(name: &str) -> (Store, std::path::PathBuf) {
+    pub(crate) fn store_in_own_dir(name: &str) -> (Store, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("yozma-store-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2346,12 +2523,13 @@ mod tests {
         assert_eq!(entry.sounds_like, vec!["klarion".to_string(), "klarian".to_string()]);
 
         store.add_term("Payme", &["peymi".to_string()]).unwrap();
-        assert!(!store.learn_term("Payme", "paymi").unwrap(), "a word the person wrote stays theirs");
+        assert!(store.learn_term("Payme", "paymi").unwrap(), "a word the person wrote learns how it is misheard");
+        assert_eq!(store.dictionary().into_iter().find(|entry| entry.term == "Payme").unwrap().sounds_like, ["peymi", "paymi"]);
         store.delete_term("Yozma").ok();
         store.add_term("Yozma", &[]).unwrap();
         store.delete_term("Yozma").unwrap();
         assert!(!store.learn_term("Yozma", "yozmo").unwrap(), "a word they deleted is not brought back");
-        assert!(store.learned_terms().unwrap().iter().all(|term| term != "Payme" && term != "Yozma"));
+        assert!(store.learned_terms().unwrap().iter().all(|term| term != "Payme" && term != "Yozma"), "and stays theirs");
     }
 
     #[test]

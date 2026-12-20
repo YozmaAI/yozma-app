@@ -30,12 +30,8 @@ import app.yozma.core.BubbleState
 import app.yozma.core.FieldTarget
 import app.yozma.core.InsertResult
 import app.yozma.core.MicProblem
-import app.yozma.core.Microphone
-import app.yozma.core.Screen
 import app.yozma.ui.I18n
 import app.yozma.ui.t
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
@@ -52,7 +48,9 @@ class BubbleService : Service() {
     private var attached = false
     private var recorder: Recorder? = null
     private var state: BubbleState = BubbleState.Idle
-    private var engineStarted = false
+    private var attachedToEngine = false
+    /** The engine's screen and microphone while the floating button's dictation is under way. */
+    private val surface = PhoneSurface()
     /** Whether the foreground service holds the microphone type right now. */
     private var micType = false
 
@@ -87,11 +85,10 @@ class BubbleService : Service() {
         instance = this
         YozmaAccessibilityService.fieldListener = { updateVisibility() }
         updateVisibility()
-        if (!engineStarted) {
-            engineStarted = true
-            Core.run(this, { core -> core.startEngine(PhoneScreen(), PhoneMicrophone()) }) { result ->
-                result.onFailure { Diag.log("Engine ishga tushmadi: ${it.javaClass.simpleName}") }
-            }
+        if (!attachedToEngine) {
+            attachedToEngine = true
+            // One engine for the button and the keyboard alike: see Dictation.
+            Dictation.attach(this, surface)
         }
         Diag.log("Xizmat ishga tushdi, usul ${if (prefs.modeB) "B" else "A"}")
         return START_STICKY
@@ -105,31 +102,17 @@ class BubbleService : Service() {
         bubble = null
         YozmaAccessibilityService.fieldListener = null
         if (instance === this) instance = null
-        // Off the main thread: the engine may be waiting on it to finish an insertion.
-        if (engineStarted) Core.run(this, { it.stopEngine() }) {}
+        if (attachedToEngine) Dictation.detach(this, surface)
+        attachedToEngine = false
         Diag.log("Xizmat to'xtadi")
         super.onDestroy()
     }
 
     // ---- The engine's screen -----------------------------------------------------------------
 
-    /** Runs `work` on the main thread and waits for it. Never called from the main thread. */
-    private fun <T> onMain(fallback: T, work: () -> T): T {
-        var result = fallback
-        val done = CountDownLatch(1)
-        main.post {
-            try {
-                result = work()
-            } finally {
-                done.countDown()
-            }
-        }
-        // Bounded, so a stuck main thread can never hold the engine forever.
-        if (!done.await(3, TimeUnit.SECONDS)) Diag.log("Asosiy oqim javob bermadi")
-        return result
-    }
+    private fun <T> onMain(fallback: T, work: () -> T): T = Dictation.onMain(fallback, work)
 
-    private inner class PhoneScreen : Screen {
+    private inner class PhoneSurface : Dictation.Surface {
         override fun captureTarget(): FieldTarget? = onMain(null) { YozmaAccessibilityService.instance?.captureTarget() }
 
         override fun insert(target: FieldTarget?, text: String): InsertResult =
@@ -164,9 +147,7 @@ class BubbleService : Service() {
                 startActivity(Intent(this@BubbleService, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
-    }
 
-    private inner class PhoneMicrophone : Microphone {
         override fun open() {
             main.post { openMicrophone() }
         }
@@ -266,7 +247,7 @@ class BubbleService : Service() {
             }
             is BubbleState.Notice -> if (view.look is BubbleView.Look.Idle) BubbleAction.START else BubbleAction.DISMISS
         }
-        if (action == BubbleAction.START && !readyToListen()) return
+        if (action == BubbleAction.START && (!readyToListen() || !Dictation.claim(surface))) return
         Core.get(this).bubble(action)
     }
 
@@ -361,7 +342,7 @@ class BubbleService : Service() {
         // Held still on the idle button for a moment: push-to-talk, until the finger lifts.
         var holding = false
         val hold = Runnable {
-            if (!moved && state is BubbleState.Idle && readyToListen()) {
+            if (!moved && state is BubbleState.Idle && readyToListen() && Dictation.claim(surface)) {
                 holding = true
                 Core.get(this).bubble(BubbleAction.HOLD_START)
             }
@@ -442,7 +423,8 @@ class BubbleService : Service() {
     fun updateVisibility() {
         val view = bubble ?: return
         val busy = view.look !is BubbleView.Look.Idle
-        val show = busy || prefs.alwaysShow || YozmaAccessibilityService.fieldActive()
+        // Yozma's own keyboard has its microphone in it: the button would only cover the field.
+        val show = busy || (!app.yozma.keyboard.YozmaKeyboard.showing && (prefs.alwaysShow || YozmaAccessibilityService.fieldActive()))
         if (show && !attached) {
             if (!Settings.canDrawOverlays(this)) {
                 Diag.log("Ustida ko'rsatish ruxsati yo'q, tugma chiqmaydi")

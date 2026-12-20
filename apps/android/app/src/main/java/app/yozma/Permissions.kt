@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.inputmethod.InputMethodManager
+import app.yozma.keyboard.YozmaKeyboard
 
 /** What Yozma needs from Android, how to tell whether it has it, and where to send the person for it. */
 object Permissions {
@@ -24,6 +26,22 @@ object Permissions {
         // the components, not the text. A Redmi Note 14 stayed on this step with the switch on.
         return enabled.split(':').any { ComponentName.unflattenFromString(it.trim()) == mine }
     }
+
+    /** Yozma's keyboard is switched on in Android's list of keyboards. */
+    fun keyboardEnabled(context: Context): Boolean {
+        val mine = ComponentName(context, YozmaKeyboard::class.java)
+        val keyboards = context.getSystemService(InputMethodManager::class.java)?.enabledInputMethodList.orEmpty()
+        return keyboards.any { it.component == mine }
+    }
+
+    /** Yozma's keyboard is the one that comes up when a field is tapped. */
+    fun keyboardChosen(context: Context): Boolean {
+        val current = Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: return false
+        return ComponentName.unflattenFromString(current) == ComponentName(context, YozmaKeyboard::class.java)
+    }
+
+    /** Android's list of keyboards, where Yozma's is switched on. */
+    fun keyboardSettings() = Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
 
     /** Switched on, yet Android has not started it: on Xiaomi phones Autostart is usually off. */
     fun accessibilityStuck(context: Context) = accessibility(context) && YozmaAccessibilityService.instance == null
@@ -47,7 +65,10 @@ object Permissions {
     fun battery(context: Context) =
         context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
 
-    /** Microphone, overlay and accessibility: without any of them the button cannot work at all. */
+    /**
+     * Microphone, overlay and accessibility: without any of them the floating button cannot work
+     * at all. The keyboard needs only the microphone.
+     */
     fun essentials(context: Context) = microphone(context) && overlay(context) && accessibility(context)
 
     fun overlaySettings(context: Context) =

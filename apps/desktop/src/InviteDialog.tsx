@@ -15,6 +15,7 @@ export function InviteDialog({ info, onChanged, onClose }: InviteDialogProps) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   const trial = info.mode === "plus_trial";
+  const discount = info.mode === "discount" ? (info.discount ?? { percent: 30, bought: 0, available: 0 }) : null;
   const progress = Math.min(info.qualified, info.trial.friends);
 
   const copy = async () => {
@@ -34,7 +35,13 @@ export function InviteDialog({ info, onChanged, onClose }: InviteDialogProps) {
           <X size={15} strokeWidth={1.6} />
         </button>
         <h2>{t("invite.title")}</h2>
-        <p className="muted">{trial ? t("invite.bodyTrial", { words: info.rewardWords, friends: info.trial.friends, days: info.trial.days }) : t("invite.body", { words: info.rewardWords })}</p>
+        <p className="muted">
+          {discount
+            ? t("invite.bodyDiscount", { percent: discount.percent })
+            : trial
+              ? t("invite.bodyTrial", { words: info.rewardWords, friends: info.trial.friends, days: info.trial.days })
+              : t("invite.body", { words: info.rewardWords })}
+        </p>
 
         <div className="invite-link">
           <span className="invite-url" title={info.link}>
@@ -53,14 +60,16 @@ export function InviteDialog({ info, onChanged, onClose }: InviteDialogProps) {
             <dd>{info.invited}</dd>
           </div>
           <div>
-            <dt>{t("invite.qualified")}</dt>
-            <dd>{info.qualified}</dd>
+            <dt>{t(discount ? "invite.bought" : "invite.qualified")}</dt>
+            <dd>{discount ? discount.bought : info.qualified}</dd>
           </div>
           <div>
-            <dt>{t("invite.earned")}</dt>
-            <dd>{info.bonusWords}</dd>
+            <dt>{t(discount ? "invite.discounts" : "invite.earned")}</dt>
+            <dd>{discount ? discount.available : info.bonusWords}</dd>
           </div>
         </dl>
+
+        {discount && discount.available > 0 && <p className="invite-trial">{t("invite.discountReady", { count: discount.available, percent: discount.percent })}</p>}
 
         {trial && (
           <div className="invite-trial">
@@ -73,7 +82,7 @@ export function InviteDialog({ info, onChanged, onClose }: InviteDialogProps) {
           </div>
         )}
 
-        <p className="muted invite-fine">{t("invite.fine")}</p>
+        <p className="muted invite-fine">{t(discount ? "invite.fineDiscount" : "invite.fine")}</p>
 
         {info.canEnterCode && <FriendCode onChanged={onChanged} />}
       </div>

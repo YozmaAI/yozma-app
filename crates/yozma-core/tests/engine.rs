@@ -15,7 +15,7 @@ use yozma_core::ports::{
     SttSession,
 };
 use yozma_core::session::TAIL_MS;
-use yozma_core::settings::{BAR_X_MIDDLE, BarPosition, Cleanup};
+use yozma_core::settings::{BAR_X_MIDDLE, BarPosition, Cleanup, SpeechEngine};
 use yozma_core::transforms::{Transform, builtin_transforms};
 use yozma_text::{DictionaryEntry, Snippet, TermKind, TextStyle};
 
@@ -583,8 +583,8 @@ fn dictionary_terms_reach_the_provider_and_the_output() {
 }
 
 #[test]
-fn the_model_hears_the_kind_of_app_and_a_paid_style_never_the_program() {
-    for (paid, style) in [(true, Some("casual")), (false, None)] {
+fn the_model_hears_the_kind_of_app_and_the_style_never_the_program() {
+    for paid in [true, false] {
         let setup = Setup::new(FakeStt::text("salom"));
         setup.limits.set_paid(paid);
         setup.store.settings.lock().unwrap().style_personal = TextStyle::Casual;
@@ -595,7 +595,7 @@ fn the_model_hears_the_kind_of_app_and_a_paid_style_never_the_program() {
         rig.wait_for_state("done");
         let requests = stt.requests.lock().unwrap();
         assert_eq!(requests[0].app, Some("chat"));
-        assert_eq!(requests[0].style, style, "Free sends no style");
+        assert_eq!(requests[0].style, Some("casual"), "the three styles are on every plan");
     }
 }
 
@@ -618,9 +618,11 @@ fn a_second_press_during_processing_gets_a_soft_message() {
 // ---- What happens to the text ------------------------------------------------------------
 
 /// Cleanup as it is by default, with a model standing by if `rewriter` is given.
+/// Editing by a model is for paid plans, so a setup with a model standing by is on one.
 fn with_cleanup(said: &str, rewriter: Option<FakeRewriter>) -> Setup {
     let mut setup = Setup::new(FakeStt::text(said));
     setup.store.settings.lock().unwrap().cleanup = Cleanup::Light;
+    setup.limits.set_paid(rewriter.is_some());
     setup.rewriter = rewriter.map(Arc::new);
     setup
 }
@@ -733,15 +735,17 @@ fn the_dictionary_fixes_are_counted_apart() {
 }
 
 #[test]
-fn the_style_follows_the_program_being_written_in() {
-    let setup = with_cleanup("Salom, bugun keldim.", None);
-    setup.limits.set_paid(true);
-    setup.store.settings.lock().unwrap().style_personal = TextStyle::VeryCasual;
-    "telegram.exe".clone_into(&mut setup.desktop.program.lock().unwrap());
-    let rig = setup.start();
-    press_and_release(&rig);
-    rig.wait_for_state("done");
-    assert_eq!(*rig.desktop.inserted.lock().unwrap(), ["salom, bugun keldim "]);
+fn the_style_follows_the_program_being_written_in_on_every_plan() {
+    for paid in [true, false] {
+        let setup = with_cleanup("Salom, bugun keldim.", None);
+        setup.limits.set_paid(paid);
+        setup.store.settings.lock().unwrap().style_personal = TextStyle::VeryCasual;
+        "telegram.exe".clone_into(&mut setup.desktop.program.lock().unwrap());
+        let rig = setup.start();
+        press_and_release(&rig);
+        rig.wait_for_state("done");
+        assert_eq!(*rig.desktop.inserted.lock().unwrap(), ["salom, bugun keldim "], "paid: {paid}");
+    }
 }
 
 #[test]
@@ -759,10 +763,13 @@ fn a_style_left_from_official_uzbek_asks_no_model_and_changes_no_word() {
 }
 
 #[test]
-fn the_own_style_has_the_model_rewrite_the_text_on_plus_only() {
-    let own = |paid: bool, written: &str| {
+fn the_own_style_has_the_model_rewrite_the_text_on_plus_with_the_cloud_model_only() {
+    let own_with = |paid: bool, cloud: bool, written: &str| {
         let setup = with_cleanup("salom bugun keldim", Some(FakeRewriter::answering("Salom! Bugun keldim.")));
         setup.limits.set_paid(paid);
+        setup.limits.set_cloud_speech(paid);
+        setup.limits.set_device_model(true);
+        setup.store.settings.lock().unwrap().speech_engine = if cloud { SpeechEngine::Cloud } else { SpeechEngine::Device };
         {
             let mut settings = setup.store.settings.lock().unwrap();
             settings.style_other = TextStyle::Own;
@@ -774,6 +781,7 @@ fn the_own_style_has_the_model_rewrite_the_text_on_plus_only() {
         rig.wait_for_state("done");
         (rewriter.asked(), rig.desktop.inserted.lock().unwrap().clone())
     };
+    let own = |paid: bool, written: &str| own_with(paid, true, written);
 
     let (asked, inserted) = own(true, "Do'stona, undov belgilari bilan");
     assert_eq!(asked.len(), 1);
@@ -786,6 +794,45 @@ fn the_own_style_has_the_model_rewrite_the_text_on_plus_only() {
 
     let (asked, _) = own(true, "   ");
     assert!(!asked.iter().any(|(task, _)| matches!(task, RewriteTask::Instruction(_))), "nothing written is no style yet");
+
+    let (asked, inserted) = own_with(true, false, "Do'stona");
+    assert!(!asked.iter().any(|(task, _)| matches!(task, RewriteTask::Instruction(_))), "the model on the computer keeps the three styles");
+    assert_eq!(inserted, ["Salom bugun keldim "], "and the own style counts as Formal there");
+}
+
+#[test]
+fn a_build_with_no_model_on_the_device_keeps_the_own_style_on_plus() {
+    let setup = with_cleanup("salom bugun keldim", Some(FakeRewriter::answering("Salom! Bugun keldim.")));
+    setup.limits.set_paid(true);
+    {
+        let mut settings = setup.store.settings.lock().unwrap();
+        settings.style_other = TextStyle::Own;
+        "Do'stona".clone_into(&mut settings.style_own);
+    }
+    let rewriter = setup.rewriter.clone().unwrap();
+    let rig = setup.start();
+    press_and_release(&rig);
+    rig.wait_for_state("done");
+    assert!(matches!(rewriter.asked()[0].0, RewriteTask::Instruction(_)), "the cloud hears, so the own style applies");
+}
+
+#[test]
+fn on_free_nothing_goes_to_a_model_after_a_dictation() {
+    let setup = with_cleanup("salom", Some(FakeRewriter::answering("Javob.")));
+    setup.limits.set_paid(false);
+    let mine = Transform { key: "custom-1".into(), name: "Qisqa".into(), digit: None, prompt: "Qisqartir".into(), custom: true };
+    *setup.store.transforms.lock().unwrap() = vec![mine];
+    {
+        let mut settings = setup.store.settings.lock().unwrap();
+        "custom-1".clone_into(&mut settings.transform_auto);
+        settings.cleanup = Cleanup::Medium;
+    }
+    let rewriter = setup.rewriter.clone().unwrap();
+    let rig = setup.start();
+    press_and_release(&rig);
+    rig.wait_for_state("done");
+    assert!(rewriter.asked().is_empty());
+    assert_eq!(*rig.desktop.inserted.lock().unwrap(), ["Salom "]);
 }
 
 #[test]
@@ -831,6 +878,21 @@ fn changing_the_alphabet_needs_no_model() {
     rig.wait_for_view(BarView::Notice(Notice::Transformed));
     assert!(rewriter.asked().is_empty());
     assert_eq!(*rig.desktop.inserted.lock().unwrap(), ["Ўзбекистон"]);
+}
+
+#[test]
+fn on_free_a_transform_by_a_model_says_it_is_for_paid_plans_and_the_alphabet_still_changes() {
+    let setup = transforming(Some("salom"), Some(FakeRewriter::answering("Salom!")));
+    setup.limits.set_paid(false);
+    let rewriter = setup.rewriter.clone().unwrap();
+    let rig = setup.start();
+    rig.send(EngineEvent::Transform(1));
+    rig.wait_for_view(BarView::Notice(Notice::PaidTransform));
+    assert!(rewriter.asked().is_empty());
+    assert!(rig.desktop.inserted.lock().unwrap().is_empty(), "the selection stays as it was");
+    rig.send(EngineEvent::Transform(3));
+    rig.wait_for_view(BarView::Notice(Notice::Transformed));
+    assert_eq!(*rig.desktop.inserted.lock().unwrap(), ["салом"]);
 }
 
 #[test]
@@ -927,14 +989,14 @@ fn the_audio_is_kept_with_the_dictation_unless_turned_off() {
 }
 
 #[test]
-fn free_writes_as_it_was_said_whatever_style_was_chosen() {
+fn free_writes_in_the_style_chosen_too() {
     let setup = Setup::new(FakeStt::text("Salom, qalaysiz."));
     setup.store.settings.lock().unwrap().style_other = TextStyle::VeryCasual;
     setup.store.settings.lock().unwrap().style_personal = TextStyle::VeryCasual;
     let rig = setup.start();
     press_and_release(&rig);
     rig.wait_for_state("done");
-    assert_eq!(*rig.desktop.inserted.lock().unwrap(), ["Salom, qalaysiz. "], "no lowercase, the dot stays");
+    assert_eq!(*rig.desktop.inserted.lock().unwrap(), ["salom, qalaysiz "], "lowercase, no dot");
 }
 
 /// Says what it has heard after each piece of audio, then the whole sentence at the end.

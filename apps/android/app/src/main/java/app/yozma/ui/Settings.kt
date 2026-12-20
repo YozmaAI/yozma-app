@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -128,8 +129,31 @@ fun Settings(state: AppState, actions: Actions) {
             Spacer(Modifier.height(8.dp))
         }
 
+        Group(t("settings.keyboard")) {
+            val context = LocalContext.current
+            // Read again whenever the app comes back, as after the picker or Android's settings.
+            state.tick
+            val chosen = app.yozma.Permissions.keyboardChosen(context)
+            Text(
+                t(if (chosen) "settings.keyboardOn" else "settings.keyboardOff"),
+                style = Yozma.Label,
+                modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+            )
+            Text(t("settings.keyboardHint"), style = Yozma.Small, modifier = Modifier.padding(bottom = 4.dp))
+            if (!chosen) {
+                if (app.yozma.Permissions.keyboardEnabled(context)) {
+                    Link(t("keyboard.choose")) { actions.pickKeyboard() }
+                } else {
+                    Link(t("keyboard.enable")) { actions.openKeyboardSettings() }
+                }
+            }
+            Link(t("settings.keyboardList")) { actions.openKeyboardSettings() }
+        }
+
         Group(t("settings.button")) {
-            Toggle(t("settings.bubble"), state.bubbleOn) { on -> if (on) actions.startBubble() else actions.stopBubble() }
+            // What the button needs is asked only now, by the same steps setup used to ask.
+            Toggle(t("settings.bubble"), state.bubbleOn) { on -> if (on) actions.turnOnButton() else actions.stopBubble() }
+            Text(t("settings.bubbleHint"), style = Yozma.Small, modifier = Modifier.padding(bottom = 4.dp))
             Text(t("settings.hold"), style = Yozma.Small, modifier = Modifier.padding(bottom = 8.dp))
         }
 
@@ -172,26 +196,28 @@ fun Settings(state: AppState, actions: Actions) {
 
         if (settings != null) {
             Group(t("settings.style")) {
-                // Plus and Pro only: on Free the text stays Formal, as the engine keeps it.
-                val locked = state.account?.plan?.let { it == "free" } ?: false
-                val chosen = if (locked) "formal" else styleRule(settings.style)
+                // The three styles are for everyone. The own one is a model's rewrite: Plus and Pro,
+                // with the cloud model; elsewhere the engine writes Formal, so that is what shows.
+                val ownLocked = state.account?.plan?.let { it == "free" } ?: true
+                val chosen = styleRule(settings.style).let { if (it == "own" && ownLocked) "formal" else it }
                 Text(t("settings.styleHint"), style = Yozma.Small, modifier = Modifier.padding(top = 8.dp))
                 Options(
                     listOf(
                         "formal" to t("style.formal"),
                         "casual" to t("style.casual"),
                         "very_casual" to t("style.veryCasual"),
-                        "own" to t("style.own"),
+                        "own" to if (ownLocked) "🔒 " + t("style.own") else t("style.own"),
                     ),
                     chosen,
-                ) { if (locked) actions.openUrl("https://yozma.app/#pricing") else actions.setStyle(it) }
+                ) { if (it == "own" && ownLocked) actions.openUrl("https://yozma.app/#pricing") else actions.setStyle(it) }
                 if (chosen == "own") {
+                    if (settings.onDevice && !settings.cloudModel) Text(t("settings.styleOwnCloud"), style = Yozma.Small, modifier = Modifier.padding(bottom = 8.dp))
                     OwnStyle(settings.styleOwn, actions)
                 } else {
                     Text(styled(t("style.sample"), chosen), style = Yozma.Small.copy(color = Yozma.Ink), modifier = Modifier.padding(bottom = 8.dp))
                 }
-                if (locked) {
-                    Text(t("settings.styleLocked"), style = Yozma.Small)
+                if (ownLocked) {
+                    Text(t("settings.styleOwnLocked"), style = Yozma.Small)
                     Link(t("settings.plans")) { actions.openUrl("https://yozma.app/#pricing") }
                 }
             }

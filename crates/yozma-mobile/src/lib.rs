@@ -11,11 +11,13 @@ mod history;
 mod invite;
 mod learn;
 mod library;
+mod reminders;
 mod transforms;
 
 pub use dictation::{BubbleAction, BubbleState, FieldProblem, FieldTarget, InsertResult, MicProblem, Microphone, Screen};
 pub use invite::InviteInfo;
 pub use library::{DictionaryTerm, HistoryItem, InsightSummary, NoteItem, SnippetItem};
+pub use reminders::{LocalClock, ReminderItem, SpokenReminder};
 pub use transforms::TransformItem;
 
 use dictation::{AudioSlot, PhoneBubble, PhoneDesktop, PhoneMic, deliver, mic_code};
@@ -111,6 +113,8 @@ pub enum MobileError {
     Server,
     /// The dictionary already holds as many words of one's own as the account's plan allows.
     DictionaryFull,
+    /// The account's plan does not have this, such as an edit by a model on Free.
+    PlanRequired,
 }
 
 impl std::fmt::Display for MobileError {
@@ -125,6 +129,7 @@ impl From<CloudError> for MobileError {
             ErrorKind::Offline | ErrorKind::Timeout => Self::Offline,
             ErrorKind::AuthExpired => Self::SignedOut,
             ErrorKind::QuotaExceeded => Self::LimitReached,
+            ErrorKind::PlanRequired => Self::PlanRequired,
             // A friend's invite code that is wrong, the person's own, or too late to type in.
             ErrorKind::ReferralInvalid => Self::Invalid,
             _ => Self::Server,
@@ -217,10 +222,12 @@ pub struct PhoneSettings {
     pub locale: String,
     /// The person agreed to donate their voice to improve the model.
     pub donate_voice: bool,
-    /// `formal`, `casual` or `very_casual`: punctuation and capitals only, Plus and Pro only.
-    /// `own`: a model rewrites the text as `style_own` describes, Plus and Pro only.
+    /// `formal` (the default), `casual` or `very_casual`: punctuation and capitals only, every plan.
+    /// `own`: a model rewrites the text as `style_own` describes, Plus and Pro with the cloud model
+    /// only; anywhere else it writes as `formal`.
     pub style: String,
-    /// The words heard so far are shown while listening. Plus and Pro only.
+    /// The words heard so far are shown while listening; off, the text comes when the key is let
+    /// go. On by default, Plus and Pro only.
     pub live_text: bool,
     /// The backend's model hears first and the phone's is its backup. Plus and Pro only.
     pub cloud_model: bool,
@@ -308,6 +315,7 @@ fn on_device_first(
         return (uzbek, russian);
     };
     let local = Arc::new(TinyAsr::new(source));
+    limits.set_device_model(true);
     let signed_in = cloud.clone();
     let plan = limits.clone();
     let gate = Gate::new(move || signed_in.is_signed_in()).with_cloud_first(move || plan.cloud_first());
@@ -963,6 +971,35 @@ mod tests {
     }
 
     #[test]
+    fn the_keyboard_teaches_the_dictionary_and_undo_takes_it_back() {
+        let yozma = core();
+        assert!(yozma.dictionary_learning(), "on by default");
+        let fixes = crate::learn::find_word_fixes("Men klarion bilan".into(), "Men klarion bilan".into(), "Men Clarion bilan".into());
+        assert_eq!(fixes, vec![crate::learn::WordFix { heard: "klarion".into(), written: "Clarion".into(), sure: true }]);
+
+        let learned = yozma.learn_from_rewrite("Men klarion bilan".into(), "Men Clarion bilan".into());
+        assert_eq!(learned.len(), 1);
+        assert_eq!((learned[0].term.as_str(), learned[0].heard.as_str()), ("Clarion", "klarion"));
+        let own: Vec<_> = yozma.dictionary().into_iter().filter(|term| term.own).collect();
+        assert_eq!(own.len(), 1, "a learned word is one's own, and shown");
+        assert!(yozma.unlearn_word("Clarion".into(), "klarion".into()).unwrap());
+        assert!(yozma.dictionary().into_iter().all(|term| term.term != "Clarion"));
+        assert!(yozma.learn_from_rewrite("Men klarion bilan".into(), "Men Clarion bilan".into()).is_empty(), "never again");
+
+        // On a full plan the word waits to be added.
+        yozma.store.set_dictionary_cap(Some(0));
+        assert!(yozma.learn_from_field("Biz aziiz bilan".into(), "Biz aziiz bilan".into(), "Biz Aziz bilan".into()).is_empty());
+        let waiting = yozma.waiting_words();
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!(yozma.accept_waiting_word(waiting[0].term.clone(), waiting[0].heard.clone()), Err(MobileError::DictionaryFull));
+        yozma.dismiss_waiting_word(waiting[0].term.clone(), waiting[0].heard.clone()).unwrap();
+        assert!(yozma.waiting_words().is_empty());
+
+        yozma.set_dictionary_learning(false).unwrap();
+        assert!(!yozma.dictionary_learning());
+    }
+
+    #[test]
     fn the_screens_read_and_edit_the_local_database() {
         let yozma = core();
         yozma.add_term("Payme".into(), vec!["peymi".into(), " ".into()]).unwrap();
@@ -989,6 +1026,24 @@ mod tests {
         let id = yozma.save_note(None, "ertaga bozorga".into()).unwrap();
         assert_eq!(yozma.save_note(Some(id), "ertaga bozorga, non".into()).unwrap(), id);
         assert_eq!(yozma.notes().unwrap()[0].body, "ertaga bozorga, non");
+
+        // A reminder, ticked off or kept on top; a time said in the words is read for it.
+        let now = LocalClock { year: 2026, month: 12, day: 19, hour: 14, minute: 0 };
+        let heard = yozma.spoken_reminder("ertaga soat 9 da bozorga".into(), now).unwrap();
+        assert_eq!(heard.at, LocalClock { year: 2026, month: 12, day: 20, hour: 9, minute: 0 });
+        assert_eq!(heard.repeat, None);
+        assert_eq!(yozma.spoken_reminder("non olish".into(), now), None);
+        assert_eq!(yozma.set_note_meta(id, Some(5), Some("hourly".into()), false, false), Err(MobileError::Invalid));
+        assert_eq!(yozma.set_note_meta(id, None, Some("daily".into()), false, false), Err(MobileError::Invalid));
+        yozma.set_note_meta(id, Some(1_000), Some("daily".into()), false, true).unwrap();
+        let note = &yozma.notes().unwrap()[0];
+        assert_eq!((note.remind_at_ms, note.repeat.as_deref(), note.pinned), (Some(1_000), Some("daily"), true));
+        assert_eq!(yozma.next_reminder_at().unwrap(), Some(1_000));
+        let due = yozma.due_reminders(true).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!((due[0].note_id, due[0].line.as_str(), due[0].late, due[0].missed), (id, "ertaga bozorga, non", true, 0));
+        assert!(yozma.due_reminders(false).unwrap().is_empty());
+        assert!(yozma.next_reminder_at().unwrap().unwrap() > 1_000, "a daily reminder moves on");
 
         assert!(yozma.history(50).unwrap().is_empty());
         assert_eq!(yozma.insights(300).unwrap().words, 0);
@@ -1028,14 +1083,16 @@ mod tests {
     #[test]
     fn the_selection_menu_switches_the_alphabet_without_the_network() {
         let yozma = core();
-        let keys: Vec<String> = yozma.transforms().into_iter().map(|transform| transform.key).collect();
-        assert!(keys.contains(&"script".to_string()) && keys.contains(&"polish".to_string()));
+        let transforms = yozma.transforms();
+        let needs_model = |key: &str| transforms.iter().find(|transform| transform.key == key).map(|transform| transform.needs_model);
+        assert_eq!(needs_model("script"), Some(false), "the other alphabet is for everyone");
+        assert_eq!(needs_model("polish"), Some(true), "an edit by a model is for paid plans");
         assert_eq!(yozma.run_transform("script".into(), "salom dunyo".into()).unwrap(), "салом дунё");
         assert_eq!(yozma.run_transform("script".into(), "салом дунё".into()).unwrap(), "salom dunyo");
         assert_eq!(yozma.run_transform("script".into(), "  ".into()), Err(MobileError::Invalid));
         assert_eq!(yozma.run_transform("nonsense".into(), "salom".into()), Err(MobileError::Invalid));
         // No backend here: an edit by the model fails cleanly rather than hanging.
-        assert_eq!(yozma.run_transform("polish".into(), "salom".into()), Err(MobileError::Server));
+        assert!(yozma.run_transform("polish".into(), "salom".into()).is_err());
     }
 
     #[test]
