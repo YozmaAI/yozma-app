@@ -7,6 +7,7 @@
 #[cfg(feature = "decode")]
 pub mod decode;
 pub mod job;
+pub mod opened;
 pub mod pcm;
 pub mod source;
 pub mod split;

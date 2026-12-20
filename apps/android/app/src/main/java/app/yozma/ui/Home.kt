@@ -82,31 +82,45 @@ private fun problems(context: Context, state: AppState, actions: Actions): List<
     if (!Permissions.microphone(context)) {
         add(Card(t("card.mic.title"), t("card.mic.body"), t("mic.action"), true) { actions.requestMicrophone() })
     }
-    if (!Permissions.overlay(context)) {
+    // The keyboard is the way to dictate. When the floating button is in use instead, it is not a
+    // problem that the keyboard is off, only a suggestion.
+    val button = app.yozma.Prefs(context).wanted || state.bubbleOn
+    if (!Permissions.keyboardChosen(context)) {
+        val enabled = Permissions.keyboardEnabled(context)
         add(
-            Card(t("card.overlay.title"), t("card.overlay.body"), t("common.toSettings"), true) {
-                actions.openOverlaySettings()
+            Card(t("card.keyboard.title"), t("card.keyboard.body"), t(if (enabled) "keyboard.choose" else "keyboard.enable"), !button) {
+                if (enabled) actions.pickKeyboard() else actions.openKeyboardSettings()
             },
         )
     }
-    if (!Permissions.accessibility(context)) {
-        add(
-            Card(t("card.a11y.title"), t("card.a11y.body"), t("card.a11y.action"), true) {
-                actions.goTo(Step.DISCLOSURE)
-            },
-        )
-    } else if (Permissions.accessibilityStuck(context)) {
-        add(Card(t("stuck.title"), t("stuck.body"), t("guide.autostartOpen"), true) { actions.openAutostart() })
-    }
-    if (Permissions.essentials(context) && !state.bubbleOn) {
-        add(Card(t("card.bubble.title"), t("card.bubble.body"), t("common.turnOn"), true) { actions.startBubble() })
-    }
-    if (!Permissions.battery(context)) {
-        add(
-            Card(t("battery.title"), t("card.battery.body"), t("common.allow"), false) {
-                actions.openBatterySettings()
-            },
-        )
+    // The floating button's own needs, only for one who turned the button on.
+    if (button) {
+        if (!Permissions.overlay(context)) {
+            add(
+                Card(t("card.overlay.title"), t("card.overlay.body"), t("common.toSettings"), true) {
+                    actions.openOverlaySettings()
+                },
+            )
+        }
+        if (!Permissions.accessibility(context)) {
+            add(
+                Card(t("card.a11y.title"), t("card.a11y.body"), t("card.a11y.action"), true) {
+                    actions.goTo(Step.DISCLOSURE)
+                },
+            )
+        } else if (Permissions.accessibilityStuck(context)) {
+            add(Card(t("stuck.title"), t("stuck.body"), t("guide.autostartOpen"), true) { actions.openAutostart() })
+        }
+        if (Permissions.essentials(context) && !state.bubbleOn) {
+            add(Card(t("card.bubble.title"), t("card.bubble.body"), t("common.turnOn"), true) { actions.startBubble() })
+        }
+        if (!Permissions.battery(context)) {
+            add(
+                Card(t("battery.title"), t("card.battery.body"), t("common.allow"), false) {
+                    actions.openBatterySettings()
+                },
+            )
+        }
     }
     if (!Permissions.notifications(context)) {
         add(Card(t("card.notify.title"), t("card.notify.body"), t("common.allow"), false) { actions.requestNotifications() })

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
-use yozma_core::library::{LibraryData, LibraryItem, LibraryKind, LibraryStore, RemoteStat, StatKind, StatRow};
+use yozma_core::library::{LibraryData, LibraryItem, LibraryKind, LibraryStore, NoteMeta, RemoteStat, Repeat, StatKind, StatRow};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The most the backend takes in one request.
@@ -57,8 +57,15 @@ pub(crate) fn to_wire(item: &LibraryItem) -> Value {
         wire["data"] = match data {
             LibraryData::Term { term, sounds_like, learned } => json!({ "term": term, "soundsLike": sounds_like, "learned": learned }),
             LibraryData::Snippet { trigger, body } => json!({ "trigger": trigger, "body": body }),
-            LibraryData::Note { body, created_at } => {
-                json!({ "body": body, "createdAt": created_at })
+            LibraryData::Note { body, created_at, meta } => {
+                let mut note = json!({ "body": body, "createdAt": created_at });
+                if let Some(meta) = meta {
+                    note["remindAt"] = json!(meta.remind_at);
+                    note["repeat"] = json!(meta.remind_at.and(meta.repeat).map(Repeat::as_str));
+                    note["done"] = json!(meta.done);
+                    note["pinned"] = json!(meta.pinned);
+                }
+                note
             }
             LibraryData::Setting { value } => json!({ "value": value }),
             LibraryData::Transform { name, digit, prompt } => json!({ "name": name, "digit": digit, "prompt": prompt }),
@@ -80,7 +87,9 @@ pub(crate) fn from_wire(wire: &Value) -> Option<LibraryItem> {
                 learned: data["learned"].as_bool().unwrap_or(false),
             },
             LibraryKind::Snippet => LibraryData::Snippet { trigger: text(&data["trigger"])?, body: text(&data["body"])? },
-            LibraryKind::Note => LibraryData::Note { body: text(&data["body"])?, created_at: data["createdAt"].as_i64()? },
+            LibraryKind::Note => {
+                LibraryData::Note { body: text(&data["body"])?, created_at: data["createdAt"].as_i64()?, meta: note_meta(data) }
+            }
             LibraryKind::Setting => LibraryData::Setting { value: text(&data["value"])? },
             LibraryKind::Transform => LibraryData::Transform {
                 name: text(&data["name"])?,
@@ -91,6 +100,22 @@ pub(crate) fn from_wire(wire: &Value) -> Option<LibraryItem> {
         }),
     };
     Some(LibraryItem { kind, id: text(&wire["id"])?, updated_at: wire["updatedAt"].as_i64()?, data })
+}
+
+/// A note's reminder, done tick and pin, or `None` when it came from a version that knew only the
+/// words. A repeat this version does not know is left out; the reminder still comes.
+fn note_meta(data: &Value) -> Option<NoteMeta> {
+    let object = data.as_object()?;
+    if !["remindAt", "repeat", "done", "pinned"].iter().any(|key| object.contains_key(*key)) {
+        return None;
+    }
+    let remind_at = data["remindAt"].as_i64().filter(|at| *at >= 0);
+    Some(NoteMeta {
+        remind_at,
+        repeat: remind_at.and(data["repeat"].as_str().and_then(Repeat::parse)),
+        done: data["done"].as_bool().unwrap_or(false),
+        pinned: data["pinned"].as_bool().unwrap_or(false),
+    })
 }
 
 /// The backend's limits, counted the way it counts them (UTF-16 units).
@@ -126,7 +151,17 @@ pub(crate) fn fit(item: &LibraryItem) -> Option<LibraryItem> {
         Some(LibraryData::Snippet { trigger, body }) => {
             (within(trigger, MAX_TERM) && within(body, MAX_SNIPPET_BODY)).then(|| item.data.clone())?
         }
-        Some(LibraryData::Note { body, created_at }) => (within(body, MAX_NOTE_BODY) && *created_at >= 0).then(|| item.data.clone())?,
+        Some(LibraryData::Note { body, created_at, meta }) => {
+            if !within(body, MAX_NOTE_BODY) || *created_at < 0 {
+                return None;
+            }
+            // A reminder the backend would refuse is dropped; the note still travels.
+            let meta = meta.map(|meta| {
+                let remind_at = meta.remind_at.filter(|at| *at >= 0);
+                NoteMeta { remind_at, repeat: remind_at.and(meta.repeat), ..meta }
+            });
+            Some(LibraryData::Note { body: body.clone(), created_at: *created_at, meta })
+        }
         Some(LibraryData::Setting { value }) => (units(value) <= MAX_SETTING_VALUE).then(|| item.data.clone())?,
         Some(LibraryData::Transform { name, digit, prompt }) => {
             if !within(name, MAX_TRANSFORM_NAME) || !within(prompt, MAX_TRANSFORM_PROMPT) {
@@ -406,7 +441,7 @@ mod tests {
                 kind: LibraryKind::Note,
                 id: "8f14e45f-ceea-467a-9b36-111111111111".into(),
                 updated_at: 7,
-                data: Some(LibraryData::Note { body: "non".into(), created_at: 3 }),
+                data: Some(LibraryData::Note { body: "non".into(), created_at: 3, meta: None }),
             },
             LibraryItem {
                 kind: LibraryKind::Setting,
@@ -423,6 +458,37 @@ mod tests {
             to_wire(&LibraryItem { kind: LibraryKind::Term, id: "a".into(), updated_at: 1, data: None }),
             json!({ "kind": "term", "id": "a", "updatedAt": 1 })
         );
+    }
+
+    #[test]
+    fn a_note_carries_its_reminder_and_an_older_one_none() {
+        let meta = NoteMeta { remind_at: Some(1_800_000_000_000), repeat: Some(Repeat::Weekly), done: false, pinned: true };
+        let note = LibraryItem {
+            kind: LibraryKind::Note,
+            id: "8f14e45f-ceea-467a-9b36-222222222222".into(),
+            updated_at: 7,
+            data: Some(LibraryData::Note { body: "dars".into(), created_at: 3, meta: Some(meta) }),
+        };
+        let wire = to_wire(&note);
+        assert_eq!(wire["data"]["remindAt"], json!(1_800_000_000_000_i64));
+        assert_eq!(wire["data"]["repeat"], json!("weekly"));
+        assert_eq!(wire["data"]["pinned"], json!(true));
+        assert_eq!(from_wire(&wire), Some(note.clone()));
+
+        // From an older version: only the words, so the reminder here is left alone.
+        let old = json!({ "kind": "note", "id": "n", "updatedAt": 1, "data": { "body": "a", "createdAt": 1 } });
+        assert!(matches!(from_wire(&old).unwrap().data, Some(LibraryData::Note { meta: None, .. })));
+        // A repeat from a newer version is skipped; the reminder still comes.
+        let newer = json!({ "kind": "note", "id": "n", "updatedAt": 1,
+            "data": { "body": "a", "createdAt": 1, "remindAt": 5, "repeat": "monthly", "done": false, "pinned": false } });
+        let Some(LibraryData::Note { meta: Some(meta), .. }) = from_wire(&newer).unwrap().data else { panic!() };
+        assert_eq!((meta.remind_at, meta.repeat), (Some(5), None));
+        // No reminder: nothing to repeat.
+        let none = NoteMeta { remind_at: None, repeat: Some(Repeat::Daily), done: true, pinned: false };
+        let item = LibraryItem { data: Some(LibraryData::Note { body: "a".into(), created_at: 1, meta: Some(none) }), ..note };
+        let Some(LibraryData::Note { meta: Some(fitted), .. }) = fit(&item).unwrap().data else { panic!() };
+        assert_eq!(fitted.repeat, None);
+        assert_eq!(to_wire(&item)["data"]["repeat"], Value::Null);
     }
 
     #[test]

@@ -28,6 +28,8 @@ class AppState(private val prefs: SharedPreferences, val version: String) {
     /** The note open in the editor; a new one has id null. */
     var editingNote by mutableStateOf<app.yozma.core.NoteItem?>(null)
     var creatingNote by mutableStateOf(false)
+    /** A note to open once the notes are read, as after a tap on its reminder. */
+    var revealNote: Long? = null
     /** A short line at the bottom of the screen after an action, cleared by the next one. */
     var toast by mutableStateOf<String?>(null)
     /** The history sync for the settings: null until read, or when signed out. */

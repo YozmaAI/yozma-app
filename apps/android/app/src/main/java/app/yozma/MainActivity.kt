@@ -31,6 +31,9 @@ import app.yozma.ui.FileStage
 /** The consent text the voice dialog shows. Same as `VOICE_CONSENT_VERSION` in packages/shared/src/plans.ts. */
 const val VOICE_CONSENT_VERSION = "2026-11-07"
 
+/** Set by Yozma's keyboard, which cannot ask for the microphone itself: ask for it on opening. */
+const val EXTRA_ASK_MIC = "ask_microphone"
+
 /** Setup the first time, the home screen after that, and the end of every sign-in. */
 class MainActivity : ComponentActivity(), Actions {
     private lateinit var state: AppState
@@ -51,14 +54,37 @@ class MainActivity : ComponentActivity(), Actions {
         }
         if (!handleLink(intent)) checkLogin()
         openScreen(intent)
+        openReminded(intent)
         takeSharedAudio(intent)
+        askFromKeyboard(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleLink(intent)
         openScreen(intent)
+        openReminded(intent)
         takeSharedAudio(intent)
+        askFromKeyboard(intent)
+    }
+
+    /** The keyboard's microphone was tapped before the microphone was allowed. */
+    private fun askFromKeyboard(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_ASK_MIC, false) != true) return
+        intent.removeExtra(EXTRA_ASK_MIC)
+        requestMicrophone()
+    }
+
+    /** A tap on a note's reminder: the Notes tab, with the note open once the notes are read. */
+    private fun openReminded(intent: Intent?) {
+        val id = intent?.getLongExtra(Reminders.EXTRA_NOTE, -1L) ?: return
+        if (id < 0) return
+        intent.removeExtra(Reminders.EXTRA_NOTE)
+        state.settingsOpen = false
+        state.creatingNote = false
+        state.editingNote = null
+        state.tab = app.yozma.ui.Tab.NOTES
+        state.revealNote = id
     }
 
     // ---- Files and voice messages ---------------------------------------------------------------
@@ -73,17 +99,45 @@ class MainActivity : ComponentActivity(), Actions {
         }
     }
 
-    /** A voice message or audio file shared from another app, such as Telegram, comes here. */
+    /** A voice message shared before setup was finished, turned into text once it is. */
+    private var waitingAudio: Uri? = null
+
+    /**
+     * A voice message or audio file shared from another app, such as Telegram, comes here: one, or
+     * the first of several. It goes to text on the Files tab with nothing more to press. A plan
+     * without files sees the Files tab's note about the plans instead.
+     */
     private fun takeSharedAudio(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        if (intent.type?.let { it.startsWith("audio/") || it == "application/ogg" } != true) return
+        if (intent == null) return
         @Suppress("DEPRECATION")
-        val uri = (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableExtra(Intent.EXTRA_STREAM))
-            ?: return
+        val single: Uri? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        @Suppress("DEPRECATION")
+        val several: List<Uri>? = if (intent.action != Intent.ACTION_SEND_MULTIPLE) null
+            else if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+        val uri = SharedAudio.pick(intent.action, intent.type, single, several) ?: return
         // Handled once: turning the screen does not send it again.
         intent.action = null
-        if (state.onboarded) state.tab = app.yozma.ui.Tab.FILES
-        transcribe(uri)
+        when (SharedAudio.route(state.onboarded, state.account?.files)) {
+            SharedAudio.Route.WAIT -> waitingAudio = uri
+            SharedAudio.Route.PLANS -> {
+                state.settingsOpen = false
+                state.tab = app.yozma.ui.Tab.FILES
+            }
+            SharedAudio.Route.TRANSCRIBE -> {
+                state.settingsOpen = false
+                state.tab = app.yozma.ui.Tab.FILES
+                transcribe(uri)
+            }
+        }
+    }
+
+    /** The voice message shared during setup, now that setup is over. */
+    private fun takeWaitingAudio() {
+        val uri = waitingAudio ?: return
+        waitingAudio = null
+        state.tab = app.yozma.ui.Tab.FILES
+        if (state.account?.files != false) transcribe(uri)
     }
 
     /**
@@ -103,7 +157,7 @@ class MainActivity : ComponentActivity(), Actions {
                     }
                 }
             }
-            val outcome = runCatching { Core.get(app).transcribeFile(AudioFileReader(app, uri), listener) }
+            val outcome = runCatching { Core.get(app).transcribeFile(AudioFileReader(app, uri), listener, displayName(uri)) }
             main.post {
                 state.file = when (val done = outcome.getOrNull()) {
                     is app.yozma.core.FileOutcome.Done -> FileStage.Done(done.text)
@@ -112,9 +166,18 @@ class MainActivity : ComponentActivity(), Actions {
                 }
                 // The minutes left changed, or the plan did.
                 if (state.signedIn) refreshAccount()
+                // The file's text is in the Files tab's history now.
+                reload()
             }
         }, "yozma-file").start()
     }
+
+    /** The file's own name, as the app that shared it or the picker says, for the Files tab's history. */
+    private fun displayName(uri: Uri): String = runCatching {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty()
 
     override fun cancelFile() {
         Thread({ runCatching { Core.get(applicationContext).cancelFile() } }, "yozma-file-stop").start()
@@ -217,12 +280,20 @@ class MainActivity : ComponentActivity(), Actions {
             loadInvite(autoOpen = true)
         }
         Core.run(this, { Updates.check(this) }) { result -> result.onSuccess { state.update = it } }
+        // Reminders missed while the app was closed show now; the alarm waits for the next one.
+        Reminders.check(this, opening = true)
     }
 
     /** The dictionary, snippets, notes and settings in step with the account; the screens read again if anything came. */
     private fun syncLibrary() {
         Core.run(this, { it.syncLibrary() }) { result ->
-            result.onSuccess { pulled -> if (pulled > 0u) reload() }
+            result.onSuccess { pulled ->
+                if (pulled > 0u) {
+                    reload()
+                    // A reminder set or changed on another device.
+                    Reminders.check(this, opening = false)
+                }
+            }
                 .onFailure { Diag.log("Kutubxona sinxronlanmadi: ${it.javaClass.simpleName}") }
         }
     }
@@ -237,7 +308,9 @@ class MainActivity : ComponentActivity(), Actions {
         if (state.onboarded) return
         val next = when (state.step) {
             Step.SIGN_IN -> if (state.signedIn) afterSignIn() else null
-            Step.MICROPHONE -> if (Permissions.microphone(this)) Step.OVERLAY else null
+            Step.MICROPHONE -> if (Permissions.microphone(this)) Step.KEYBOARD else null
+            Step.KEYBOARD -> if (Permissions.keyboardChosen(this)) Step.TRY else null
+            // The floating button's own steps, for one who chose it instead of the keyboard.
             Step.OVERLAY -> if (Permissions.overlay(this)) Step.DISCLOSURE else null
             // Running, not only switched on: a service Android will not start does nothing.
             Step.DISCLOSURE, Step.GUIDE -> if (Permissions.accessibility(this) && YozmaAccessibilityService.instance != null) Step.BATTERY else null
@@ -265,6 +338,8 @@ class MainActivity : ComponentActivity(), Actions {
     override fun goTo(step: Step) {
         // After setup, a step is a detour from home: back home once the thing it asked for is done.
         if (state.everOnboarded() && (step == Step.TRY || step == Step.BATTERY && Permissions.essentials(this))) {
+            // Back from the floating button's steps: it comes on now that it has what it needs.
+            if (Prefs(this).wanted && !state.bubbleOn && Permissions.essentials(this)) startBubble()
             state.finishOnboarding()
             state.tick++
             return
@@ -312,6 +387,13 @@ class MainActivity : ComponentActivity(), Actions {
     override fun openOverlaySettings() = open(Permissions.overlaySettings(this))
 
     override fun openAccessibilitySettings() = open(Permissions.accessibilitySettings())
+
+    override fun openKeyboardSettings() = open(Permissions.keyboardSettings())
+
+    override fun pickKeyboard() {
+        // Only shown while this screen is in front and focused, which it is when the person taps.
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showInputMethodPicker()
+    }
 
     override fun openAppDetails() = open(Permissions.appDetails(this))
 
@@ -372,6 +454,16 @@ class MainActivity : ComponentActivity(), Actions {
         state.bubbleOn = true
     }
 
+    override fun turnOnButton() {
+        if (Permissions.essentials(this)) {
+            startBubble()
+            return
+        }
+        // Kept, so the button comes on once its last permission is given (see goTo).
+        Prefs(this).wanted = true
+        goTo(Step.OVERLAY)
+    }
+
     override fun stopBubble() {
         startService(Intent(this, BubbleService::class.java).setAction(BubbleService.ACTION_STOP))
         state.bubbleOn = false
@@ -389,6 +481,7 @@ class MainActivity : ComponentActivity(), Actions {
         refreshAccount()
         state.justOnboarded = true
         if (state.signedIn) loadInvite(autoOpen = false)
+        takeWaitingAudio()
     }
 
     override fun signOut() {
@@ -424,6 +517,7 @@ class MainActivity : ComponentActivity(), Actions {
                 terms = core.dictionary(),
                 snippets = core.snippets(),
                 notes = core.notes(),
+                files = runCatching { core.fileHistory(200u) }.getOrDefault(emptyList()),
                 insights = runCatching { core.insights(offset) }.getOrNull(),
                 settings = core.settings(),
                 retention = core.retention(),
@@ -431,6 +525,10 @@ class MainActivity : ComponentActivity(), Actions {
         }) { result ->
             result.onSuccess { snapshot ->
                 state.library.take(snapshot)
+                state.revealNote?.let { id ->
+                    state.revealNote = null
+                    snapshot.notes.firstOrNull { it.id == id }?.let { state.editingNote = it }
+                }
                 // Earlier test builds kept Uzbek and Russian together; put them back on the desktop's values.
                 val languages = snapshot.settings.languages
                 if (languages != app.yozma.ui.speechLanguages(false) && languages != app.yozma.ui.speechLanguages(true)) {
@@ -472,6 +570,10 @@ class MainActivity : ComponentActivity(), Actions {
 
     override fun clearHistory() = change(t("toast.cleared")) { it.clearHistory() }
 
+    override fun deleteFileHistoryItem(id: Long) = change(null) { it.deleteFileHistoryItem(id) }
+
+    override fun clearFileHistory() = change(t("files.cleared")) { it.clearFileHistory() }
+
     override fun setRetention(retention: String) = change(null) { it.setRetention(retention) }
 
     override fun addTerm(term: String, soundsLike: String) =
@@ -496,6 +598,48 @@ class MainActivity : ComponentActivity(), Actions {
     }
 
     override fun deleteNote(id: Long) = change(null) { it.deleteNote(id) }
+
+    override fun setNoteMeta(id: Long, remindAtMs: Long?, repeat: String?, done: Boolean, pinned: Boolean, onSaved: () -> Unit) {
+        // Asked once, with the first reminder: without it Android 13 and later show nothing.
+        if (remindAtMs != null && Build.VERSION.SDK_INT >= 33 && !Permissions.notifications(this) &&
+            !asked(Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            markAsked(Manifest.permission.POST_NOTIFICATIONS)
+            askPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        Core.run(this, { it.setNoteMeta(id, remindAtMs, repeat, done, pinned) }) { result ->
+            result.onSuccess {
+                onSaved()
+                reload()
+                Reminders.check(this, opening = false)
+            }.onFailure {
+                Diag.log("Eslatma vaqti saqlanmadi: ${it.javaClass.simpleName}")
+                state.toast = t("toast.failed")
+            }
+        }
+    }
+
+    override fun spokenReminder(text: String, onHeard: (Pair<Long, String?>?) -> Unit) {
+        val now = java.util.Calendar.getInstance()
+        val clock = app.yozma.core.LocalClock(
+            year = now.get(java.util.Calendar.YEAR),
+            month = (now.get(java.util.Calendar.MONTH) + 1).toUInt(),
+            day = now.get(java.util.Calendar.DAY_OF_MONTH).toUInt(),
+            hour = now.get(java.util.Calendar.HOUR_OF_DAY).toUInt(),
+            minute = now.get(java.util.Calendar.MINUTE).toUInt(),
+        )
+        Core.run(this, { it.spokenReminder(text, clock) }) { result ->
+            val heard = result.getOrNull()?.let { spoken ->
+                val at = java.util.Calendar.getInstance().apply {
+                    clear()
+                    set(spoken.at.year, spoken.at.month.toInt() - 1, spoken.at.day.toInt(), spoken.at.hour.toInt(), spoken.at.minute.toInt())
+                }.timeInMillis
+                // A time already gone by is no reminder.
+                if (at > System.currentTimeMillis()) at to spoken.repeat else null
+            }
+            onHeard(heard)
+        }
+    }
 
     override fun deleteAccount() {
         Core.run(this, { it.deleteAccount() }) { result ->

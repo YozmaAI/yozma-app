@@ -12,6 +12,7 @@ mod learn;
 mod newalpha;
 mod normalize;
 mod profile;
+mod remind;
 mod seed;
 mod snippets;
 mod style;
@@ -21,12 +22,15 @@ pub use apostrophe::{ApostropheStyle, normalize_apostrophes};
 pub use classify::{Language, classify_cyrillic_word, classify_latin_word};
 pub use cleanup::{clean_up_light, clean_up_plain, one_line};
 pub use dictionary::{DictionaryEntry, DictionaryError, TermKind, apply_dictionary, heard_as, normalize_term, vocabulary};
-pub use learn::{Look, corrections, edited_span, follow, holds_dictation};
+pub use learn::{
+    Confidence, Correction, Look, corrections, corrections_between, edited_span, find_corrections, follow, holds_dictation, learns_now,
+};
 pub use newalpha::{legacy_to_new_latin, new_to_legacy_latin};
 pub use normalize::{Normalized, Options, RussianWords, Script, normalize_transcript};
 pub use profile::{TextProfile, text_profile};
+pub use remind::{LocalTime, Repeat, SpokenTime, find_spoken_time};
 pub use seed::seed_entries;
-pub use snippets::{Snippet, apply_snippets};
+pub use snippets::{SNIPPET_THRESHOLD, Snippet, SnippetMatch, apply_snippets, find_snippet};
 pub use style::{TextStyle, apply_style};
 pub use translit::{cyrillic_to_latin, latin_to_cyrillic};
 

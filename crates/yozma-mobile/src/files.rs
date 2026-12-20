@@ -1,8 +1,10 @@
 //! Files and voice messages to text, Plus and Pro. Android decodes the file with its own codecs
 //! and hands over 16-bit PCM; the core cuts it at pauses into parts of at most five minutes and
-//! sends them in turn, the same as on the computer. Neither the audio nor the text is kept.
+//! sends them in turn, the same as on the computer. The audio is not kept; the text is, sealed, in
+//! the Files tab's own history for as long as the retention setting keeps dictations. It stays on
+//! the phone: the history sync carries dictations only.
 
-use crate::Yozma;
+use crate::{MobileError, Yozma};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -77,6 +79,22 @@ pub enum FileOutcome {
     Failed { code: String, text: String, seconds: u64, left: u64 },
 }
 
+/// A file turned into text earlier, for the Files tab's history. Times are milliseconds since 1970.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileHistoryItem {
+    pub id: i64,
+    /// The file's own name. Empty when the app that shared it gave none.
+    pub name: String,
+    pub seconds: u64,
+    pub created_at_ms: u64,
+    pub text: String,
+}
+
+fn refused(error: yozma_store::StoreError) -> MobileError {
+    log::error!("the database refused: {error}");
+    MobileError::Server
+}
+
 impl FileOutcome {
     fn code(code: &str) -> Self {
         Self::Failed { code: code.to_string(), text: String::new(), seconds: 0, left: 0 }
@@ -136,8 +154,9 @@ fn cloud_code(kind: ErrorKind) -> &'static str {
 #[uniffi::export]
 impl Yozma {
     /// One file to text. Blocks for as long as the parts take, minutes for a long file: run it on
-    /// a thread of its own, not the one the other calls share. One file at a time.
-    pub fn transcribe_file(&self, reader: Box<dyn AudioReader>, listener: Box<dyn FileListener>) -> FileOutcome {
+    /// a thread of its own, not the one the other calls share. One file at a time. `name` is the
+    /// file's own, as Android's share or picker gave it, for the Files tab's history.
+    pub fn transcribe_file(&self, reader: Box<dyn AudioReader>, listener: Box<dyn FileListener>, name: String) -> FileOutcome {
         // The plan's word first, so a free account hears so before a long file is read. The
         // backend checks again on every part.
         let account = match self.runtime.block_on(self.cloud.account()) {
@@ -159,7 +178,35 @@ impl Yozma {
         }
         let outcome = self.run_file(Arc::from(reader), listener.as_ref(), seconds_left, &cancel);
         *self.file_job.lock().unwrap() = None;
+        if let FileOutcome::Done { text, seconds, .. } = &outcome
+            && let Err(error) = self.store.add_file_transcript(&name, *seconds, text)
+        {
+            log::warn!("could not keep a file's text in the history: {error}");
+        }
         outcome
+    }
+
+    /// The files turned into text before, newest first.
+    pub fn file_history(&self, limit: u32) -> Result<Vec<FileHistoryItem>, MobileError> {
+        let rows = self.store.file_history(limit).map_err(refused)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| FileHistoryItem {
+                id: row.id,
+                name: row.name,
+                seconds: row.seconds,
+                created_at_ms: row.created_at_ms,
+                text: row.text,
+            })
+            .collect())
+    }
+
+    pub fn delete_file_history_item(&self, id: i64) -> Result<(), MobileError> {
+        self.store.delete_file_transcript(id).map_err(refused)
+    }
+
+    pub fn clear_file_history(&self) -> Result<(), MobileError> {
+        self.store.clear_file_history().map_err(refused)
     }
 
     /// Stops the file on its way. What came back so far is still handed over.

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Art } from "./Art";
 import { DictationPage, FirstUseSheet } from "./DictationPage";
 import { DictionaryPage } from "./DictionaryPage";
+import { LearnedNotice } from "./LearnedNotice";
 import { type InsightsTab, InsightsPage } from "./InsightsPage";
 import { type Section, SettingsSheet } from "./SettingsPage";
 import { Setup } from "./Setup";
@@ -15,9 +16,11 @@ import { WindowButtons } from "./WindowButtons";
 import { InviteDialog } from "./InviteDialog";
 import { ensureInviteSnippet, inviteDue, lastInviteShown, loadReferral, rememberInviteShown } from "./invite";
 import { LEGAL_VERSION } from "../../../packages/shared/src/plans";
-import { type Referral, type SettingKey, type Settings, finishSetup, recordConsent, setSetting, settings, takePlansRequest, updateInstall, updateReady } from "./api";
+import { type Referral, type SettingKey, type Settings, finishSetup, recordConsent, setSetting, settings, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
 import { LocaleContext, type MessageKey, translator } from "./i18n";
 import { useLibraryChanges } from "./library-events";
+import { type IncomingFile, nextIncoming } from "./files";
+import { useIncomingFiles } from "./opened-files";
 
 type Page = "dictation" | "insights" | "dictionary" | "snippets" | "notes" | "files" | "transforms";
 
@@ -87,6 +90,8 @@ export function App() {
   const [plansOpen, setPlansOpen] = useState(false);
   const [invite, setInvite] = useState<Referral | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
+  // A voice message opened with Yozma or dropped on the window, for the Files page to take.
+  const [incoming, setIncoming] = useState<IncomingFile | null>(null);
 
   const locale = current?.locale ?? "uz-Latn";
   const t = translator(locale);
@@ -116,6 +121,22 @@ export function App() {
     return () => window.removeEventListener("focus", look);
   }, []);
 
+  // A click on a reminder brings the Hub, or opens it: the reminder's note opens on the Notes page.
+  const [reminded, setReminded] = useState<number | null>(null);
+  useEffect(() => {
+    const look = () =>
+      void takeRemindedNote().then((id) => {
+        if (id === null) return;
+        setSheet(null);
+        setPage("notes");
+        setReminded(id);
+      }, () => {});
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, []);
+  const revealed = useCallback(() => setReminded(null), []);
+
   // Once set up and signed in: the invite phrase joins the snippets, and the invite window opens
   // by itself on the first visit and then at most once a week.
   const onboarded = current?.onboarded ?? false;
@@ -137,6 +158,13 @@ export function App() {
     };
     // Only when setup finishes or the Hub opens; the first-use sheet waits for the next visit.
   }, [onboarded]);
+
+  const showFile = useCallback((path: string) => {
+    setSheet(null);
+    setPage("files");
+    setIncoming((old) => nextIncoming(old, path));
+  }, []);
+  useIncomingFiles(onboarded, page === "files", showFile);
 
   const openInvite = useCallback(() => {
     setInviteOpen(true);
@@ -278,11 +306,18 @@ export function App() {
               />
             )}
             {page === "insights" && <InsightsPage tab={insightsTab} onTab={setInsightsTab} />}
-            {page === "dictionary" && <DictionaryPage onPlans={() => setPlansOpen(true)} />}
+            {page === "dictionary" && (
+              <DictionaryPage
+                onPlans={() => setPlansOpen(true)}
+                learning={current.dictionary_learning === "on"}
+                onLearning={(on) => void choose("dictionary_learning", on ? "on" : "off")}
+              />
+            )}
             {page === "snippets" && <SnippetsPage />}
-            {page === "notes" && <NotesPage hotkey={current.hotkey} />}
-            {page === "files" && <FilesPage onPlans={() => setPlansOpen(true)} />}
+            {page === "notes" && <NotesPage hotkey={current.hotkey} reveal={reminded} onRevealed={revealed} />}
+            {page === "files" && <FilesPage onPlans={() => setPlansOpen(true)} incoming={incoming} />}
             {page === "transforms" && <TransformsPage current={current} onChoose={(key, value) => void choose(key, value)} />}
+            <LearnedNotice />
           </main>
         </div>
         {sheet && <SettingsSheet section={sheet} onSection={setSheet} current={current} onChoose={(key, value) => void choose(key, value)} onClose={() => setSheet(null)} />}

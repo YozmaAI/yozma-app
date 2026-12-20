@@ -100,6 +100,7 @@ export function SnippetsPage() {
           <Art name="banner-snippets.webp" />
           <h2>{t("snippets.bannerTitle")}</h2>
           <p>{t("snippets.bannerBody")}</p>
+          <p className="muted">{t("snippets.bannerLoose")}</p>
           <ul className="snippet-examples">
             {(["snippets.example1", "snippets.example2", "snippets.example3"] as const).map((key) => {
               const [trigger, body] = t(key).split("|");

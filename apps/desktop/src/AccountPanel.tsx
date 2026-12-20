@@ -1,8 +1,8 @@
 import { Check, Plus } from "lucide-react";
 import { useCallback, useContext, useEffect, useState } from "react";
-import { CONTACT_EMAIL, FREE_WORDS_PER_WEEK, PLAN_MAX_DICTATION_MINUTES, PLAN_PRICE_SOM, PLAN_WORDS } from "../../../packages/shared/src/plans";
-import { type Account, type AuthState, type Provider, account, authState, deleteAccount, openSalesChat, redeemPromo, signIn, signOut, updateCheck, updateInstall } from "./api";
-import { type Checkout, checkoutOptions, needsUpgradeConfirmation, openCheckout } from "./billing";
+import { CONTACT_EMAIL, PLAN_LIMITS, PLAN_PRICE_SOM, PLAN_WORDS } from "../../../packages/shared/src/plans";
+import { type Account, type AuthState, type Provider, account, authState, cancelSubscription, deleteAccount, openSalesChat, redeemPromo, signIn, signOut, updateCheck, updateInstall } from "./api";
+import { type Checkout, buyLabel, checkoutOptions, payable, needsUpgradeConfirmation, openCheckout, refreshProfiles } from "./billing";
 import { formatDate, formatNumber, formatQuota } from "./format";
 import { type Locale, LocaleContext, type Translate, useT } from "./i18n";
 
@@ -263,11 +263,6 @@ function planText(profile: Account, t: Translate, locale: Locale): string {
 
 type PaidPlan = "plus" | "pro";
 
-/** What can be bought now. Never a smaller plan over a bigger one: its month would only wait behind it. */
-function payable(plan: string): PaidPlan[] {
-  if (plan === "free" || plan === "plus") return ["plus", "pro"];
-  return plan === "pro" ? ["pro"] : [];
-}
 
 /**
  * Buying one plan. With RunPay on, one button: the browser shows its page, and the plan comes when
@@ -310,13 +305,66 @@ function BuyButton({ plan, profile }: { plan: PaidPlan; profile: Account }) {
           <div className="row-actions">
             {options.map((option) => (
               <button key={option} type="button" className="btn solid" onClick={() => press(option)}>
-                {option === "payme" ? "Payme" : option === "click" ? "Click" : t("billing.buy")}
+                {option === "payme" ? "Payme" : option === "click" ? "Click" : t(buyLabel(profile.plan, plan))}
               </button>
             ))}
           </div>
         </>
       )}
       {options.includes("runpay") && <p className="muted">{t("pay.note")}</p>}
+      {problem && <p className="inline-problem">{problem}</p>}
+    </div>
+  );
+}
+
+/**
+ * The plan RunPay asks to pay for each month. Cancelling stops those reminders; the days already
+ * paid for stay, so nothing is lost by pressing it. Asked once before it goes.
+ */
+function CancelSubscription({ profile }: { profile: Account }) {
+  const t = useT();
+  const locale = useContext(LocaleContext);
+  const [asking, setAsking] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const until = profile.planUntil ? formatDate(profile.planUntil, locale) : null;
+
+  const cancel = async () => {
+    setWaiting(true);
+    setProblem(null);
+    try {
+      await cancelSubscription();
+      setAsking(false);
+      refreshProfiles();
+    } catch {
+      setProblem(t("billing.cancelProblem"));
+    } finally {
+      setWaiting(false);
+    }
+  };
+
+  return (
+    <div className="plan-buy">
+      <p className="muted">{t("billing.renewing")}</p>
+      {asking ? (
+        <>
+          <p className="muted">{until ? t("billing.cancelAsk", { date: until }) : t("billing.cancelAskNoDate")}</p>
+          <div className="row-actions">
+            <button type="button" className="btn solid danger" disabled={waiting} onClick={() => void cancel()}>
+              {t("billing.cancelConfirm")}
+            </button>
+            <button type="button" className="btn soft" disabled={waiting} onClick={() => setAsking(false)}>
+              {t("billing.cancelKeep")}
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="row-actions">
+          <button type="button" className="btn soft" onClick={() => setAsking(true)}>
+            {t("billing.cancel")}
+          </button>
+        </div>
+      )}
       {problem && <p className="inline-problem">{problem}</p>}
     </div>
   );
@@ -334,21 +382,21 @@ function PlanTable({ profile }: { profile: Account }) {
       name: t("account.planFree"),
       note: t("billing.forFree"),
       price: t("billing.free"),
-      features: t("billing.freeFeatures", { words: formatNumber(FREE_WORDS_PER_WEEK), minutes: PLAN_MAX_DICTATION_MINUTES.free }),
+      features: t("billing.freeFeatures", { terms: formatNumber(PLAN_LIMITS.free.dictionaryTerms ?? 0) }),
     },
     {
       id: "plus",
       name: t("account.planPlus"),
       note: t("billing.forPlus"),
       price: t("billing.perMonth", { price: formatNumber(PLAN_PRICE_SOM.plus) }),
-      features: t("billing.plusFeatures", { words: formatNumber(PLAN_WORDS.plus), minutes: PLAN_MAX_DICTATION_MINUTES.plus }),
+      features: t("billing.plusFeatures", { words: formatNumber(PLAN_WORDS.plus), meetings: PLAN_LIMITS.plus.kotibMeetings ?? 0 }),
     },
     {
       id: "pro",
       name: t("account.planPro"),
       note: t("billing.forPro"),
       price: t("billing.perMonth", { price: formatNumber(PLAN_PRICE_SOM.pro) }),
-      features: t("billing.proFeatures", { words: formatNumber(PLAN_WORDS.pro), minutes: PLAN_MAX_DICTATION_MINUTES.pro }),
+      features: t("billing.proFeatures", { words: formatNumber(PLAN_WORDS.pro) }),
     },
   ];
 
@@ -375,7 +423,11 @@ function PlanTable({ profile }: { profile: Account }) {
               </ul>
               <footer>
                 {current && <span className="plan-current">{t("billing.current")}</span>}
-                {column.id !== "free" && canBuy && <BuyButton plan={column.id} profile={profile} />}
+                {column.id !== "free" && profile.renewingPlan === column.id ? (
+                  <CancelSubscription profile={profile} />
+                ) : (
+                  column.id !== "free" && canBuy && <BuyButton plan={column.id} profile={profile} />
+                )}
               </footer>
             </section>
           );
@@ -396,6 +448,9 @@ function PlanTable({ profile }: { profile: Account }) {
           )}
         </div>
       </div>
+      {profile.runpayEnabled && (profile.referralDiscountAvailable ?? 0) > 0 && (
+        <p className="group-note">{t("billing.discountReady", { percent: profile.referralDiscountPercent ?? 30 })}</p>
+      )}
       {!profile.paymentsEnabled && !profile.runpayEnabled && <p className="group-note">{t("billing.telegramNote")}</p>}
     </>
   );
@@ -430,7 +485,7 @@ function PayRows({ plans, profile }: { plans: readonly PaidPlan[]; profile: Acco
             <h3>{t("pay.plan", { plan: t(plan === "plus" ? "account.planPlus" : "account.planPro"), price: formatNumber(PLAN_PRICE_SOM[plan]), words: formatNumber(PLAN_WORDS[plan]) })}</h3>
             {profile.plan === plan && <p>{t("pay.queued")}</p>}
           </div>
-          <BuyButton plan={plan} profile={profile} />
+          {profile.renewingPlan === plan ? <CancelSubscription profile={profile} /> : <BuyButton plan={plan} profile={profile} />}
         </div>
       ))}
     </>

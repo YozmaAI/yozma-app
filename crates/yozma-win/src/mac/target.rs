@@ -1,9 +1,10 @@
-//! Which app has the focus, and what kind of thing inside it.
+//! Which app has the focus, and what kind of thing inside it. Only `read_focused_field` reads a
+//! field's contents, for learning from corrections, and never a password field.
 
 use crate::insert::FocusKind;
 use crate::mac_ffi::{
-    AXUIElementCopyAttributeValue, AXUIElementCreateSystemWide, AXUIElementSetMessagingTimeout, CFRelease, CFTypeRef, CfString,
-    IsSecureEventInputEnabled, read_cf_string,
+    AXUIElementCopyAttributeValue, AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementSetMessagingTimeout, CFHash, CFRelease,
+    CFTypeRef, CfString, IsSecureEventInputEnabled, read_cf_string, read_long_cf_string,
 };
 use objc2_app_kit::NSWorkspace;
 use std::ffi::c_void;
@@ -83,6 +84,58 @@ impl FocusInspector {
             CFRelease(system.cast_const());
             kind
         }
+    }
+}
+
+/// Reads at most this many characters: a dictation's field, not a book.
+const MAX_FIELD_CHARS: isize = 50_000;
+/// An app slow to answer Accessibility is skipped rather than waited for.
+const READ_TIMEOUT_SECS: f32 = 0.5;
+
+/// The text of the focused field, and what identifies the field, so a later read can tell it is
+/// still the same one. The same shape as on Windows, so the learner is one loop for both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldText {
+    /// The app's process, the field's own element and 0: Accessibility has no control type number.
+    pub identity: (isize, isize, i32),
+    pub text: String,
+}
+
+/// `None` for a password field (or while any app has secure input on), a field that is not a text
+/// field, a value that is not text, or nothing focused. Reads `AXValue` and nothing else, and
+/// needs the Accessibility permission the app already asks for. Call it from a background thread.
+pub fn read_focused_field() -> Option<FieldText> {
+    if unsafe { IsSecureEventInputEnabled() } {
+        return None;
+    }
+    unsafe {
+        let system = AXUIElementCreateSystemWide();
+        if system.is_null() {
+            return None;
+        }
+        AXUIElementSetMessagingTimeout(system, READ_TIMEOUT_SECS);
+        let focused = copy_attribute(system, "AXFocusedUIElement");
+        CFRelease(system.cast_const());
+        let focused = focused?;
+        let element = focused.cast_mut();
+        let field = (|| {
+            let role = string_attribute(element, "AXRole").unwrap_or_default();
+            let subrole = string_attribute(element, "AXSubrole").unwrap_or_default();
+            // Only a field that takes text, and never a secret one.
+            if classify(&role, &subrole) != FocusKind::Editable {
+                return None;
+            }
+            let mut pid = 0;
+            if AXUIElementGetPid(element, &mut pid) != 0 {
+                return None;
+            }
+            let value = copy_attribute(element, "AXValue")?;
+            let text = read_long_cf_string(value, MAX_FIELD_CHARS);
+            CFRelease(value);
+            Some(FieldText { identity: (pid as isize, CFHash(focused) as isize, 0), text: text? })
+        })();
+        CFRelease(focused);
+        field
     }
 }
 

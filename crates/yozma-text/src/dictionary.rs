@@ -9,7 +9,7 @@ const MAX_TERM_CHARS: usize = 64;
 
 /// Uzbek hangs its cases on the end of a word, so `Payme` has to be found in `Paymega` too. Latin
 /// and Cyrillic, longest first. No `cha` or `si`: `barcha` is not a form of `Bar`.
-const ENDINGS: &[&str] = &[
+pub(crate) const ENDINGS: &[&str] = &[
     "larning",
     "lardan",
     "larni",

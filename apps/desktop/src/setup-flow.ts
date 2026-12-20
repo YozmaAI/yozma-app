@@ -1,11 +1,11 @@
-import type { LoginCheck } from "./api";
+import type { LoginCheck, Settings } from "./api";
 import type { MessageKey } from "./i18n";
 
 /** The first-run steps, as data, so the order and the skipping can be tested without a window. */
-export type Step = "signIn" | "about" | "mic" | "key" | "practice" | "handsFree" | "result" | "savings";
+export type Step = "signIn" | "about" | "languages" | "mic" | "key" | "practice" | "handsFree" | "result" | "savings";
 
 /** The script (Latin or Cyrillic) is no longer asked here: it stays in Settings, with its usual default. */
-const ALL_STEPS: Step[] = ["signIn", "about", "mic", "key", "practice", "handsFree", "result", "savings"];
+const ALL_STEPS: Step[] = ["signIn", "about", "languages", "mic", "key", "practice", "handsFree", "result", "savings"];
 
 /**
  * A build without a backend has nothing to sign in to. The voice donation step from the plan stays
@@ -19,7 +19,7 @@ export function stepsFor(backendAvailable: boolean): Step[] {
 /** The strip along the top names a stage, not each step. */
 export const STAGES: { label: MessageKey; steps: Step[] }[] = [
   { label: "setup.stageSignIn", steps: ["signIn", "about"] },
-  { label: "setup.stageSetUp", steps: ["mic", "key"] },
+  { label: "setup.stageSetUp", steps: ["languages", "mic", "key"] },
   { label: "setup.stageLearn", steps: ["practice", "handsFree"] },
   { label: "setup.stageReady", steps: ["result", "savings"] },
 ];
@@ -81,6 +81,38 @@ export function isSkippable(step: Step): boolean {
 /** `Continue` on these means it worked. Going on without that is what `Skip` is for, where allowed. */
 export function needsProof(step: Step): boolean {
   return step === "mic" || step === "key" || step === "practice" || step === "handsFree";
+}
+
+/** The languages Yozma hears on the computer, one model each. English words come with either. */
+export type SpeechLanguage = "uz" | "ru";
+
+export const SPEECH_LANGUAGES: readonly SpeechLanguage[] = ["uz", "ru"];
+
+/**
+ * Each language's on-device model (tinyasr), in megabytes as it sits on the disk, rounded. Both
+ * are built into the app today, so this is what each takes, not what it would download.
+ */
+export const SPEECH_MODEL_MB: Record<SpeechLanguage, number> = { uz: 39, ru: 39 };
+
+/** What the speech setting says now, as the languages chosen. */
+export function languagesOf(hints: Settings["language_hints"]): SpeechLanguage[] {
+  return hints.startsWith("ru") ? ["ru"] : ["uz"];
+}
+
+/**
+ * The speech setting for the languages chosen: Uzbek first whenever it is among them, since only
+ * one model listens at a time. Null when none is chosen, which cannot be saved.
+ */
+export function hintsFor(chosen: readonly SpeechLanguage[]): Settings["language_hints"] | null {
+  if (chosen.includes("uz")) return "uz-UZ,en-US";
+  if (chosen.includes("ru")) return "ru-RU,en-US";
+  return null;
+}
+
+/** One more language ticked, or one taken off; the order stays Uzbek, then Russian. */
+export function toggleLanguage(chosen: readonly SpeechLanguage[], language: SpeechLanguage): SpeechLanguage[] {
+  const next = chosen.includes(language) ? chosen.filter((one) => one !== language) : [...chosen, language];
+  return SPEECH_LANGUAGES.filter((one) => next.includes(one));
 }
 
 /** Above this the meter is not just the room. The same 0..1 level the Bar shows. */

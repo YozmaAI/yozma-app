@@ -198,8 +198,11 @@ fn primary_provider(deps: &Deps, settings: &Settings) -> Arc<dyn SttProvider> {
 }
 
 /// What a dictation needs from a model, if anything. A transform someone asked for comes first,
-/// then their own style.
-fn rewrite_task(settings: &Settings, transforms: &[Transform], style: TextStyle) -> Option<RewriteTask> {
+/// then their own style. Editing by a model is for paid plans: on Free nothing goes to one.
+fn rewrite_task(settings: &Settings, transforms: &[Transform], style: TextStyle, paid: bool) -> Option<RewriteTask> {
+    if !paid {
+        return None;
+    }
     if settings.transforms_enabled
         && let Some(TransformAction::Edit(task)) =
             transforms.iter().find(|transform| transform.key == settings.transform_auto).map(Transform::action)
@@ -680,29 +683,27 @@ impl Engine {
             // Only the broad kind, as in the history; the program's name never leaves.
             app: target.map(|target| app_category(&target.process_name)),
             // The own style is a rewrite after the words are in, so speech hears it as Formal.
-            style: self.chosen_style().map(|style| if style == TextStyle::Own { TextStyle::Formal } else { style }.as_str()),
+            style: Some(if self.style_now() == TextStyle::Own { TextStyle::Formal } else { self.style_now() }.as_str()),
         };
         self.stt = Some(provider.open(request, events));
     }
 
-    /// Styles are for Plus and Pro: `None` on Free, whatever was chosen. "Official" rewrote words
-    /// through a model, which Yozma no longer does, so a choice left over from it counts as Formal.
-    /// So does the own style while nothing is written for it.
-    fn chosen_style(&self) -> Option<TextStyle> {
-        if !self.deps.limits.paid() {
-            return None;
-        }
+    /// Formal, Casual and Very casual are for everyone: they change punctuation and capitals by
+    /// rule. The own style is a model's rewrite, so it is for Plus and Pro while the cloud model
+    /// hears; anywhere else it counts as Formal, as it does while nothing is written for it.
+    /// "Official" rewrote words through a model, which Yozma no longer does, so a choice left over
+    /// from it counts as Formal too.
+    fn style_now(&self) -> TextStyle {
         let target = self.current.as_ref().and_then(|current| current.target.as_ref());
-        Some(match self.settings.style_for(target.map_or(StyleGroup::Other, |target| style_group(&target.process_name))) {
+        match self.settings.style_for(target.map_or(StyleGroup::Other, |target| style_group(&target.process_name))) {
             TextStyle::Official => TextStyle::Formal,
-            TextStyle::Own if self.settings.style_own.trim().is_empty() => TextStyle::Formal,
+            TextStyle::Own if !self.own_style_applies() => TextStyle::Formal,
             style => style,
-        })
+        }
     }
 
-    /// On Free the text stays as it was said.
-    fn style_now(&self) -> TextStyle {
-        self.chosen_style().unwrap_or(TextStyle::Formal)
+    fn own_style_applies(&self) -> bool {
+        self.deps.limits.paid() && self.deps.limits.cloud_hears() && !self.settings.style_own.trim().is_empty()
     }
 
     fn context(&self) -> pipeline::Context<'_> {
@@ -724,7 +725,8 @@ impl Engine {
             current.record.raw = Some(raw);
             current.record.normalized = Some(processed.normalized.clone());
         }
-        let task = rewrite_task(&self.settings, &self.transforms, self.style_now()).filter(|_| !processed.snippet_fired);
+        let task =
+            rewrite_task(&self.settings, &self.transforms, self.style_now(), self.deps.limits.paid()).filter(|_| !processed.snippet_fired);
         let input = self.finish_text(processed.final_text);
         if let Some(current) = &mut self.current {
             current.record.dictionary_fixes = processed.dictionary_fixes;
@@ -788,6 +790,12 @@ impl Engine {
                 let converted = pipeline::in_other_script(&selected, &self.settings, &self.dictionary);
                 self.put_back(target, converted);
             }
+            TransformAction::OtherLatin => {
+                let converted = pipeline::in_other_latin(&selected, &self.settings, &self.dictionary);
+                self.put_back(target, converted);
+            }
+            // Editing by a model is for paid plans; changing the alphabet above is for everyone.
+            TransformAction::Edit(_) if !self.deps.limits.paid() => self.feed(Input::Say(Notice::PaidTransform)),
             TransformAction::Edit(task) => {
                 let Some(rewriter) = self.deps.rewriter.clone() else {
                     self.feed(Input::Say(Notice::TransformFailed));

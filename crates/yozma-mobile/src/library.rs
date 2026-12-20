@@ -1,7 +1,8 @@
 //! What the app's screens show and edit: the history, the dictionary, snippets, notes and the
 //! numbers. All of it lives in the same local database as on the desktop, sealed with the
 //! history key. The person's own words, snippets, notes and settings also follow the account
-//! (see `yozma_cloud::LibrarySync`); the history and the numbers never leave the phone.
+//! (see `yozma_cloud::LibrarySync`), and so do the numbers, on every plan, so they come back after
+//! a reinstall. The history itself stays on the phone.
 
 use crate::{MobileError, Yozma};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -42,6 +43,13 @@ pub struct NoteItem {
     pub id: i64,
     pub body: String,
     pub updated_at_ms: i64,
+    /// When to remind, in milliseconds since 1970; None for no reminder.
+    pub remind_at_ms: Option<i64>,
+    /// "daily" or "weekly", only with a reminder.
+    pub repeat: Option<String>,
+    pub done: bool,
+    /// Kept on top of the list.
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -55,17 +63,17 @@ pub struct InsightSummary {
     pub streak_days: u32,
 }
 
-fn input(error: StoreError) -> MobileError {
+pub(crate) fn input(error: StoreError) -> MobileError {
     log::warn!("refused: {error}");
     MobileError::Invalid
 }
 
-fn failure(error: StoreError) -> MobileError {
+pub(crate) fn failure(error: StoreError) -> MobileError {
     log::error!("the database refused: {error}");
     MobileError::Server
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as i64).unwrap_or(0)
 }
 
@@ -159,7 +167,18 @@ impl Yozma {
 
     pub fn notes(&self) -> Result<Vec<NoteItem>, MobileError> {
         let rows = self.store.note_rows().map_err(failure)?;
-        Ok(rows.into_iter().map(|row| NoteItem { id: row.id, body: row.body, updated_at_ms: row.updated_at }).collect())
+        Ok(rows
+            .into_iter()
+            .map(|row| NoteItem {
+                id: row.id,
+                body: row.body,
+                updated_at_ms: row.updated_at,
+                remind_at_ms: row.meta.remind_at,
+                repeat: row.meta.repeat.map(|repeat| repeat.as_str().to_string()),
+                done: row.meta.done,
+                pinned: row.meta.pinned,
+            })
+            .collect())
     }
 
     /// Returns the note's id, new or kept. A new note when `id` is None.

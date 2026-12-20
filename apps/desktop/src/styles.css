@@ -401,6 +401,7 @@ input[type="text"] {
 .side-label {
   min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   transition: opacity 140ms ease;
 }
@@ -988,11 +989,12 @@ input[type="text"] {
   }
 }
 
+/* Every section opens at the size of Plan & payment, so the sheet never jumps between sections. */
 .sheet {
   display: flex;
-  width: 729px;
+  width: 880px;
   max-width: 100%;
-  height: 486px;
+  height: 600px;
   max-height: 100%;
   overflow: hidden;
   border-radius: var(--room);
@@ -2409,12 +2411,18 @@ input[type="text"] {
 }
 
 /* Inviting friends: the link to share, how many came, and the way to a Plus week. */
-.invite-dialog {
-  width: 460px;
+.dialog.invite-dialog {
+  width: 480px;
+}
+
+/* The close button sits in the corner: a long title wraps before it, never under it. */
+.dialog.wide h2 {
+  padding-right: 32px;
 }
 
 .invite-link {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 16px;
@@ -2424,7 +2432,7 @@ input[type="text"] {
 }
 
 .invite-url {
-  flex: 1;
+  flex: 1 1 180px;
   min-width: 0;
   overflow: hidden;
   font-size: 13px;
@@ -2438,6 +2446,7 @@ input[type="text"] {
   align-items: center;
   gap: 6px;
   flex: none;
+  white-space: nowrap;
 }
 
 .invite-say {
@@ -2447,18 +2456,21 @@ input[type="text"] {
 
 .invite-stats {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
   gap: 8px;
   margin-top: 16px;
 }
 
 .invite-stats div {
+  min-width: 0;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
 }
 
 .invite-stats dt {
+  overflow-wrap: anywhere;
+  line-height: 1.3;
   font-size: 12px;
   opacity: 0.7;
 }
@@ -2515,6 +2527,7 @@ input[type="text"] {
 
 .invite-code .promo-field {
   flex: 1;
+  min-width: 0;
 }
 
 .invite-code-done {
@@ -2861,6 +2874,61 @@ input[type="text"] {
 .learned {
   display: inline-flex;
   color: var(--amber);
+}
+
+/* The switch for learning from fixes, above the list it fills. */
+.learn-row {
+  margin: 4px 0 12px;
+}
+
+.learn-row .group-note {
+  margin-top: 2px;
+}
+
+/* Words learned while the plan's dictionary had no room, to add or dismiss. */
+.waiting-words {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.waiting-words h3 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.waiting-words .word-list {
+  margin-top: 8px;
+}
+
+.waiting-words .btn {
+  margin-left: 6px;
+}
+
+/* "Yozma learned: …" with Undo, for a few seconds after a fix. */
+.learned-toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 420px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+  font-size: 13px;
+}
+
+.learned-toast p {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .field-row {
@@ -4377,11 +4445,6 @@ input[type="text"] {
 
 /* ---- Plans and billing: three plans side by side, Custom under them, the promo code last ------- */
 
-.sheet.wide-sheet {
-  width: 880px;
-  height: 600px;
-}
-
 .sheet-body > h1 + .group + .plan-table,
 .plan-table {
   margin-top: 16px;
@@ -4629,6 +4692,84 @@ input[type="text"] {
   font-size: 11px;
 }
 
+/* A note can remind, be ticked off and stay on top. */
+.note-item {
+  position: relative;
+}
+
+.note-item .note-card {
+  padding-right: 36px;
+}
+
+.note-done {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 1;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.note-item.done .note-title {
+  color: var(--ink-faint);
+  text-decoration: line-through;
+}
+
+.note-item.done .note-card {
+  opacity: 0.72;
+}
+
+.note-pin {
+  margin-right: 5px;
+  color: var(--accent);
+  vertical-align: -1px;
+}
+
+.note-reminder {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.note-reminder.past {
+  color: var(--ink-faint);
+}
+
+.note-heard,
+.note-remind {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.note-heard .chip,
+.note-remind .chip {
+  min-height: 24px;
+  font-size: 12px;
+}
+
+.note-remind-time,
+.note-remind-repeat {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--page);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
 /* The dictionary's morning banner: chips and the button turn round to read on a light sky. */
 .banner.morning .banner-chips span,
 .banner.morning .glass-chip {
@@ -4684,6 +4825,21 @@ input[type="text"] {
   width: min(320px, 100%);
 }
 
+/* The Files page's history: each file's own name over its text. */
+.file-name {
+  display: block;
+  margin: 0 0 2px;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-compose > .file-name {
+  margin: 0 2px 6px;
+}
+
 .problem .inline-btn {
   margin-left: 10px;
 }
@@ -4703,4 +4859,68 @@ input[type="text"] {
   letter-spacing: 0.04em;
   word-break: break-all;
   user-select: all;
+}
+
+/* ---- Setup: the languages one speaks ------------------------------------------------------- */
+
+.lang-options {
+  display: grid;
+  gap: 8px;
+}
+
+.lang-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--page);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background 170ms ease, border-color 170ms ease;
+}
+
+.lang-option:hover {
+  background: var(--sunken);
+}
+
+.lang-option[aria-checked="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.lang-tick {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--page);
+  color: var(--accent);
+}
+
+.lang-option[aria-checked="true"] .lang-tick {
+  border-color: var(--accent);
+}
+
+.lang-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lang-text b {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.lang-text small {
+  color: var(--ink-soft);
+  font-size: 12px;
 }

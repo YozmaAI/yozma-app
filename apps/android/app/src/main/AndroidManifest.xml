@@ -13,6 +13,8 @@
     <!-- Only to tell Wi-Fi from mobile data: big donated voices wait for Wi-Fi. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- A note's reminder on time. Without it, Android may ring the reminder a little late. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <application
         android:allowBackup="false"
@@ -41,9 +43,11 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="yozma" android:host="auth" android:path="/callback" />
             </intent-filter>
-            <!-- A voice message or audio file shared from another app, Telegram's included, goes to text. -->
+            <!-- A voice message or audio file shared from another app, Telegram's included, goes to
+                 text: Share, then Yozma. Several at once take the first. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="audio/*" />
                 <data android:mimeType="application/ogg" />
@@ -66,6 +70,14 @@
 
         <!-- Turns the button back on after an update or a restart, if it was on. -->
         <receiver android:name=".Restart" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- A note's reminder: its alarm, and setting it again after a restart or an update. -->
+        <receiver android:name=".ReminderReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -98,6 +110,23 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="A floating dictation button that stays ready over other apps" />
+        </service>
+
+        <!-- Yozma's own keyboard, the main way to dictate: the microphone in its top bar, or the
+             space bar held. Android hands a keyboard its field itself, so it needs neither the
+             accessibility service nor drawing over other apps; only the microphone. -->
+        <service
+            android:name=".keyboard.YozmaKeyboard"
+            android:exported="true"
+            android:label="@string/keyboard_name"
+            android:icon="@mipmap/ic_launcher"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
         </service>
 
         <service

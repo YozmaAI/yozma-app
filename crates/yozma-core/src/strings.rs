@@ -124,6 +124,10 @@ fn fixed_text(notice: Notice, locale: Locale) -> &'static str {
         (Notice::NothingSelected, Locale::UzCyrillic) => "Аввал матнни белгиланг",
         (Notice::NothingSelected, Locale::Russian) => "Сначала выделите текст",
         (Notice::NothingSelected, Locale::English) => "Select some text first",
+        (Notice::PaidTransform, Locale::UzLatin) => "Bu tahrir Plus va Pro tariflarida",
+        (Notice::PaidTransform, Locale::UzCyrillic) => "Бу таҳрир Plus ва Pro тарифларида",
+        (Notice::PaidTransform, Locale::Russian) => "Эта правка доступна в Plus и Pro",
+        (Notice::PaidTransform, Locale::English) => "This edit comes with Plus and Pro",
         (Notice::TransformFailed, Locale::UzLatin) => "Özgartirib bölmadi",
         (Notice::TransformFailed, Locale::UzCyrillic) => "Ўзгартириб бўлмади",
         (Notice::TransformFailed, Locale::Russian) => "Не удалось изменить текст",
@@ -147,7 +151,7 @@ fn fixed_text(notice: Notice, locale: Locale) -> &'static str {
 mod tests {
     use super::*;
 
-    fn notices() -> [Notice; 13] {
+    fn notices() -> [Notice; 14] {
         [
             Notice::Busy,
             Notice::Copied,
@@ -157,6 +161,7 @@ mod tests {
             Notice::LastInserted,
             Notice::Transformed,
             Notice::NothingSelected,
+            Notice::PaidTransform,
             Notice::TransformFailed,
             Notice::UpdateReady,
             Notice::Updated,
@@ -184,7 +189,12 @@ mod tests {
             assert!(!text.chars().any(|ch| ch.is_ascii_alphabetic()), "{label:?}");
         }
         for notice in notices() {
-            let text = notice_text(notice, Locale::UzCyrillic).replace("Yozma", "").replace("Ctrl+Z", "").replace("⌘Z", "");
+            let text = notice_text(notice, Locale::UzCyrillic)
+                .replace("Yozma", "")
+                .replace("Ctrl+Z", "")
+                .replace("⌘Z", "")
+                .replace("Plus", "")
+                .replace("Pro", "");
             let text = text.trim_end_matches([':', ' ']);
             assert!(!text.chars().any(|ch| ch.is_ascii_alphabetic()), "{notice:?}");
         }

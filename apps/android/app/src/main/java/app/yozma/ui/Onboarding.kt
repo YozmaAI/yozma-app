@@ -9,6 +9,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -64,8 +65,18 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.yozma.R
 
-/** The order setup goes in. Each step that waits on Android moves on by itself once it is granted. */
-enum class Step { WELCOME, SIGN_IN, LANGUAGES, MICROPHONE, OVERLAY, DISCLOSURE, GUIDE, BATTERY, TRY }
+/**
+ * The order setup goes in. Each step that waits on Android moves on by itself once it is granted.
+ * Yozma's keyboard is the way in, and needs only the microphone. The steps after TRY are the
+ * floating button's (drawing over apps, the accessibility service, the battery), asked only of one
+ * who chooses the button instead, from the keyboard step or from Settings.
+ */
+enum class Step {
+    WELCOME, SIGN_IN, LANGUAGES, MICROPHONE, KEYBOARD, TRY, OVERLAY, DISCLOSURE, GUIDE, BATTERY;
+
+    /** One of the floating button's own steps, which the progress bar does not count. */
+    val advanced: Boolean get() = ordinal > TRY.ordinal
+}
 
 /** Everything the screens can ask the activity to do. */
 interface Actions : LibraryActions {
@@ -74,6 +85,10 @@ interface Actions : LibraryActions {
     fun requestNotifications()
     fun openOverlaySettings()
     fun openAccessibilitySettings()
+    /** Android's list of keyboards, to switch Yozma's on. */
+    fun openKeyboardSettings()
+    /** Android's keyboard picker, to make Yozma's the one in use. */
+    fun pickKeyboard()
     fun openAppDetails()
     fun openAutostart()
     fun openBatterySettings()
@@ -86,6 +101,8 @@ interface Actions : LibraryActions {
     /** The person's own style in their words, which a model applies; Plus and Pro only. */
     fun setOwnStyle(text: String)
     fun startBubble()
+    /** The floating button, asking first for whatever it still lacks. */
+    fun turnOnButton()
     fun stopBubble()
     fun finishSetup()
     fun goTo(step: Step)
@@ -128,7 +145,7 @@ fun Onboarding(state: AppState, actions: Actions) {
         label = "step",
     ) { step ->
         // How far along setup is, drawn by Page: the welcome screen itself does not count.
-        val share = if (step == Step.WELCOME) null else step.ordinal.toFloat() / (Step.entries.size - 1)
+        val share = if (step == Step.WELCOME || step.advanced) null else step.ordinal.toFloat() / Step.TRY.ordinal
         CompositionLocalProvider(LocalProgress provides share) { Steps(step, state, actions) }
     }
 }
@@ -140,7 +157,7 @@ private fun Steps(step: Step, state: AppState, actions: Actions) {
     when (step) {
         Step.WELCOME -> Welcome(actions)
         Step.SIGN_IN -> SignIn(state, actions)
-        Step.LANGUAGES -> Languages(actions)
+        Step.LANGUAGES -> Languages(state, actions)
         Step.MICROPHONE -> Ask(
             title = t("mic.title"),
             body = t("mic.body"),
@@ -148,6 +165,7 @@ private fun Steps(step: Step, state: AppState, actions: Actions) {
             onAction = actions::requestMicrophone,
             art = R.drawable.art_listen,
         )
+        Step.KEYBOARD -> KeyboardStep(actions)
         Step.OVERLAY -> Ask(
             title = t("overlay.title"),
             body = t("overlay.body"),
@@ -322,28 +340,79 @@ private fun SignIn(state: AppState, actions: Actions) {
     )
 }
 
+/**
+ * Which languages the person speaks: Uzbek, Russian or both. Each has its own model on the phone
+ * and only the one the dictation language names listens, Uzbek first when both are ticked, as on
+ * the desktop. Both models come inside the app, so each says the room it takes rather than a
+ * download; a phone whose build hears only in the cloud (32-bit) is not told about them.
+ */
 @Composable
-private fun Languages(actions: Actions) {
-    // All three together first, as most people mix them; then each one alone. The apostrophe is
-    // left at the 2026 alphabet: it is in Settings for whoever wants it otherwise.
-    var choice by remember { mutableStateOf(if (I18n.lang == Lang.RU) SPEECH_RUSSIAN else 0) }
+private fun Languages(state: AppState, actions: Actions) {
+    // The apostrophe is left at the 2026 alphabet: it is in Settings for whoever wants it otherwise.
+    var uzbek by remember { mutableStateOf(I18n.lang != Lang.RU) }
+    var russian by remember { mutableStateOf(I18n.lang == Lang.RU) }
     var cyrillic by remember { mutableStateOf(false) }
+    val onPhone = state.library.settings?.onDevice == true
+    val languages = speechLanguagesFor(uzbek, russian)
     Page(
         art = R.drawable.art_banner_notes,
         content = {
             Spacer(Modifier.height(24.dp))
-            Text(t("speech.title"), style = Yozma.Title)
+            Text(t("speech.titleMany"), style = Yozma.Title)
             Spacer(Modifier.height(16.dp))
-            Dropdown(speechChoiceLabels(), choice) { choice = it }
+            LanguageCard(t("lang.uz"), if (onPhone) t("speech.onPhone", SPEECH_MODEL_MB) else null, uzbek) { uzbek = !uzbek }
+            Spacer(Modifier.height(8.dp))
+            LanguageCard(t("lang.ru"), if (onPhone) t("speech.onPhone", SPEECH_MODEL_MB) else null, russian) { russian = !russian }
+            Spacer(Modifier.height(12.dp))
+            Text(t("speech.mixed"), style = Yozma.Small)
+            if (uzbek && russian) {
+                Spacer(Modifier.height(6.dp))
+                Text(t("speech.both"), style = Yozma.Small)
+            }
             Spacer(Modifier.height(20.dp))
             Text(t("lang.script"), style = Yozma.Label)
             Spacer(Modifier.height(8.dp))
             Choice(listOf(t("lang.latin"), t("lang.cyrillic")), if (cyrillic) 1 else 0) { cyrillic = it == 1 }
         },
         bottom = {
-            PrimaryButton(t("common.continue")) { actions.saveLanguages(SPEECH_CHOICES[choice], cyrillic, "new") }
+            if (languages == null) {
+                Text(t("speech.none"), style = Yozma.Small, modifier = Modifier.padding(bottom = 8.dp))
+            } else {
+                PrimaryButton(t("common.continue")) { actions.saveLanguages(languages, cyrillic, "new") }
+            }
         },
     )
+}
+
+/** One language that can be ticked, with the room its model takes beneath its name. */
+@Composable
+private fun LanguageCard(name: String, size: String?, checked: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (checked) Yozma.GreenSoft else Yozma.Paper)
+            .border(1.dp, if (checked) Yozma.Green else Yozma.Line, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (checked) Yozma.Green else Yozma.Paper)
+                .border(1.dp, if (checked) Yozma.Green else Yozma.LineStrong, RoundedCornerShape(6.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) Icon(Icons.Filled.Check, contentDescription = null, tint = Yozma.Cream, modifier = Modifier.size(16.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(name, style = Yozma.Label)
+            size?.let { Text(it, style = Yozma.Small) }
+        }
+    }
 }
 
 /** A closed field that opens a list: one choice among a few, with room for long names. */
@@ -445,6 +514,97 @@ private fun Ask(title: String, body: String, action: String, onAction: () -> Uni
         },
         bottom = { PrimaryButton(action, onClick = onAction) },
     )
+}
+
+/**
+ * Yozma's keyboard, switched on and chosen: the way to dictate that needs no other permission.
+ * Settings is in front for the first half, the picker for the second, so this looks again every
+ * second and moves on once Yozma's keyboard is the one in use.
+ */
+@Composable
+private fun KeyboardStep(actions: Actions) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var enabled by remember { mutableStateOf(app.yozma.Permissions.keyboardEnabled(context)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            enabled = app.yozma.Permissions.keyboardEnabled(context)
+            if (app.yozma.Permissions.keyboardChosen(context)) {
+                actions.goTo(Step.TRY)
+                break
+            }
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+    Page(
+        content = {
+            Spacer(Modifier.height(24.dp))
+            KeyboardPicture()
+            Spacer(Modifier.height(24.dp))
+            Text(t("keyboard.title"), style = Yozma.Title)
+            Spacer(Modifier.height(12.dp))
+            Text(t("keyboard.body"), style = Yozma.Body.copy(color = Yozma.Muted))
+            Spacer(Modifier.height(20.dp))
+            GuideStep("1", t("keyboard.step1"))
+            GuideStep("2", t("keyboard.step2"))
+            CardBox(padding = 16.dp) {
+                Text(t("keyboard.privacyTitle"), style = Yozma.Label)
+                Spacer(Modifier.height(6.dp))
+                Text(t("keyboard.privacy"), style = Yozma.Body)
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                t("keyboard.advanced"),
+                style = Yozma.Label.copy(color = Yozma.Green),
+                modifier = Modifier.clickable { actions.turnOnButton() },
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(t("keyboard.advancedHint"), style = Yozma.Small)
+        },
+        bottom = {
+            if (enabled) {
+                PrimaryButton(t("keyboard.choose")) { actions.pickKeyboard() }
+            } else {
+                PrimaryButton(t("keyboard.enable")) { actions.openKeyboardSettings() }
+            }
+            Spacer(Modifier.height(12.dp))
+            SecondaryButton(t("common.notNow")) { actions.goTo(Step.TRY) }
+        },
+    )
+}
+
+/** A small drawing of the keyboard: Yozma's bar with the microphone at the top right, keys under it. */
+@Composable
+fun KeyboardPicture() {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Yozma.Backdrop)
+            .border(1.dp, Yozma.Line, shape)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Yozma", style = Yozma.Label.copy(color = Yozma.Green, fontSize = 14.sp), modifier = Modifier.weight(1f))
+            Box(Modifier.size(34.dp).clip(RoundedCornerShape(50)).background(Yozma.Green), contentAlignment = Alignment.Center) {
+                Icon(app.yozma.keyboard.KeyIcons.Mic, contentDescription = null, tint = Yozma.Cream, modifier = Modifier.size(18.dp))
+            }
+        }
+        for (keys in listOf(10, 9, 7)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+                repeat(keys) {
+                    Box(Modifier.size(width = 22.dp, height = 28.dp).clip(RoundedCornerShape(6.dp)).background(Yozma.Paper).border(1.dp, Yozma.Line, RoundedCornerShape(6.dp)))
+                }
+            }
+        }
+        Box(
+            Modifier.fillMaxWidth(0.6f).height(28.dp).align(Alignment.CenterHorizontally).clip(RoundedCornerShape(6.dp)).background(Yozma.Paper).border(1.dp, Yozma.Line, RoundedCornerShape(6.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(t("keyboard.holdSpace"), style = Yozma.Small.copy(fontSize = 11.sp))
+        }
+    }
 }
 
 /** What Google Play calls a prominent disclosure: said in full before Settings is opened. */
@@ -618,13 +778,19 @@ private fun Battery(actions: Actions) {
 @Composable
 private fun Try(actions: Actions) {
     var text by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { actions.startBubble() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // The floating button for one who chose it, or who has no keyboard of Yozma's yet.
+    LaunchedEffect(Unit) {
+        if (app.yozma.Prefs(context).wanted || !app.yozma.Permissions.keyboardChosen(context)) actions.startBubble()
+    }
     Page(
         content = {
             Spacer(Modifier.height(32.dp))
             Text(t("try.title"), style = Yozma.Title)
             Spacer(Modifier.height(16.dp))
-            Text(t("try.body"), style = Yozma.Body)
+            // On the keyboard when it is the one in use; the floating button's words otherwise.
+            val keyboard = app.yozma.Permissions.keyboardChosen(context)
+            Text(if (keyboard) t("try.bodyKeyboard") else t("try.body"), style = Yozma.Body)
             Spacer(Modifier.height(20.dp))
             // A platform EditText, not a Compose field: Android's "focused input" query, which the
             // button relies on, finds it the same way it finds the fields in Telegram or WhatsApp.
@@ -695,6 +861,17 @@ val SPEECH_CHOICES = listOf(
     speechLanguages(russian = true),
 )
 const val SPEECH_RUSSIAN = 3
+
+/** Each language's model on the phone, in megabytes as it sits there, rounded. */
+const val SPEECH_MODEL_MB = 39
+
+/** The dictation languages for what was ticked in setup: Uzbek first when both are. Null for none. */
+fun speechLanguagesFor(uzbek: Boolean, russian: Boolean): List<String>? = when {
+    uzbek && russian -> SPEECH_CHOICES[0]
+    uzbek -> speechLanguages(russian = false)
+    russian -> speechLanguages(russian = true)
+    else -> null
+}
 
 fun speechChoiceLabels() = listOf(t("speech.all"), t("lang.uz"), t("lang.en"), t("lang.ru"))
 

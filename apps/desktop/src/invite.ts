@@ -10,7 +10,7 @@ const SHOWN_KEY = "yozma.invite-shown";
 const SNIPPET_KEY = "yozma.invite-snippet";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Whether the invite window should open by itself now. Never once the Plus week is earned. */
+/** Whether the invite window should open by itself now. Never once the trial week is earned. */
 export function inviteDue(info: Referral, lastShownAt: number | null, now: number): boolean {
   if (!info.enabled) return false;
   if (info.mode === "plus_trial" && info.trial.granted) return false;

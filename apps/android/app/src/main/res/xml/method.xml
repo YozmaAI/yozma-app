@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Yozma's keyboard and its four layouts. The subtype ids stay as they are: Android remembers the
+     person's choice of language by them. YozmaKeyboard reads the language tag to pick the layout. -->
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="app.yozma.MainActivity"
+    android:supportsSwitchingToNextInputMethod="true">
+    <subtype
+        android:label="@string/subtype_uz_latn"
+        android:subtypeId="0x597a0001"
+        android:imeSubtypeLocale="uz_UZ"
+        android:languageTag="uz-Latn"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true" />
+    <subtype
+        android:label="@string/subtype_uz_cyrl"
+        android:subtypeId="0x597a0002"
+        android:imeSubtypeLocale="uz_UZ"
+        android:languageTag="uz-Cyrl"
+        android:imeSubtypeExtraValue="script=Cyrl"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="false" />
+    <subtype
+        android:label="@string/subtype_ru"
+        android:subtypeId="0x597a0003"
+        android:imeSubtypeLocale="ru_RU"
+        android:languageTag="ru-RU"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="false" />
+    <subtype
+        android:label="@string/subtype_en"
+        android:subtypeId="0x597a0004"
+        android:imeSubtypeLocale="en_US"
+        android:languageTag="en-US"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true" />
+</input-method>

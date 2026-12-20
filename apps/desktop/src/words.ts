@@ -1,4 +1,4 @@
-import type { DictionaryWord } from "./api";
+import type { DictionaryWord, LearnedWord } from "./api";
 
 /**
  * One word a line, and what it is often misheard as after a `=`, the same form import reads:
@@ -22,9 +22,9 @@ export function dictionaryIsFull(count: number, limit: number | null): boolean {
   return limit !== null && count >= limit;
 }
 
-/** The count is worth showing once half the plan's limit is used: far below it, it is only noise. */
-export function showDictionaryCount(count: number, limit: number | null): limit is number {
-  return limit !== null && count * 2 >= limit;
+/** A plan with a limit (Free's 50 words) always shows "n / limit"; a plan without one shows no count. */
+export function showDictionaryCount(_count: number, limit: number | null): limit is number {
+  return limit !== null;
 }
 
 export interface ImportedWord {
@@ -41,4 +41,21 @@ export function parseWords(text: string): ImportedWord[] {
     words.push({ term: clean, soundsLike: forms ? forms.split(",").map((form) => form.trim()).filter(Boolean) : [] });
   }
   return words;
+}
+
+/**
+ * Words learned while the note is still up join it rather than replace it, so each keeps its Undo.
+ * The same word and mishearing twice is one.
+ */
+export function addLearned(shown: readonly LearnedWord[], learned: readonly LearnedWord[]): LearnedWord[] {
+  const next = [...shown];
+  for (const word of learned) {
+    if (!next.some((known) => known.term === word.term && known.heard === word.heard)) next.push(word);
+  }
+  return next;
+}
+
+/** The words a "Yozma learned" note names, each once, in the order they were learned. */
+export function learnedNames(words: readonly LearnedWord[]): string {
+  return [...new Set(words.map((word) => word.term))].join(", ");
 }

@@ -75,6 +75,11 @@ unsafe extern "C" {
     pub fn CFRelease(object: CFTypeRef);
     pub fn CFStringCreateWithCString(allocator: CFTypeRef, text: *const c_char, encoding: u32) -> CFTypeRef;
     pub fn CFStringGetCString(text: CFTypeRef, buffer: *mut c_char, size: isize, encoding: u32) -> bool;
+    pub fn CFStringGetLength(text: CFTypeRef) -> isize;
+    pub fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
+    pub fn CFStringGetTypeID() -> usize;
+    pub fn CFGetTypeID(object: CFTypeRef) -> usize;
+    pub fn CFHash(object: CFTypeRef) -> usize;
     pub fn CFDictionaryCreate(
         allocator: CFTypeRef,
         keys: *const CFTypeRef,
@@ -95,6 +100,7 @@ unsafe extern "C" {
     pub fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     pub fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFTypeRef, value: *mut CFTypeRef) -> i32;
     pub fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, seconds: f32) -> i32;
+    pub fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> i32;
 }
 
 #[link(name = "Carbon", kind = "framework")]
@@ -128,6 +134,22 @@ pub fn read_cf_string(text: CFTypeRef) -> Option<String> {
     }
     let mut buffer = [0 as c_char; 256];
     let done = unsafe { CFStringGetCString(text, buffer.as_mut_ptr(), buffer.len() as isize, UTF8) };
+    done.then(|| unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())
+}
+
+/// A string of any length, up to `max_chars` UTF-16 units; `None` for anything longer, or for a
+/// value that is not a string at all (a field's value can be a number or a date).
+pub fn read_long_cf_string(text: CFTypeRef, max_chars: isize) -> Option<String> {
+    if text.is_null() || unsafe { CFGetTypeID(text) != CFStringGetTypeID() } {
+        return None;
+    }
+    let length = unsafe { CFStringGetLength(text) };
+    if !(0..=max_chars).contains(&length) {
+        return None;
+    }
+    let size = unsafe { CFStringGetMaximumSizeForEncoding(length, UTF8) }.max(0) + 1;
+    let mut buffer = vec![0 as c_char; usize::try_from(size).ok()?];
+    let done = unsafe { CFStringGetCString(text, buffer.as_mut_ptr(), size, UTF8) };
     done.then(|| unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())
 }
 

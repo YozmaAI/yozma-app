@@ -11,10 +11,11 @@
 //   http://localhost:1420/?page=insights    or dictionary, snippets, notes, files, transforms
 //   http://localhost:1420/?page=files&files=plus   files on Plus (=free for the locked page, =fail for an error)
 //   http://localhost:1420/?page=dictionary&words   with some of one's own words
+//   http://localhost:1420/?page=dictionary&words&dictfull&waiting   full, with learned words waiting for room
 //   http://localhost:1420/?invite           the invite window, as on a first visit (&trial for the Plus week)
 
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { Account, AuthState, DictionaryWord, Insights, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
+import type { Account, AuthState, DictionaryWord, FileHistoryItem, LearnedWord, Insights, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
 
 const query = new URLSearchParams(location.search);
 const now = Date.now();
@@ -22,7 +23,8 @@ const now = Date.now();
 if (query.has("invite")) localStorage.removeItem("yozma.invite-shown");
 const invite: Referral = {
   enabled: true,
-  mode: query.has("trial") ? "plus_trial" : "words",
+  mode: query.has("words") ? "words" : query.has("trial") ? "plus_trial" : "discount",
+  discount: { percent: 30, bought: 1, available: 1 },
   code: "K7M2QX",
   link: "https://yozma.app/?ref=K7M2QX",
   invited: 2,
@@ -44,7 +46,7 @@ const state: Settings = {
   sounds: "on",
   save_audio: "on",
   voice_donation: "off",
-  learn_words: "on",
+  dictionary_learning: "on",
   theme: (query.get("theme") as Settings["theme"] | null) ?? "system",
   mic_device: "",
   hotkey: "vk:20",
@@ -108,6 +110,14 @@ let sessions: Session[] = query.has("empty")
       },
     ];
 
+// `?waiting` has words Yozma learned while the dictionary was full.
+let waiting: LearnedWord[] = query.has("waiting")
+  ? [
+      { term: "Clarion", heard: "klarion", newWord: true },
+      { term: "Şohruh", heard: "Shoxruh", newWord: true },
+    ]
+  : [];
+
 let dictionary: DictionaryWord[] = query.has("words")
   ? [
       { term: "Samir", soundsLike: [], source: "user" },
@@ -126,8 +136,26 @@ let snippets: Snippet[] = query.has("words") ? [{ id: 1, trigger: "manzilim", bo
 
 let notes: Note[] = query.has("words")
   ? [
-      { id: 2, body: "Ertangi uchrashuv uchun: narxlar jadvali, Mac versiyasi, yangi bannerlar.", createdAt: Date.now() - 3_600_000, updatedAt: Date.now() - 3_600_000 },
-      { id: 1, body: "Kitob gʻoyasi\nOʻzbek tilida ovoz bilan yozish haqida qisqa qoʻllanma.", createdAt: Date.now() - 86_400_000 * 2, updatedAt: Date.now() - 86_400_000 * 2 },
+      {
+        id: 2,
+        body: "Ertangi uchrashuv uchun: narxlar jadvali, Mac versiyasi, yangi bannerlar.",
+        createdAt: Date.now() - 3_600_000,
+        updatedAt: Date.now() - 3_600_000,
+        remindAt: Date.now() + 18 * 3_600_000,
+        repeat: null,
+        done: false,
+        pinned: true,
+      },
+      {
+        id: 1,
+        body: "Kitob gʻoyasi\nOʻzbek tilida ovoz bilan yozish haqida qisqa qoʻllanma.",
+        createdAt: Date.now() - 86_400_000 * 2,
+        updatedAt: Date.now() - 86_400_000 * 2,
+        remindAt: null,
+        repeat: null,
+        done: false,
+        pinned: false,
+      },
     ]
   : [];
 
@@ -186,6 +214,16 @@ if (query.has("out")) {
 if (query.has("dictfull")) Object.assign(profile, { dictionaryWords: 3 });
 // `?files=plus` has files with 4 hours left, `?files=free` the page locked, `?files=fail` a part failing.
 const files = query.get("files");
+// The Files page's history: `?files=plus` starts with two, `?filehistory=none` with none.
+let fileItems: FileHistoryItem[] =
+  query.get("filehistory") === "none"
+    ? []
+    : [
+        { id: 2, name: "ovozli xabar.ogg", seconds: 75, createdAt: Date.now() - 3 * 3600 * 1000, text: "Salom, ertaga soat önda uçraşamizmi? Hujjatlarni ham olib kel." },
+        { id: 1, name: "majlis 12-dekabr.m4a", seconds: 1860, createdAt: Date.now() - 2 * 86_400_000, text: "Bugungi majlisda uç masala körildi: narxlar, reklama va yangi versiya." },
+      ];
+// `?opened` has a voice message waiting, as if opened with Yozma from Telegram Desktop's folder.
+let opened: string | null = query.has("opened") ? "C:\\Users\\Sinov\\Downloads\\Telegram Desktop\\audio_1.ogg" : null;
 if (files !== null) Object.assign(profile, { files: files !== "free", fileSecondsLeft: files === "free" ? 0 : 4 * 3600 });
 // `?sync=on` shows the history sync on with a device waiting, `?sync=waiting` this computer
 // waiting, `?sync=off` off, `?sync=free` locked to Plus and Pro.
@@ -214,6 +252,10 @@ mockIPC((command, args) => {
       return toneWav();
     case "export_session_audio":
       return "C:\\Users\\Sinov\\Downloads\\Yozma.wav";
+    case "save_text_file":
+      return "C:\\Users\\Sinov\\Downloads\\Yozma.txt";
+    case "cancel_subscription":
+      return undefined;
     case "delete_session":
       sessions = sessions.filter((session) => session.id !== (args as { id: string }).id);
       return undefined;
@@ -285,13 +327,33 @@ mockIPC((command, args) => {
       return undefined;
     case "dictionary_import":
       return (args as { words: unknown[] }).words.length;
+    case "dictionary_unlearn": {
+      const { term } = args as { term: string; heard: string };
+      const before = dictionary.length;
+      dictionary = dictionary.filter((word) => !(word.term === term && word.source === "learned"));
+      return dictionary.length < before;
+    }
+    case "dictionary_waiting":
+      return waiting;
+    case "dictionary_accept_waiting": {
+      const { term, heard } = args as { term: string; heard: string };
+      if (profile.dictionaryWords != null && dictionary.filter((word) => word.source !== "seed").length >= profile.dictionaryWords) {
+        throw new Error("DICTIONARY_FULL");
+      }
+      waiting = waiting.filter((word) => word.term !== term);
+      dictionary = [{ term, soundsLike: heard ? [heard] : [], source: "learned" }, ...dictionary];
+      return true;
+    }
+    case "dictionary_dismiss_waiting":
+      waiting = waiting.filter((word) => word.term !== (args as { term: string }).term);
+      return undefined;
     case "notes_list":
       return notes;
     case "note_save": {
       const { id, body } = args as { id: number | null; body: string };
       const now = Date.now();
       if (id === null) {
-        const fresh = { id: notes.reduce((top, note) => Math.max(top, note.id), 0) + 1, body, createdAt: now, updatedAt: now };
+        const fresh: Note = { id: notes.reduce((top, note) => Math.max(top, note.id), 0) + 1, body, createdAt: now, updatedAt: now, remindAt: null, repeat: null, done: false, pinned: false };
         notes = [fresh, ...notes];
         return fresh.id;
       }
@@ -301,6 +363,26 @@ mockIPC((command, args) => {
     case "note_delete":
       notes = notes.filter((note) => note.id !== (args as { id: number }).id);
       return undefined;
+    case "note_set_meta": {
+      const { id, ...meta } = args as unknown as { id: number } & NoteMeta;
+      notes = notes.map((note) => (note.id === id ? { ...note, ...meta, repeat: meta.remindAt === null ? null : meta.repeat, updatedAt: Date.now() } : note));
+      notes = [...notes.filter((note) => note.pinned), ...notes.filter((note) => !note.pinned)];
+      return undefined;
+    }
+    case "note_spoken_time": {
+      // The core reads many ways of saying it; the preview knows two, enough to see the offer.
+      const { text, now } = args as { text: string; now: { year: number; month: number; day: number; hour: number; minute: number } };
+      const tomorrow = /ertaga|tomorrow|завтра/i.test(text);
+      const hour = /soat (\d{1,2})|at (\d{1,2})|в (\d{1,2})/i.exec(text);
+      if (!tomorrow && !hour) return null;
+      const day = new Date(now.year, now.month - 1, now.day + (tomorrow ? 1 : 0), hour ? Number(hour[1] ?? hour[2] ?? hour[3]) : 9, 0);
+      return {
+        at: { year: day.getFullYear(), month: day.getMonth() + 1, day: day.getDate(), hour: day.getHours(), minute: 0 },
+        repeat: /har kuni|every day|каждый день/i.test(text) ? "daily" : null,
+      };
+    }
+    case "take_reminded_note":
+      return null;
     case "open_sales_chat":
     case "open_try_place":
       return undefined;
@@ -317,6 +399,7 @@ mockIPC((command, args) => {
         { key: "polish", name: "", custom: false, digit: 1, prompt: "" },
         { key: "formal", name: "", custom: false, digit: 2, prompt: "" },
         { key: "script", name: "", custom: false, digit: 3, prompt: "" },
+        { key: "alphabet", name: "", custom: false, digit: 4, prompt: "" },
       ] satisfies Transform[];
     case "transform_save":
     case "transform_delete":
@@ -403,9 +486,27 @@ mockIPC((command, args) => {
       return new Promise((resolve, reject) =>
         setTimeout(() => {
           if (files === "fail") reject({ code: "offline", text: "Assalomu alaykum, bugungi uçraşuv", seconds: 0, left: 0 });
-          else resolve({ text: "Assalomu alaykum. Bugungi uçraşuvda yangi tariflarni muhokama qildik.", seconds: 42, secondsLeft: 4 * 3600 - 42 });
+          else {
+            const text = "Assalomu alaykum. Bugungi uçraşuvda yangi tariflarni muhokama qildik.";
+            const id = (fileItems[0]?.id ?? 0) + 1;
+            fileItems = [{ id, name: "uçraşuv.ogg", seconds: 42, createdAt: Date.now(), text }, ...fileItems];
+            resolve({ text, seconds: 42, secondsLeft: 4 * 3600 - 42, historyId: id });
+          }
         }, 1500),
       );
+    case "file_history":
+      return fileItems;
+    case "delete_file_history_item":
+      fileItems = fileItems.filter((item) => item.id !== (args as { id: number }).id);
+      return undefined;
+    case "clear_file_history":
+      fileItems = [];
+      return undefined;
+    case "take_opened_file": {
+      const path = opened;
+      opened = null;
+      return path;
+    }
     case "history_sync":
       if (sync === null) throw "signed_out";
       return {

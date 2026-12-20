@@ -4,10 +4,11 @@
 //!
 //! Snippets and notes stay sealed on disk as before; they are opened only to be sent.
 
-use crate::{MAX_TRANSFORM_NAME_CHARS, MAX_TRANSFORM_PROMPT_CHARS, NOTE_KIND, SNIPPET_KIND, Store, get_setting};
+use crate::{MAX_TRANSFORM_NAME_CHARS, MAX_TRANSFORM_PROMPT_CHARS, NOTE_KIND, SNIPPET_KIND, Store, get_setting, note_meta, now_ms};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use yozma_core::library::{LibraryCursor, LibraryData, LibraryItem, LibraryKind, LibraryStore, RemoteStat, StatKind, StatRow};
-use yozma_core::transforms::{builtin_transforms, is_builtin, is_valid_digit};
+use yozma_core::transforms::{digit_reserved, is_builtin, is_valid_digit};
+use yozma_text::Repeat;
 
 pub(crate) const SNIPPET: &str = "snippet";
 pub(crate) const NOTE: &str = "note";
@@ -139,7 +140,7 @@ impl Store {
                 )?;
                 unbury(transaction, SNIPPET, id)?;
             }
-            (LibraryKind::Note, Some(LibraryData::Note { body, created_at })) => {
+            (LibraryKind::Note, Some(LibraryData::Note { body, created_at, meta })) => {
                 let Some(sealer) = self.sealer.as_deref() else {
                     return Ok(false);
                 };
@@ -152,6 +153,17 @@ impl Store {
                     transaction.execute(
                         "INSERT INTO note (body, created_at, updated_at, uid, dirty) VALUES (?1, ?2, ?3, ?4, 0)",
                         params![sealed, created_at, at, id],
+                    )?;
+                }
+                // From a version that knew only the words, the reminder here stays as it is.
+                if let Some(meta) = meta {
+                    // A reminder already due when it gets here was another device's to show.
+                    let remind_at = meta.remind_at.filter(|at| *at >= 0);
+                    transaction.execute(
+                        "UPDATE note SET remind_at = ?1, repeat = ?2, done = ?3, pinned = ?4,
+                             notified_at = CASE WHEN remind_at IS ?1 THEN notified_at WHEN ?1 <= ?6 THEN ?1 ELSE NULL END
+                         WHERE uid = ?5",
+                        params![remind_at, remind_at.and(meta.repeat).map(Repeat::as_str), meta.done, meta.pinned, id, now_ms() as i64],
                     )?;
                 }
                 unbury(transaction, NOTE, id)?;
@@ -172,9 +184,7 @@ impl Store {
                     return Ok(false);
                 }
                 // A digit taken here by another transform stays with that one: this one comes without.
-                let digit = digit.filter(|digit| {
-                    is_valid_digit(*digit) && !builtin_transforms().iter().any(|transform| transform.digit == Some(*digit))
-                });
+                let digit = digit.filter(|digit| is_valid_digit(*digit) && !digit_reserved(*digit));
                 let taken = match digit {
                     Some(digit) => transaction
                         .query_row("SELECT 1 FROM transform WHERE digit = ?1 AND key != ?2", params![digit, id], |_| Ok(()))
@@ -258,18 +268,21 @@ impl Store {
                     });
                 }
             }
-            let mut statement = reader.prepare("SELECT uid, body, created_at, updated_at FROM note WHERE dirty = 1 AND uid IS NOT NULL")?;
+            let mut statement = reader.prepare(
+                "SELECT uid, body, created_at, updated_at, remind_at, repeat, done, pinned FROM note WHERE dirty = 1 AND uid IS NOT NULL",
+            )?;
             let rows = statement.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?))
+                let meta = note_meta(row, 4)?;
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?, meta))
             })?;
             for row in rows {
-                let (uid, stored, created_at, updated_at) = row?;
+                let (uid, stored, created_at, updated_at, meta) = row?;
                 if let Some(body) = sealer.open(&stored, &created_at.to_string(), NOTE_KIND) {
                     items.push(LibraryItem {
                         kind: LibraryKind::Note,
                         id: uid,
                         updated_at,
-                        data: Some(LibraryData::Note { body, created_at }),
+                        data: Some(LibraryData::Note { body, created_at, meta: Some(meta) }),
                     });
                 }
             }
@@ -507,6 +520,8 @@ fn put_aside(transaction: &Transaction, account: &str) -> rusqlite::Result<()> {
         params![account],
     )?;
     transaction.execute(&format!("DELETE FROM dictionary_entry WHERE {OWN_TERMS}"), [])?;
+    // Fixes counted on the way to being learned were this person's, and go with nobody.
+    transaction.execute("DELETE FROM learn_candidate", [])?;
     // A starting word someone changed or deleted is back as it starts.
     crate::insert_seed(transaction)?;
     transaction.execute(
@@ -516,8 +531,8 @@ fn put_aside(transaction: &Transaction, account: &str) -> rusqlite::Result<()> {
     )?;
     transaction.execute("DELETE FROM snippet", [])?;
     transaction.execute(
-        "INSERT INTO stash_note (account, uid, body, created_at, updated_at, dirty)
-         SELECT ?1, uid, body, created_at, updated_at, dirty FROM note",
+        "INSERT INTO stash_note (account, uid, body, created_at, updated_at, dirty, remind_at, repeat, done, pinned, notified_at)
+         SELECT ?1, uid, body, created_at, updated_at, dirty, remind_at, repeat, done, pinned, notified_at FROM note",
         params![account],
     )?;
     transaction.execute("DELETE FROM note", [])?;
@@ -583,8 +598,9 @@ fn bring_back(transaction: &Transaction, account: &str) -> rusqlite::Result<()> 
         params![account],
     )?;
     transaction.execute(
-        "INSERT INTO note (body, created_at, updated_at, uid, dirty)
-         SELECT body, created_at, updated_at, uid, dirty FROM stash_note WHERE account = ?1 ORDER BY created_at",
+        "INSERT INTO note (body, created_at, updated_at, uid, dirty, remind_at, repeat, done, pinned, notified_at)
+         SELECT body, created_at, updated_at, uid, dirty, remind_at, repeat, done, pinned, notified_at FROM stash_note
+         WHERE account = ?1 ORDER BY created_at",
         params![account],
     )?;
     transaction.execute(
@@ -727,6 +743,7 @@ mod tests {
     use crate::TextKey;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use yozma_core::library::NoteMeta;
     use yozma_core::ports::SessionStore;
 
     fn store() -> Store {
@@ -781,6 +798,50 @@ mod tests {
     }
 
     #[test]
+    fn a_reminder_travels_and_an_older_version_leaves_it_alone() {
+        let store = store();
+        let note = store.save_note(None, "dars").unwrap();
+        let meta = NoteMeta { remind_at: Some(i64::MAX / 2), repeat: Some(Repeat::Weekly), done: false, pinned: true };
+        store.set_note_meta(note, meta).unwrap();
+        let sent = store.pending(10).into_iter().find(|item| item.kind == LibraryKind::Note).unwrap();
+        assert!(matches!(&sent.data, Some(LibraryData::Note { meta: Some(sent_meta), .. }) if *sent_meta == meta));
+
+        // The words changed on an older version: the reminder here stays.
+        let older = LibraryItem {
+            updated_at: sent.updated_at + 1,
+            data: Some(LibraryData::Note { body: "dars 2".into(), created_at: 5, meta: None }),
+            ..sent.clone()
+        };
+        store.apply(&[older]).unwrap();
+        let row = store.note_rows().unwrap().into_iter().find(|row| row.id == note).unwrap();
+        assert_eq!((row.body.as_str(), row.meta), ("dars 2", meta));
+
+        // Ticked off elsewhere.
+        let done = NoteMeta { done: true, ..meta };
+        let newer = LibraryItem {
+            updated_at: sent.updated_at + 2,
+            data: Some(LibraryData::Note { body: "dars 2".into(), created_at: 5, meta: Some(done) }),
+            ..sent.clone()
+        };
+        store.apply(&[newer]).unwrap();
+        assert_eq!(store.note_rows().unwrap()[0].meta, done);
+
+        // A reminder already due when it arrives was another device's to show.
+        let past = LibraryItem {
+            id: "8f14e45f-ceea-467a-9b36-333333333333".into(),
+            updated_at: 10,
+            data: Some(LibraryData::Note {
+                body: "eski".into(),
+                created_at: 5,
+                meta: Some(NoteMeta { remind_at: Some(1_000), ..NoteMeta::default() }),
+            }),
+            ..sent
+        };
+        store.apply(&[past]).unwrap();
+        assert!(store.due_reminders(i64::MAX).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_change_made_while_sending_is_sent_again() {
         let store = store();
         store.add_term("Payme", &[]).unwrap();
@@ -820,7 +881,7 @@ mod tests {
     #[test]
     fn deletes_travel_both_ways() {
         let store = store();
-        let note = LibraryData::Note { body: "eslatma".into(), created_at: 5 };
+        let note = LibraryData::Note { body: "eslatma".into(), created_at: 5, meta: None };
         store
             .apply(&[
                 snippet("manzil", "Chilonzor", 10),
@@ -924,17 +985,17 @@ mod tests {
     #[test]
     fn own_transforms_travel_and_a_taken_digit_stays_with_the_one_here() {
         let store = store();
-        store.save_transform(None, "Mening", Some(4), "Rasmiyroq").unwrap();
+        store.save_transform(None, "Mening", Some(5), "Rasmiyroq").unwrap();
         let mine = own_transforms(&store)[0].0.clone();
         let pending = store.pending(10);
         assert_eq!(ids(&pending), vec![(LibraryKind::Transform, mine.clone(), true)]);
         store.mark_sent(&pending);
 
         // From another device, wanting the same digit: it arrives, without the digit.
-        store.apply(&[transform("custom-9", Some(4), 5)]).unwrap();
+        store.apply(&[transform("custom-9", Some(5), 5)]).unwrap();
         let mut transforms = own_transforms(&store);
         transforms.sort();
-        assert_eq!(transforms, vec![(mine.clone(), Some(4)), ("custom-9".to_string(), None)]);
+        assert_eq!(transforms, vec![(mine.clone(), Some(5)), ("custom-9".to_string(), None)]);
         assert!(store.pending(10).is_empty(), "what came from the account is not sent back");
 
         // A built-in key from elsewhere is never taken.
@@ -1023,7 +1084,7 @@ mod tests {
         store.add_term("Payme", &["peymi".into()]).unwrap();
         store.save_snippet(None, "manzil", "Toshkent").unwrap();
         store.save_note(None, "A eslatmasi").unwrap();
-        store.save_transform(None, "Qisqa", Some(4), "Qisqaroq qil").unwrap();
+        store.save_transform(None, "Qisqa", Some(5), "Qisqaroq qil").unwrap();
         let a_transform = own_transforms(&store)[0].0.clone();
         store.set_setting("transform_auto", &a_transform).unwrap();
         store.set_setting("script", "cyrillic").unwrap();
@@ -1058,7 +1119,7 @@ mod tests {
         assert_eq!(own_words(&store), vec!["Payme".to_string()]);
         assert_eq!(store.snippet_rows().unwrap()[0].body, "Toshkent");
         assert_eq!(store.note_rows().unwrap()[0].body, "A eslatmasi");
-        assert_eq!(own_transforms(&store), vec![(a_transform.clone(), Some(4))]);
+        assert_eq!(own_transforms(&store), vec![(a_transform.clone(), Some(5))]);
         assert_eq!(store.hub_setting("transform_auto").unwrap(), Some(a_transform));
         assert_eq!(SessionStore::settings(&store).script, yozma_text::Script::Cyrillic);
         assert_eq!(ids(&store.pending(100)), unsent, "what A had not sent yet is still waiting to go to A");

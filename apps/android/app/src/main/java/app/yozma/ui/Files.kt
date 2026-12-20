@@ -6,16 +6,29 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.yozma.R
+import app.yozma.core.FileHistoryItem
 
 /** 75 → "1:15", 3725 → "1:02:05": how far into a file the reading is. */
 fun clock(seconds: Long): String {
@@ -28,6 +41,15 @@ fun clock(seconds: Long): String {
 
 /** Whole minutes, rounded up, so a few seconds left never read as none. */
 fun minutesUp(seconds: Long): Long = (seconds.coerceAtLeast(0) + 59) / 60
+
+/** Whether a kept file fits what was typed in the search: its name or its text, any case. */
+fun fileMatches(name: String, text: String, query: String): Boolean {
+    val wanted = query.trim()
+    return wanted.isEmpty() || name.contains(wanted, ignoreCase = true) || text.contains(wanted, ignoreCase = true)
+}
+
+/** What a kept file is called: its own name, or "Voice message" when the sharing app gave none. */
+fun fileTitle(name: String): String = name.trim().ifEmpty { t("files.untitled") }
 
 /** What to say when a file did not become text. A stop the person asked for says nothing. */
 fun fileMessage(failed: FileStage.Failed): String? = when (failed.code) {
@@ -47,7 +69,8 @@ fun fileMessage(failed: FileStage.Failed): String? = when (failed.code) {
 /**
  * Files and voice messages to text, Plus and Pro. A file comes from the picker here, or from
  * another app's share sheet: in Telegram, a voice message's Share, then Yozma. The phone decodes
- * it, the core cuts it into parts of at most five minutes and sends them. Nothing is kept.
+ * it, the core cuts it into parts of at most five minutes and sends them. The audio is not kept;
+ * the text is, in the history under the card, for as long as the privacy setting keeps dictations.
  */
 @Composable
 fun FilesTab(state: AppState, actions: Actions) {
@@ -100,7 +123,103 @@ fun FilesTab(state: AppState, actions: Actions) {
             is FileStage.Failed -> if (stage.text.isNotBlank()) Result(stage.text, partial = true, state, actions) else Pick(actions)
             FileStage.Idle -> Pick(actions)
         }
+        FileHistory(state, actions)
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** The files turned into text before, by day, newest first, with a search once there are any. */
+@Composable
+private fun FileHistory(state: AppState, actions: Actions) {
+    val files = state.library.files
+    var query by rememberSaveable { mutableStateOf("") }
+    var confirmClear by remember { mutableStateOf(false) }
+    val shown = files.filter { fileMatches(it.name, it.text, query) }
+
+    Spacer(Modifier.height(20.dp))
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(t("files.history"), style = Yozma.Heading, modifier = Modifier.weight(1f))
+        if (files.isNotEmpty()) SmallAction(t("confirm.clear.action")) { confirmClear = true }
+    }
+    if (files.isEmpty()) {
+        CardBox(Modifier.padding(top = 8.dp)) {
+            Text(if (state.library.retention == "never") t("files.historyOff") else t("files.historyEmpty"), style = Yozma.Small)
+        }
+        return
+    }
+    OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        placeholder = { Text(t("files.search"), style = Yozma.Small) },
+        textStyle = Yozma.Body,
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Yozma.Green,
+            unfocusedBorderColor = Yozma.LineStrong,
+            cursorColor = Yozma.Green,
+            focusedContainerColor = Yozma.Paper,
+            unfocusedContainerColor = Yozma.Paper,
+        ),
+    )
+    if (shown.isEmpty()) {
+        Text(t("files.noMatch"), style = Yozma.Small, modifier = Modifier.padding(start = 4.dp, top = 14.dp))
+    }
+    shown.groupBy { I18n.day(it.createdAtMs.toLong()) }.forEach { (day, items) ->
+        Text(day.uppercase(), style = Yozma.Overline, modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 8.dp))
+        items.forEach { item -> FileHistoryRow(item, state, actions) }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            containerColor = Yozma.Paper,
+            title = { Text(t("files.clear.title"), style = Yozma.Heading) },
+            text = { Text(t("files.clear.body"), style = Yozma.Body) },
+            confirmButton = {
+                Text(
+                    t("confirm.clear.action"),
+                    style = Yozma.Label.copy(color = Yozma.Green),
+                    modifier = Modifier.clickable {
+                        actions.clearFileHistory()
+                        confirmClear = false
+                    }.padding(12.dp),
+                )
+            },
+            dismissButton = {
+                Text(t("common.cancel"), style = Yozma.Label.copy(color = Yozma.Muted), modifier = Modifier.clickable { confirmClear = false }.padding(12.dp))
+            },
+        )
+    }
+}
+
+/** One kept file: a few lines of its text, opened whole with a tap. */
+@Composable
+private fun FileHistoryRow(item: FileHistoryItem, state: AppState, actions: Actions) {
+    var open by remember(item.id) { mutableStateOf(false) }
+    CardBox(Modifier.padding(bottom = 10.dp), padding = 16.dp) {
+        Text(fileTitle(item.name), style = Yozma.Label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(4.dp))
+        if (open) {
+            SelectionContainer { Text(item.text, style = Yozma.Body, modifier = Modifier.clickable { open = false }) }
+        } else {
+            Text(item.text, style = Yozma.Body, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { open = true })
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${timeOfDay(item.createdAtMs.toLong())} · ${clock(item.seconds.toLong())}",
+                style = Yozma.Small.copy(color = Yozma.Faint),
+                modifier = Modifier.weight(1f),
+            )
+            SmallAction(t("files.copy")) {
+                actions.copy(item.text)
+                state.toast = t("files.copied")
+            }
+            SmallAction(t("files.share")) { actions.shareText(item.text) }
+            SmallAction(t("common.delete")) { actions.deleteFileHistoryItem(item.id) }
+        }
     }
 }
 

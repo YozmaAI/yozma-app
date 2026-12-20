@@ -2,4 +2,10 @@
 <resources>
     <string name="app_name">Yozma</string>
     <string name="a11y_description">Yozma aytgan matningizni kursor turgan maydonga yozadi. Faqat faol matn maydonini ko\'radi, parol maydonlarida ishlamaydi.</string>
+    <!-- The keyboard and its languages, as Android lists them. Each language in its own words. -->
+    <string name="keyboard_name">Yozma klaviaturasi</string>
+    <string name="subtype_uz_latn">Özbekça (lotin)</string>
+    <string name="subtype_uz_cyrl">Ўзбекча (кирилл)</string>
+    <string name="subtype_ru">Русский</string>
+    <string name="subtype_en">English</string>
 </resources>

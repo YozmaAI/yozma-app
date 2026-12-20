@@ -11,6 +11,17 @@ export function checkoutOptions(profile: PaymentFlags): readonly Checkout[] {
   return profile.paymentsEnabled ? ["payme", "click"] : ["telegram"];
 }
 
+/** What can be bought now. Never a smaller plan over a bigger one: its month would only wait behind it. */
+export function payable(plan: string): PaidPlan[] {
+  if (plan === "free" || plan === "plus") return ["plus", "pro"];
+  return plan === "pro" ? ["pro"] : [];
+}
+
+/** The current plan is extended, never bought a second time; any other plan is bought. */
+export function buyLabel(current: string, plan: PaidPlan): "billing.renew" | "billing.buy" {
+  return current === plan ? "billing.renew" : "billing.buy";
+}
+
 export function needsUpgradeConfirmation(current: string, plan: PaidPlan): boolean {
   return current === "plus" && plan === "pro";
 }

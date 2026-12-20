@@ -142,6 +142,8 @@ async fn learn_the_tier(cloud: Arc<Cloud>) {
 }
 
 type Listener = Box<dyn Fn() + Send + Sync>;
+/// Told the path of an audio file the system asked Yozma to open, from a second process.
+type FileListener = Box<dyn Fn(std::path::PathBuf) + Send + Sync>;
 
 /// Everything about being signed in. Only exists when dictation goes through the backend.
 pub struct CloudLink {
@@ -151,6 +153,7 @@ pub struct CloudLink {
     runtime: Handle,
     login_problem: Arc<Mutex<Option<&'static str>>>,
     on_login_finished: Arc<Mutex<Option<Listener>>>,
+    on_file_opened: Arc<Mutex<Option<FileListener>>>,
     /// The words, snippets, notes and settings that follow the account.
     library: LibrarySync,
     /// The dictation history on the account's other devices, sealed there. Plus and Pro.
@@ -178,17 +181,37 @@ impl CloudLink {
             runtime: runtime.clone(),
             login_problem: Arc::new(Mutex::new(None)),
             on_login_finished: Arc::new(Mutex::new(None)),
+            on_file_opened: Arc::new(Mutex::new(None)),
             library,
             history,
         };
         runtime.spawn(report_usage_forever(link.cloud.clone(), Arc::new(StoreOutbox(store))));
         runtime.spawn(learn_the_tier(link.cloud.clone()));
 
-        let (cloud, problem, listener, library) =
-            (link.cloud.clone(), link.login_problem.clone(), link.on_login_finished.clone(), link.library.clone());
+        let (cloud, problem, listener, library, files) = (
+            link.cloud.clone(),
+            link.login_problem.clone(),
+            link.on_login_finished.clone(),
+            link.library.clone(),
+            link.on_file_opened.clone(),
+        );
         listen_for_links(&runtime, move |deep_link| {
-            let (cloud, problem, listener, library) = (cloud.clone(), problem.clone(), listener.clone(), library.clone());
+            let (cloud, problem, listener, library, files) =
+                (cloud.clone(), problem.clone(), listener.clone(), library.clone(), files.clone());
             async move {
+                // "Open with → Yozma" while Yozma runs. Never a link: no link starts like this.
+                if deep_link.starts_with(yozma_files::opened::MESSAGE_PREFIX) {
+                    match yozma_files::opened::file_in_message(&deep_link) {
+                        Some(path) => {
+                            if let Some(on_file) = files.lock().unwrap().as_ref() {
+                                on_file(path);
+                            }
+                        }
+                        // The path is not logged: it can name the person.
+                        None => log::warn!("a file Yozma does not open was handed over"),
+                    }
+                    return;
+                }
                 if deep_link == OPEN_HUB_LINK {
                     if let Some(listener) = listener.lock().unwrap().as_ref() {
                         listener();
@@ -233,6 +256,11 @@ impl CloudLink {
     /// Called when the browser part of a login is over, however it went.
     pub fn on_login_finished(&self, listener: impl Fn() + Send + Sync + 'static) {
         *self.on_login_finished.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    /// Called with each audio file another Yozma process was started to open ("Open with").
+    pub fn on_file_opened(&self, listener: impl Fn(std::path::PathBuf) + Send + Sync + 'static) {
+        *self.on_file_opened.lock().unwrap() = Some(Box::new(listener));
     }
 
     /// Opens the default browser on the provider's sign-in page.
@@ -397,6 +425,11 @@ impl CloudLink {
     pub async fn payment_url(&self, plan: String, provider: String) -> Result<String, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
         self.runtime.spawn(async move { cloud.payment_url(&plan, &provider).await }).await.expect("the payment request panicked")
+    }
+
+    pub async fn cancel_subscription(&self) -> Result<Option<yozma_cloud::Subscription>, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.cancel_subscription().await }).await.expect("the cancel request panicked")
     }
 
     pub async fn redeem_promo(&self, code: String) -> Result<Account, yozma_cloud::CloudError> {

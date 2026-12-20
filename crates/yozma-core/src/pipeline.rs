@@ -3,8 +3,8 @@
 
 use crate::settings::{Cleanup, Settings};
 use yozma_text::{
-    DictionaryEntry, Options, Script, Snippet, TextStyle, apply_dictionary, apply_snippets, apply_style, clean_up_light, clean_up_plain,
-    normalize_transcript, one_line,
+    ApostropheStyle, DictionaryEntry, Options, Script, Snippet, TextStyle, apply_dictionary, apply_snippets, apply_style, clean_up_light,
+    clean_up_plain, normalize_transcript, one_line,
 };
 
 /// What dictation is working with and where it is going.
@@ -90,6 +90,15 @@ pub fn in_other_script(text: &str, settings: &Settings, dictionary: &[Dictionary
     apply_dictionary(&normalize_transcript(text, options).text, dictionary, options)
 }
 
+/// Latin text in the other Uzbek alphabet: written with ö ğ ş ç, it goes to oʻ gʻ sh ch, and anything
+/// else goes to the 2026 letters. Cyrillic in it becomes Latin on the way. No model, so for everyone.
+pub fn in_other_latin(text: &str, settings: &Settings, dictionary: &[DictionaryEntry]) -> String {
+    let new_letters = text.chars().any(|ch| matches!(ch, 'ö' | 'ğ' | 'ş' | 'ç' | 'Ö' | 'Ğ' | 'Ş' | 'Ç'));
+    let apostrophe = if new_letters { ApostropheStyle::Official } else { ApostropheStyle::New };
+    let options = Options { script: Script::Latin, apostrophe, ..options(settings) };
+    apply_dictionary(&normalize_transcript(text, options).text, dictionary, options)
+}
+
 /// How many words differ between two versions of a text, counted once whichever way they moved.
 pub fn count_fixes(before: &str, after: &str) -> u32 {
     let mut left: Vec<String> = comparable_words(after);
@@ -149,7 +158,7 @@ fn is_list_mark(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yozma_text::{ApostropheStyle, TermKind};
+    use yozma_text::TermKind;
 
     fn entry(term: &str, sounds_like: &[&str]) -> DictionaryEntry {
         DictionaryEntry { term: term.into(), sounds_like: sounds_like.iter().map(ToString::to_string).collect(), kind: TermKind::User }
@@ -235,6 +244,18 @@ Samir"
         let plain = process("Bugun keldim.", context);
         assert_eq!(plain.final_text, "bugun keldim");
         assert!(!plain.snippet_fired);
+    }
+
+    #[test]
+    fn a_snippet_said_a_little_differently_still_fires_and_a_sentence_near_it_does_not() {
+        let settings = Settings::default();
+        let snippets = [Snippet { trigger: "ish manzilim".into(), body: "Amir Temur 1".into() }];
+        let context = Context { settings: &settings, dictionary: &[], snippets: &snippets, style: TextStyle::Casual, plain: false };
+        let said = process("ee ish manzilimni yozing", context);
+        assert!(said.snippet_fired);
+        assert_eq!(said.final_text, "Amir Temur 1");
+        let sentence = process("ish manzilimni keyin aytaman, hozir band", context);
+        assert!(!sentence.snippet_fired, "{}", sentence.final_text);
     }
 
     #[test]

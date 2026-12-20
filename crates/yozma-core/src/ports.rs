@@ -42,7 +42,7 @@ pub struct SttRequest {
     pub mode: SttMode,
     /// The broad kind of app the text goes to (`record::app_category`), never the program itself.
     pub app: Option<&'static str>,
-    /// Punctuation formality for Plus and Pro (`TextStyle::as_str`); none on Free.
+    /// Punctuation formality (`TextStyle::as_str`), on every plan. `None` asks for nothing.
     pub style: Option<&'static str>,
 }
 
@@ -95,7 +95,7 @@ pub trait SttSession: Send {
 pub struct PlanLimits {
     max_recording_ms: AtomicU64,
     clarion_first: AtomicBool,
-    /// Plus, Pro or Custom. Styles other than Formal are theirs; Free writes as it was said.
+    /// Plus, Pro or Custom: edits by a model (transforms, the own style) are theirs.
     paid: AtomicBool,
     /// The backend wants Uzbek as files from the start: its own model reads files only.
     file_first: AtomicBool,
@@ -106,6 +106,8 @@ pub struct PlanLimits {
     /// The person chose the cloud model in the settings. Kept here, beside the plan, because the
     /// speech routes are built once and ask before each dictation.
     cloud_chosen: AtomicBool,
+    /// This build hears on the device itself, so the cloud model hears only when chosen.
+    device_model: AtomicBool,
 }
 
 impl Default for PlanLimits {
@@ -118,6 +120,7 @@ impl Default for PlanLimits {
             live_text: AtomicBool::new(false),
             cloud_speech: AtomicBool::new(false),
             cloud_chosen: AtomicBool::new(false),
+            device_model: AtomicBool::new(false),
         }
     }
 }
@@ -179,6 +182,17 @@ impl PlanLimits {
     pub fn cloud_first(&self) -> bool {
         self.cloud_chosen.load(Ordering::Relaxed) && self.cloud_speech()
     }
+
+    /// Said once, by a build that found its model on the device.
+    pub fn set_device_model(&self, found: bool) {
+        self.device_model.store(found, Ordering::Relaxed);
+    }
+
+    /// A model in the cloud hears the dictation: the build has none on the device, or the cloud
+    /// model was chosen and the plan has it. Only then does the own style mean something.
+    pub fn cloud_hears(&self) -> bool {
+        !self.device_model.load(Ordering::Relaxed) || self.cloud_first()
+    }
 }
 
 pub trait SttProvider: Send + Sync {
@@ -206,6 +220,8 @@ pub enum Notice {
     Transformed,
     /// A transform was asked for with no text selected.
     NothingSelected,
+    /// A transform that needs a model was asked for on Free: it is for paid plans.
+    PaidTransform,
     /// The model could not edit the selected text. It stays as it was.
     TransformFailed,
     /// A new version has been downloaded and waits to be installed.

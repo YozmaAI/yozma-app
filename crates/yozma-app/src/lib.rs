@@ -31,6 +31,7 @@ pub use yozma_audio::input_device_names;
 pub use yozma_cloud::history::{HistorySync, HistorySyncError, TurnedOn};
 pub use yozma_cloud::{Account, CloudError, ErrorKind, LoginCheck, LoginProblem, Provider, Referral};
 pub use yozma_core::ports::BarAction;
+pub use yozma_store::LearnedWord;
 use yozma_store::Store;
 use yozma_stt::{
     EnvFile, GeminiFile, GeminiLive, LiveConfig, LocalKeyFile, LocalKeyTokens, MissingKey, TokenPool, find_env_file, network_runtime,
@@ -42,19 +43,33 @@ use yozma_win::hook::{HookControl, HookEvent, KeyboardHook};
 use yozma_win::system::SingleInstance;
 
 pub use yozma_files::decode::EXTENSIONS as FILE_EXTENSIONS;
+/// Audio files the system hands to Yozma ("Open with"), and how a second process passes one on.
+pub use yozma_files::opened as opened_files;
 pub use yozma_files::{FileError, Progress as FileProgress, ReadError as FileReadError};
-pub use yozma_store::{HistoryRow, Insights, LatencySummary, SnippetRow};
+pub use yozma_store::{FileTranscriptRow, HistoryRow, Insights, LatencySummary, SnippetRow};
 
 /// The same as dictation sends.
 const FILE_VOCABULARY: usize = 100;
 
 pub enum FileInput {
     Path(PathBuf),
-    /// Picked in the Hub and read there. The extension helps tell the format.
+    /// Picked in the Hub and read there. The extension helps tell the format; the name is the
+    /// file's own, for the Files page's history.
     Bytes {
         bytes: Vec<u8>,
         extension: String,
+        name: String,
     },
+}
+
+impl FileInput {
+    /// What the Files page's history calls it.
+    fn name(&self) -> String {
+        match self {
+            Self::Path(path) => path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            Self::Bytes { name, .. } => name.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +78,8 @@ pub struct FileDone {
     pub seconds: u64,
     /// The plan's file seconds after this one, when the backend said.
     pub seconds_left: Option<u64>,
+    /// Its place in the Files page's history. `None` when nothing is kept (see the retention).
+    pub history_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +220,7 @@ fn on_device_first(
         return (uzbek, russian);
     };
     let local = Arc::new(TinyAsr::new(source));
+    limits.set_device_model(true);
     let signed_in = cloud.clone();
     let plan = limits.clone();
     // Plus with the cloud model chosen: the backend first, this computer as its backup.
@@ -293,6 +311,8 @@ pub struct App {
     open_hub: HubOpener,
     /// Told when the account brought words, snippets, notes, transforms or settings.
     library_pulled: LibraryListener,
+    /// Told when a fix in a field taught the dictionary a word.
+    word_learned: learn::LearnedListener,
     wants_plans: Arc<AtomicBool>,
     _hook: KeyboardHook,
     _runtime: tokio::runtime::Runtime,
@@ -375,6 +395,7 @@ impl App {
         };
 
         let open_hub = HubOpener::default();
+        let word_learned = learn::LearnedListener::default();
         let wants_plans = Arc::new(AtomicBool::new(false));
         let donor = cloud.as_ref().map(CloudLink::donor);
         let deps = Deps {
@@ -388,7 +409,7 @@ impl App {
                 hook.control(),
                 open_hub.clone(),
                 wants_plans.clone(),
-                learn::Learner::new(store.clone(), sender.clone(), donor.clone()),
+                learn::Learner::new(store.clone(), sender.clone(), donor.clone(), word_learned.clone()),
             )),
             bar: Box::new(bar),
             store: Box::new(AnnouncingStore { store: store.clone(), engine: sender.clone(), donor }),
@@ -408,6 +429,7 @@ impl App {
             mic_choice,
             open_hub,
             library_pulled,
+            word_learned,
             wants_plans,
             _hook: hook,
             _runtime: runtime,
@@ -440,6 +462,11 @@ impl App {
     /// For the Hub to show what the account brought without being reopened.
     pub fn on_library_pulled(&self, listener: impl Fn() + Send + Sync + 'static) {
         *self.library_pulled.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    /// For the Hub's "Yozma learned" note, with its Undo (`Store::unlearn`).
+    pub fn on_word_learned(&self, listener: impl Fn(&[LearnedWord]) + Send + Sync + 'static) {
+        *self.word_learned.lock().unwrap() = Some(Box::new(listener));
     }
 
     /// Whether the bar asked for the plans since the Hub last looked. Asking clears it.
@@ -485,7 +512,7 @@ impl App {
 
     /// A file or voice message to text, Plus and Pro: the path of a dropped file, or the bytes of a
     /// picked one with its extension. The text goes through the same cleanup as a dictation and is
-    /// not kept in the history. Blocks while the parts go: call it from a thread of its own.
+    /// kept, sealed, in the Files page's own history for as long as the retention setting says. Blocks while the parts go: call it from a thread of its own.
     /// `seconds_left` is the plan's, from the account; the backend checks it again either way.
     pub fn transcribe_file(
         &self,
@@ -503,9 +530,10 @@ impl App {
             vocabulary: yozma_text::vocabulary(&dictionary, FILE_VOCABULARY),
             seconds_left,
         };
+        let name = file.name();
         let mut source: Box<dyn yozma_files::AudioSource> = match file {
             FileInput::Path(path) => Box::new(yozma_files::decode::FileSource::new(path)),
-            FileInput::Bytes { bytes, extension } => Box::new(yozma_files::decode::BytesSource::new(bytes, Some(extension))),
+            FileInput::Bytes { bytes, extension, .. } => Box::new(yozma_files::decode::BytesSource::new(bytes, Some(extension))),
         };
         let clean = |raw: &str| {
             let snippets = self.store.snippets();
@@ -519,11 +547,14 @@ impl App {
             yozma_core::pipeline::process(raw, context).final_text
         };
         match link.transcribe_file(source.as_mut(), &options, progress, cancel) {
-            Ok(done) => Ok(FileDone {
-                text: clean(&done.text),
-                seconds: done.seconds,
-                seconds_left: done.usage.and_then(|usage| usage.remaining_seconds),
-            }),
+            Ok(done) => {
+                let text = clean(&done.text);
+                let history_id = self.store.add_file_transcript(&name, done.seconds, &text).unwrap_or_else(|error| {
+                    log::warn!("could not keep a file's text in the history: {error}");
+                    None
+                });
+                Ok(FileDone { text, seconds: done.seconds, seconds_left: done.usage.and_then(|usage| usage.remaining_seconds), history_id })
+            }
             // What came back before the stop is still worth showing, cleaned up the same way.
             Err(FileError::Cancelled { text }) => Err(FileError::Cancelled { text: clean(&text) }),
             Err(FileError::Cloud { kind, text }) => Err(FileError::Cloud { kind, text: clean(&text) }),
