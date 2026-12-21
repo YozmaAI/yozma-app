@@ -493,6 +493,16 @@ private val TEXTS: Map<String, Array<String>> = mapOf(
         "Выключить можно здесь в любой момент. Тогда все отданные голоса удаляются.",
         "Turn it off here at any time. Then every voice you gave is deleted.",
     ),
+    "donate.setupLead" to arrayOf(
+        "Yozma özbekça nutqni yaxşiroq tuşunişi uçun ovozingiz bilan yordam bera olasiz. Bu ixtiyoriy.",
+        "Вы можете помочь Yozma лучше понимать узбекскую речь своим голосом. Это по желанию.",
+        "You can help Yozma understand Uzbek speech better with your voice. It is optional.",
+    ),
+    "donate.controlSetup" to arrayOf(
+        "„Hozir emas“ desangiz, heç narsa yiğilmaydi. Keyin Sozlamalarda istalgan vaqt yoqasiz yoki öçirasiz. Öçirganingizda berilgan ovozlarning hammasi öçiriladi.",
+        "Если выбрать «Не сейчас», ничего не собирается. Позже это можно в любой момент включить или выключить в настройках. При выключении все отданные голоса удаляются.",
+        "If you choose “Not now”, nothing is collected. You can turn it on or off in Settings at any time. Turning it off deletes every voice you gave.",
+    ),
     "donate.agree" to arrayOf("Roziman", "Согласен", "I agree"),
     "donate.failed" to arrayOf("Saqlanmadi. Internetni tekşirib, qayta urining.", "Не сохранилось. Проверьте интернет и попробуйте снова.", "Not saved. Check the internet and try again."),
     "notice.waitlistTitle" to arrayOf("Siz navbatdasiz", "Вы в очереди", "You're on the waitlist"),

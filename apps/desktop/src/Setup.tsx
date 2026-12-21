@@ -25,9 +25,11 @@ import {
   signOut,
   openLegalPage,
   recordSurvey,
+  setVoiceDonation,
 } from "./api";
 import { formatDecimal, formatNumber, wordsPerMinute } from "./format";
 import { LOCALES, LOCALE_NAMES, LocaleContext, type MessageKey, useT } from "./i18n";
+import { VOICE_CONSENT_VERSION } from "../../../packages/shared/src/plans";
 import { shortcutLabel } from "./shortcut";
 import {
   HEARD_LEVEL,
@@ -89,11 +91,13 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
   const [typedRate, setTyping] = useState<number | null>(null);
   const typing = typedRate ?? TYPICAL_TYPING_RATE;
 
-  const steps = useMemo(() => stepsFor(state?.available ?? true), [state?.available]);
-  const index = Math.max(steps.indexOf(step), 0);
   const keptLogin = state?.signedIn;
   const signIn = signInStatus(keptLogin, check);
   const profile = check?.status === "verified" ? check.account : null;
+  // Asked once here only while the server collects voices; the answer is kept, so it is not asked again.
+  const askVoice = profile?.voiceDonationEnabled === true && current.voice_donation !== "on";
+  const steps = useMemo(() => stepsFor(state?.available ?? true, askVoice || step === "voice"), [state?.available, askVoice, step]);
+  const index = Math.max(steps.indexOf(step), 0);
 
   // A build without a backend has no first step to wait on.
   useEffect(() => {
@@ -220,6 +224,7 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
       )}
       {step === "about" && <AboutStep nav={nav} onDone={() => go(1)} />}
       {step === "languages" && <LanguagesStep nav={nav} current={current} onChoose={onChoose} onNext={() => go(1)} />}
+      {step === "voice" && <VoiceStep nav={nav} onNext={() => go(1)} />}
       {step === "mic" && <MicStep nav={nav} current={current} onChoose={onChoose} heard={micHeard} onHeard={heard} onNext={() => go(1)} />}
       {step === "key" && <KeyStep nav={nav} current={current} onChoose={onChoose} onPressed={pressed} onLetGo={keyLetGo} onNext={() => go(1)} />}
       {step === "practice" && <PracticeStep nav={nav} next={next()} hotkey={current.hotkey} result={practice} onResult={setPractice} />}
@@ -465,6 +470,62 @@ function LanguagesStep({ nav, current, onChoose, onNext }: LanguagesStepProps) {
         </section>
         <p className="under-card" role="status">
           {hints ? " " : t("setup.langNone")}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The voice donation question, asked once. Nothing is collected unless "I agree" is pressed;
+ * "Not now" goes on with nothing sent, and the switch stays in Settings either way.
+ */
+function VoiceStep({ nav, onNext }: StepNav & { onNext: () => void }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(false);
+
+  const agree = async () => {
+    setBusy(true);
+    try {
+      await setVoiceDonation(true, VOICE_CONSENT_VERSION);
+      onNext();
+    } catch {
+      setProblem(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="setup-body ribbons">
+      <div className="center-screen">
+        {nav}
+        <h1>{t("donate.title")}</h1>
+        <p className="lead">{t("donate.setupLead")}</p>
+        <section className="float-card wide">
+          <ul className="donate-points">
+            <li>{t("donate.what")}</li>
+            <li>{t("donate.why")}</li>
+            <li>{t("donate.where")}</li>
+            <li>{t("donate.controlSetup")}</li>
+          </ul>
+          <p className="float-note">
+            <button type="button" className="btn link" onClick={() => void openLegalPage("privacy")}>
+              {t("setup.readPrivacy")}
+            </button>
+          </p>
+          <div className="float-actions">
+            <button type="button" className="btn outline" data-action="skip" disabled={busy} onClick={onNext}>
+              {t("donate.cancel")}
+            </button>
+            <button type="button" className="btn solid" data-action="next" disabled={busy} onClick={() => void agree()}>
+              {t("donate.agree")}
+            </button>
+          </div>
+        </section>
+        <p className="under-card" role="status">
+          {problem ? t("problem.donate") : " "}
         </p>
       </div>
     </div>

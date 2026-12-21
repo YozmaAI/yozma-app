@@ -414,7 +414,7 @@ class MainActivity : ComponentActivity(), Actions {
             core.setApostrophe(apostrophe)
         }) { result ->
             result.onFailure { Diag.log("Tillar saqlanmadi: ${it.javaClass.simpleName}") }
-            if (state.onboarded) reload() else goTo(Step.MICROPHONE)
+            if (state.onboarded) reload() else goTo(if (askVoiceInSetup()) Step.VOICE else Step.MICROPHONE)
         }
     }
 
@@ -496,6 +496,10 @@ class MainActivity : ComponentActivity(), Actions {
     override fun openDiagnostics() {
         startActivity(Intent(this, DiagnosticsActivity::class.java))
     }
+
+    /** Only a signed-in person, only while the server collects voices, and only if not already giving. */
+    private fun askVoiceInSetup(): Boolean =
+        state.signedIn && state.account?.voiceDonationEnabled == true && state.library.settings?.donateVoice != true
 
     override fun setVoiceDonation(granted: Boolean) {
         Core.run(this, { it.setVoiceDonation(granted, VOICE_CONSENT_VERSION) }) { result ->
@@ -799,6 +803,6 @@ class MainActivity : ComponentActivity(), Actions {
         private const val PENDING = "pending"
 
         /** Must match LEGAL_VERSION in packages/shared/src/plans.ts. */
-        const val LEGAL_VERSION = "2026-12-16"
+        const val LEGAL_VERSION = "2026-12-21"
     }
 }
