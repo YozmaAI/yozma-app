@@ -2,24 +2,24 @@ import type { LoginCheck, Settings } from "./api";
 import type { MessageKey } from "./i18n";
 
 /** The first-run steps, as data, so the order and the skipping can be tested without a window. */
-export type Step = "signIn" | "about" | "languages" | "mic" | "key" | "practice" | "handsFree" | "result" | "savings";
+export type Step = "signIn" | "about" | "languages" | "voice" | "mic" | "key" | "practice" | "handsFree" | "result" | "savings";
 
 /** The script (Latin or Cyrillic) is no longer asked here: it stays in Settings, with its usual default. */
-const ALL_STEPS: Step[] = ["signIn", "about", "languages", "mic", "key", "practice", "handsFree", "result", "savings"];
+const ALL_STEPS: Step[] = ["signIn", "about", "languages", "voice", "mic", "key", "practice", "handsFree", "result", "savings"];
 
 /**
- * A build without a backend has nothing to sign in to. The voice donation step from the plan stays
- * out while donations are switched off on the server: asking would promise something that cannot
- * happen, and it will join this list when they are switched on.
+ * A build without a backend has nothing to sign in to. The voice donation question is asked only
+ * while the server collects voices and the person does not already give theirs: asking otherwise
+ * would promise something that cannot happen.
  */
-export function stepsFor(backendAvailable: boolean): Step[] {
-  return ALL_STEPS.filter((step) => step !== "signIn" || backendAvailable);
+export function stepsFor(backendAvailable: boolean, askVoice = false): Step[] {
+  return ALL_STEPS.filter((step) => (step !== "signIn" || backendAvailable) && (step !== "voice" || (backendAvailable && askVoice)));
 }
 
 /** The strip along the top names a stage, not each step. */
 export const STAGES: { label: MessageKey; steps: Step[] }[] = [
   { label: "setup.stageSignIn", steps: ["signIn", "about"] },
-  { label: "setup.stageSetUp", steps: ["languages", "mic", "key"] },
+  { label: "setup.stageSetUp", steps: ["languages", "voice", "mic", "key"] },
   { label: "setup.stageLearn", steps: ["practice", "handsFree"] },
   { label: "setup.stageReady", steps: ["result", "savings"] },
 ];

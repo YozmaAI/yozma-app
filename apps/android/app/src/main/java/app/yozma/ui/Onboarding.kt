@@ -69,10 +69,11 @@ import app.yozma.R
  * The order setup goes in. Each step that waits on Android moves on by itself once it is granted.
  * Yozma's keyboard is the way in, and needs only the microphone. The steps after TRY are the
  * floating button's (drawing over apps, the accessibility service, the battery), asked only of one
- * who chooses the button instead, from the keyboard step or from Settings.
+ * who chooses the button instead, from the keyboard step or from Settings. VOICE asks once about
+ * donating voices, only to a signed-in person while the server collects them; "Not now" is the default.
  */
 enum class Step {
-    WELCOME, SIGN_IN, LANGUAGES, MICROPHONE, KEYBOARD, TRY, OVERLAY, DISCLOSURE, GUIDE, BATTERY;
+    WELCOME, SIGN_IN, LANGUAGES, VOICE, MICROPHONE, KEYBOARD, TRY, OVERLAY, DISCLOSURE, GUIDE, BATTERY;
 
     /** One of the floating button's own steps, which the progress bar does not count. */
     val advanced: Boolean get() = ordinal > TRY.ordinal
@@ -158,6 +159,7 @@ private fun Steps(step: Step, state: AppState, actions: Actions) {
         Step.WELCOME -> Welcome(actions)
         Step.SIGN_IN -> SignIn(state, actions)
         Step.LANGUAGES -> Languages(state, actions)
+        Step.VOICE -> VoiceStep(actions)
         Step.MICROPHONE -> Ask(
             title = t("mic.title"),
             body = t("mic.body"),
@@ -636,6 +638,49 @@ private fun Disclosure(actions: Actions) {
             PrimaryButton(t("a11y.agree")) { actions.goTo(Step.GUIDE) }
             Spacer(Modifier.height(12.dp))
             SecondaryButton(t("common.notNow")) { actions.goTo(Step.BATTERY) }
+        },
+    )
+}
+
+/**
+ * Asked once, during setup: the same words as the Settings dialog. Nothing is collected unless the
+ * person presses "I agree"; "Not now" is the default and the switch stays in Settings.
+ */
+@Composable
+private fun VoiceStep(actions: Actions) {
+    Page(
+        art = R.drawable.art_listen,
+        content = {
+            Spacer(Modifier.height(24.dp))
+            Text(t("donate.title"), style = Yozma.Title)
+            Spacer(Modifier.height(12.dp))
+            Text(t("donate.setupLead"), style = Yozma.Body.copy(color = Yozma.Muted))
+            Spacer(Modifier.height(16.dp))
+            CardBox {
+                Text(t("donate.what"), style = Yozma.Body)
+                Spacer(Modifier.height(10.dp))
+                Text(t("donate.why"), style = Yozma.Body)
+                Spacer(Modifier.height(10.dp))
+                Text(t("donate.where"), style = Yozma.Body)
+                Spacer(Modifier.height(10.dp))
+                Text(t("donate.phone"), style = Yozma.Body)
+                Spacer(Modifier.height(10.dp))
+                Text(t("donate.controlSetup"), style = Yozma.Body)
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    t("link.privacy"),
+                    style = Yozma.Label.copy(color = Yozma.Green),
+                    modifier = Modifier.clickable { actions.openUrl(PRIVACY) },
+                )
+            }
+        },
+        bottom = {
+            PrimaryButton(t("donate.agree")) {
+                actions.setVoiceDonation(true)
+                actions.goTo(Step.MICROPHONE)
+            }
+            Spacer(Modifier.height(12.dp))
+            SecondaryButton(t("common.notNow")) { actions.goTo(Step.MICROPHONE) }
         },
     )
 }

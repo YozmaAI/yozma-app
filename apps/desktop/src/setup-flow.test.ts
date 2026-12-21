@@ -31,6 +31,12 @@ describe("the steps", () => {
     expect(stepsFor(false)).not.toContain("signIn");
   });
 
+  it("ask about giving voices right after the languages, only while the server collects them", () => {
+    expect(stepsFor(true)).not.toContain("voice");
+    expect(stepsFor(true, true)).toEqual(["signIn", "about", "languages", "voice", "mic", "key", "practice", "handsFree", "result", "savings"]);
+    expect(stepsFor(false, true), "no backend, nobody to give to").not.toContain("voice");
+  });
+
   it("let only a login the backend has confirmed past signing in", () => {
     expect(canLeave("signIn", { signIn: "verified" })).toBe(true);
     for (const signIn of ["checking", "signedOut", "restricted", "noAnswer"] as const) {
@@ -60,7 +66,7 @@ describe("the steps", () => {
 });
 
 describe("the strip along the top", () => {
-  const steps = stepsFor(true);
+  const steps = stepsFor(true, true);
 
   it("has a stage for every step, in order, with none left out", () => {
     expect(STAGES.flatMap((stage) => stage.steps)).toEqual(steps);
