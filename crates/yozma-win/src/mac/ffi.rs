@@ -40,6 +40,10 @@ pub const K_CG_EVENT_SOURCE_STATE_HID: i32 = 1;
 pub const FLAG_SHIFT: u64 = 0x2_0000;
 pub const FLAG_OPTION: u64 = 0x8_0000;
 pub const FLAG_COMMAND: u64 = 0x10_0000;
+pub const FLAG_CONTROL: u64 = 0x4_0000;
+pub const FLAG_CAPS_LOCK: u64 = 0x1_0000;
+/// The device bit of the right Option key, beside the shared `FLAG_OPTION`.
+pub const FLAG_RIGHT_OPTION: u64 = 0x40;
 
 pub type EventTapCallback = unsafe extern "C" fn(*mut c_void, u32, CGEventRef, *mut c_void) -> CGEventRef;
 
@@ -61,6 +65,7 @@ unsafe extern "C" {
     pub fn CGEventSourceCreate(state: i32) -> CGEventSourceRef;
     pub fn CGEventCreateKeyboardEvent(source: CGEventSourceRef, key: u16, down: bool) -> CGEventRef;
     pub fn CGEventKeyboardSetUnicodeString(event: CGEventRef, length: usize, text: *const u16);
+    pub fn CGEventKeyboardGetUnicodeString(event: CGEventRef, max: usize, length: *mut usize, text: *mut u16);
     pub fn CGEventPost(tap: u32, event: CGEventRef);
 }
 

@@ -14,15 +14,25 @@ class LayoutsTest {
         chars(language).flatMap { listOf(it.text) + it.more }.toSet()
 
     @Test
-    fun uzbekLatinHasTheNewAlphabetOnItsOwnRowAndOnALongPress() {
+    fun uzbekLatinIsGboardsLayoutWithTheNewLetters() {
         val rows = Layouts.rows(KeyboardLanguage.UZ_LATN, Page.LETTERS)
-        assertTrue(rows.first().short)
-        assertEquals(listOf("ö", "ğ", "ş", "ç", "ʼ"), rows.first().keys.map { it.text })
+        assertFalse(rows.first().short)
+        assertEquals("qşertyuiopö".map { it.toString() }, rows[0].keys.map { it.text })
+        assertEquals("asdfghjklğʼ".map { it.toString() }, rows[1].keys.map { it.text })
+        assertEquals(listOf("", "z", "x", "ç", "v", "b", "n", "m", ""), rows[2].keys.map { it.text })
+        assertEquals(KeyKind.SHIFT, rows[2].keys.first().kind)
+        assertEquals(KeyKind.BACKSPACE, rows[2].keys.last().kind)
+        // The old letters stay a long press away, and the top row shows its digits.
+        assertEquals("w", rows[0].keys[1].more.first())
+        assertEquals("2", rows[0].keys[1].hint)
+        assertEquals("c", rows[2].keys[3].more.first())
+        // The letter rows are eleven keys wide; the third stretches shift and backspace to the edges.
+        for (row in rows.take(2)) assertEquals(11f, row.keys.sumOf { it.width.toDouble() }.toFloat() + 2 * row.inset)
+        assertEquals(0f, rows[2].inset)
         val more = chars(KeyboardLanguage.UZ_LATN).associate { it.text to it.more }
         assertEquals("ö", more.getValue("o").first())
         assertEquals("ğ", more.getValue("g").first())
         assertEquals("ş", more.getValue("s").first())
-        assertEquals("ç", more.getValue("c").first())
         // English has no extra row, but the letters are still a long press away.
         assertFalse(Layouts.rows(KeyboardLanguage.EN, Page.LETTERS).first().short)
         assertTrue(reachable(KeyboardLanguage.EN).containsAll(listOf("ö", "ğ", "ş", "ç")))
@@ -55,7 +65,8 @@ class LayoutsTest {
     @Test
     fun everyPageHasTheKeysToGetAround() {
         for (language in KeyboardLanguage.entries) {
-            for (page in Page.entries) {
+            // The emoji panel draws its own way back.
+            for (page in Page.entries.filter { it != Page.EMOJI && it != Page.CLIPBOARD }) {
                 val kinds = Layouts.rows(language, page).flatMap { it.keys }.map { it.kind }.toSet()
                 for (needed in listOf(KeyKind.BACKSPACE, KeyKind.ENTER, KeyKind.SPACE, KeyKind.GLOBE)) {
                     assertTrue("$language $page lacks $needed", needed in kinds)
@@ -129,8 +140,8 @@ class EnterAndFieldTest {
         assertEquals(EnterAction.SEND, Enter.action(imeOptions = 4, inputType = text))
         assertEquals(EnterAction.SEARCH, Enter.action(imeOptions = 3, inputType = text))
         assertEquals(EnterAction.NEWLINE, Enter.action(imeOptions = 4 or 0x40000000, inputType = text))
-        // A chat box that sends on enter but takes several lines writes a new line.
-        assertEquals(EnterAction.NEWLINE, Enter.action(imeOptions = 4, inputType = text or multiLine))
+        // A chat box that asks to send on enter shows send, as on Gboard, even with several lines.
+        assertEquals(EnterAction.SEND, Enter.action(imeOptions = 4, inputType = text or multiLine))
         assertEquals(EnterAction.NEWLINE, Enter.action(imeOptions = 0, inputType = text))
         assertNull(Enter.code(EnterAction.NEWLINE))
         assertEquals(6, Enter.code(EnterAction.DONE))
@@ -264,5 +275,54 @@ class CorrectionWatchTest {
         val watch = CorrectionWatch("salom dunyo", "salom dunyo", looks = 2, fixes = fixes)
         assertEquals(CorrectionWatch.Verdict.Watching, watch.look("salam dunyo"))
         assertEquals(CorrectionWatch.Verdict.Learn("salom dunyo", "salom dunyo", "salam dunyo"), watch.look("salam dunyo"))
+    }
+}
+
+class TypingTest {
+    @Test
+    fun suggestionsAreTheMostUsedWordsThatStartWithWhatIsTyped() {
+        val memory = WordMemory()
+        repeat(3) { memory.learn("salom") }
+        memory.learn("sabr")
+        memory.learn("Salomat")
+        assertEquals(listOf("salom", "sabr", "salomat"), memory.suggest("sa"))
+        assertEquals(listOf("Salom", "Salomat"), memory.suggest("Sal"))
+        // The typed word itself is no suggestion, and nothing is suggested before a letter.
+        assertEquals(listOf("salomat"), memory.suggest("salom"))
+        assertEquals(emptyList<String>(), memory.suggest(""))
+    }
+
+    @Test
+    fun onlyWordsAreKeptAndTheyComeBackFromTheirSavedForm() {
+        val memory = WordMemory(limit = 2)
+        memory.learn("a")
+        memory.learn("12345")
+        memory.learn("taʼlim")
+        memory.learn("taʼlim")
+        memory.learn("kitob")
+        memory.learn("qalam")
+        assertEquals(2, memory.size)
+        val again = WordMemory().apply { load(memory.saved()) }
+        assertEquals(listOf("taʼlim"), again.suggest("ta"))
+    }
+
+    @Test
+    fun theWordAtTheCursorAndWordsBackForBackspace() {
+        assertEquals("yoz", Words.current("Salom, yoz"))
+        assertEquals("", Words.current("Salom "))
+        assertEquals("taʼ", Words.current("bu taʼ"))
+        val text = "Bugun men maktabga "
+        assertEquals("maktabga ".length, Words.backOver(text, 1))
+        assertEquals("men maktabga ".length, Words.backOver(text, 2))
+        assertEquals(text.length, Words.backOver(text, 9))
+        assertEquals(1, Words.backOver("Salom,", 1))
+    }
+
+    @Test
+    fun twoQuickSpacesAfterAWordEndTheSentence() {
+        assertTrue(Words.doubleSpaceMakesStop("Salom ", 300))
+        assertFalse(Words.doubleSpaceMakesStop("Salom ", 1_500))
+        assertFalse(Words.doubleSpaceMakesStop("Salom. ", 300))
+        assertFalse(Words.doubleSpaceMakesStop(" ", 300))
     }
 }

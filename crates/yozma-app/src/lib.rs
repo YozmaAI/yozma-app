@@ -357,6 +357,8 @@ impl App {
             hook.control().set_hotkey(hotkey);
         }
         hook.control().set_transform_digits(transform_digits(&store));
+        let alphabet = store.hub_setting(yozma_win::alphabet::SETTING).ok().flatten();
+        hook.control().set_new_alphabet(alphabet.as_deref() == Some("on"));
         let mic_choice = MicChoice::default();
         *mic_choice.lock().unwrap() = store.hub_setting("mic_device").ok().flatten().unwrap_or_default();
 

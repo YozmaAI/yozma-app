@@ -123,30 +123,6 @@ export function NoticeCard() {
   );
 }
 
-export function UsageCard({ onPlans }: { onPlans: () => void }) {
-  const t = useT();
-  const { state } = useAuthState(IGNORE, t);
-  const profile = useProfile(state?.signedIn ?? false, IGNORE, t);
-  if (!profile) return null;
-  const share = profile.limitWords ? Math.min(profile.usedWords / profile.limitWords, 1) : 0;
-  return (
-    <section className="promo" aria-label={t("usage.title")}>
-      <h3>{t("usage.title")}</h3>
-      {profile.limitWords !== null && (
-        <div className="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)}>
-          <div style={{ width: `${share * 100}%` }} />
-        </div>
-      )}
-      <p className="muted">{formatQuota(profile.usedWords, profile.limitWords, profile.period, t)}</p>
-      {wordsOut(profile) && (
-        <button type="button" className="btn soft" onClick={onPlans}>
-          {t("usage.plans")}
-        </button>
-      )}
-    </section>
-  );
-}
-
 interface SignInButtonsProps {
   loginProblem: AuthState["loginProblem"];
   /** On a dark banner the second button has to stand out the other way round. */

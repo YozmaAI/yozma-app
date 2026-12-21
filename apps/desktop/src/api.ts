@@ -43,6 +43,8 @@ export interface Settings {
   /** `vk:<code>`, `mouse:x1` or `mouse:x2`. */
   hotkey: string;
   launch_at_login: "on" | "off";
+  /** The keys after P and L write ö ğ ş ç in every app. */
+  new_alphabet_keyboard: "on" | "off";
   style_personal: string;
   style_work: string;
   style_email: string;

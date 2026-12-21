@@ -1,18 +1,25 @@
 package app.yozma.keyboard
 
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import android.view.View
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +29,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,18 +44,26 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -59,16 +75,21 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.yozma.R
 import app.yozma.ui.Yozma
 import app.yozma.ui.t
 import kotlin.math.PI
-import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.random.Random
 
 /** Where a dictation from the keyboard stands, as the keyboard draws it. */
 sealed class Voice {
@@ -86,6 +107,9 @@ data class Note(val text: String, val action: String? = null, val onAction: (() 
 /** A long press's choices, drawn above the key that opened them. */
 data class Choices(val key: Rect, val options: List<String>, val selected: Int)
 
+/** The letter under the finger, drawn larger above its key while it is held, as on any phone. */
+data class Preview(val key: Rect, val text: String)
+
 /** What the keyboard shows. Changed only on the main thread, so Compose reads it directly. */
 class KeyboardState {
     var language by mutableStateOf(KeyboardLanguage.UZ_LATN)
@@ -101,6 +125,14 @@ class KeyboardState {
     var level by mutableFloatStateOf(0f)
     var note by mutableStateOf<Note?>(null)
     var choices by mutableStateOf<Choices?>(null)
+    var preview by mutableStateOf<Preview?>(null)
+    /** Words this person typed before that fit the word at the cursor, the likeliest first. */
+    var suggestions by mutableStateOf<List<String>>(emptyList())
+    var recentEmoji by mutableStateOf<List<String>>(emptyList())
+    /** Texts copied while the keyboard was about, the newest first. Kept in memory only. */
+    var clips by mutableStateOf<List<String>>(emptyList())
+    /** Pixels the phone's own bar takes at the bottom: its back and keyboard buttons sit there. */
+    var bottomInset by mutableIntStateOf(0)
     /** The keyboard's width in pixels, for keeping a row of choices on screen. */
     var width by mutableFloatStateOf(0f)
 
@@ -139,104 +171,263 @@ interface KeyboardActions {
     fun spaceCancel()
 
     fun openApp()
+
+    /** A suggestion tapped: it takes the place of the word being typed, with a space after it. */
+    fun pickSuggestion(word: String)
+
+    fun typeEmoji(text: String)
+
+    /** A copied text tapped in the clipboard panel. */
+    fun paste(text: String)
+
+    fun openSettings()
+
+    /** Backspace swiped left: this many whole words back are marked, 0 for none. */
+    fun selectWordsBack(count: Int)
+
+    /** The swipe ended: the marked words go when `delete`, otherwise the cursor goes back. */
+    fun endWordSwipe(delete: Boolean)
 }
+
+/**
+ * The keyboard's colours, in Yozma's own brand: warm paper keys on the site's cream in light, cream
+ * letters on deep green in dark, and Yozma green for what acts (enter, the microphone, done). The
+ * layout and proportions follow Gboard; the colours are ours, whatever the wallpaper.
+ */
+@Immutable
+data class KeyColors(
+    val backdrop: Color,
+    val key: Color,
+    val keyPressed: Color,
+    val function: Color,
+    val functionPressed: Color,
+    val shadow: Color,
+    val ink: Color,
+    val muted: Color,
+    val accent: Color,
+    val accentPressed: Color,
+    val onAccent: Color,
+    val accentSoft: Color,
+    val warning: Color,
+)
+
+private val Light = KeyColors(
+    backdrop = Color(0xFFEDE9DF),
+    key = Yozma.Paper,
+    keyPressed = Color(0xFFE3DED2),
+    function = Color(0xFFD9E2DA),
+    functionPressed = Color(0xFFC5D3C8),
+    shadow = Color(0x26000000),
+    ink = Yozma.Ink,
+    muted = Yozma.Muted,
+    accent = Yozma.Green,
+    accentPressed = Yozma.BarGreen,
+    onAccent = Yozma.Cream,
+    accentSoft = Color(0xFFDCE7DF),
+    warning = Color(0xFFB4532F),
+)
+
+private val Dark = KeyColors(
+    backdrop = Color(0xFF0F1813),
+    key = Color(0xFF26322B),
+    keyPressed = Color(0xFF34443A),
+    function = Color(0xFF183A2A),
+    functionPressed = Color(0xFF22503A),
+    shadow = Color(0x66000000),
+    ink = Color(0xFFF3EFE6),
+    muted = Color(0xFFA9B4AC),
+    accent = Color(0xFF2E6E50),
+    accentPressed = Color(0xFF245A41),
+    onAccent = Yozma.Cream,
+    accentSoft = Color(0xFF1D3C2D),
+    warning = Color(0xFFE48A66),
+)
+
+@Composable
+fun keyColors(): KeyColors = if (isSystemInDarkTheme()) Dark else Light
 
 private const val LONG_PRESS_MS = 380L
 private const val REPEAT_START_MS = 400L
 private const val REPEAT_EVERY_MS = 55L
 
+private val ROW_HEIGHT = 56.dp
+/** Four rows of keys: the emoji and clipboard panels take the same room, so nothing jumps. */
+private val KEYS_HEIGHT = ROW_HEIGHT * 4
+private val LetterShape = RoundedCornerShape(8.dp)
+private val FunctionShape = RoundedCornerShape(12.dp)
+private val PillShape = RoundedCornerShape(50)
+
 /**
- * Yozma's keyboard: a bar with the microphone at the top right, the keys under it, and while a
- * dictation is under way a green panel over the keys with the voice, cancel and done. Drawn in
- * Yozma's own colours: paper keys on the site's paper-2, green for what acts, clay for the voice.
+ * Yozma's keyboard: a bar with the microphone at the top right and the keys under it. While a
+ * dictation is under way, one calm panel covers both, with the voice in the middle and, when the
+ * microphone was tapped, cancel on the left and done on the right: one check mark, nowhere else.
  */
 @Composable
 fun KeyboardView(state: KeyboardState, actions: KeyboardActions, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().background(Yozma.Backdrop).onGloballyPositioned { state.width = it.size.width.toFloat() }) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 3.dp).padding(bottom = 4.dp)) {
-            TopBar(state, actions)
-            Box(Modifier.fillMaxWidth()) {
-                Keys(state, actions)
-                if (state.voice != Voice.Idle) VoicePanel(state, actions, Modifier.matchParentSize())
+    val colors = keyColors()
+    Box(modifier.fillMaxWidth().background(colors.backdrop).onGloballyPositioned { state.width = it.size.width.toFloat() }) {
+        // The phone's bar at the bottom carries its own back and keyboard buttons: the keys end above
+        // it, as on Gboard, and only the colour runs under it.
+        val density = LocalDensity.current
+        val bottom = with(density) { maxOf(state.bottomInset, WindowInsets.navigationBars.getBottom(density)).toDp() }
+        Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp).padding(bottom = bottom + 6.dp)) {
+            Column(Modifier.fillMaxWidth()) {
+                TopBar(state, actions, colors)
+                Keys(state, actions, colors)
+            }
+            // The last voice that was shown, so the panel fades out with what it said, not blank.
+            val last = remember { arrayOf<Voice>(Voice.Listening(handsFree = false, warning = null)) }
+            if (state.voice != Voice.Idle) last[0] = state.voice
+            val shown = last[0]
+            AnimatedVisibility(
+                visible = state.voice != Voice.Idle,
+                enter = fadeIn(tween(120)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.matchParentSize(),
+            ) {
+                VoicePanel(shown, state, actions, colors)
             }
         }
-        state.choices?.let { ChoicesPopup(it, state.width) }
+        state.preview?.let { KeyPreview(it, state.width, colors) }
+        state.choices?.let { ChoicesPopup(it, state.width, colors) }
     }
 }
 
+/**
+ * The bar over the keys, as on Gboard: Yozma's mark on the left (it opens the app), then emoji,
+ * the clipboard and settings, and the microphone on the right. While a word is typed, its
+ * suggestions take the middle; a note about a dictation takes it while it matters.
+ */
 @Composable
-private fun TopBar(state: KeyboardState, actions: KeyboardActions) {
+private fun TopBar(state: KeyboardState, actions: KeyboardActions, colors: KeyColors) {
     Row(
-        Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 6.dp),
+        Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Image(
+            painterResource(R.mipmap.ic_launcher),
+            contentDescription = "Yozma",
+            modifier = Modifier
+                .padding(start = 4.dp, end = 6.dp)
+                .size(30.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .clickable(onClick = actions::openApp),
+        )
         val note = state.note
-        if (note != null) {
-            Text(
-                note.text,
-                style = Yozma.Small.copy(color = Yozma.Ink, fontSize = 14.sp),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (note.action != null && note.onAction != null) {
-                Spacer(Modifier.width(8.dp))
+        when {
+            note != null -> {
                 Text(
-                    note.action,
-                    style = Yozma.Label.copy(color = Yozma.Green, fontSize = 14.sp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Yozma.GreenSoft)
-                        .clickable(onClick = note.onAction)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    note.text,
+                    style = Yozma.Small.copy(color = colors.ink, fontSize = 14.sp),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(start = 4.dp),
                 )
+                if (note.action != null && note.onAction != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        note.action,
+                        style = Yozma.Label.copy(color = colors.accent, fontSize = 14.sp),
+                        modifier = Modifier
+                            .clip(PillShape)
+                            .background(colors.accentSoft)
+                            .clickable(onClick = note.onAction)
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
             }
-        } else {
-            // The name, which opens the app: the dictionary, snippets and settings live there.
-            Text(
-                "Yozma",
-                style = Yozma.Label.copy(color = Yozma.Green, fontSize = 15.sp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable(onClick = actions::openApp)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            )
-            Spacer(Modifier.weight(1f))
+            state.suggestions.isNotEmpty() -> Suggestions(state.suggestions, actions, colors, Modifier.weight(1f))
+            else -> Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                ToolButton(KeyIcons.Smile, t("kb.emoji"), colors, state.page == Page.EMOJI) {
+                    actions.press(if (state.page == Page.EMOJI) KeyKind.LETTERS else KeyKind.COMMA_EMOJI)
+                }
+                ToolButton(KeyIcons.Clipboard, t("kb.clipboard"), colors, state.page == Page.CLIPBOARD) {
+                    actions.press(if (state.page == Page.CLIPBOARD) KeyKind.LETTERS else KeyKind.CLIPBOARD)
+                }
+                ToolButton(Icons.Filled.Settings, t("kb.settings"), colors, false, actions::openSettings)
+            }
         }
-        Spacer(Modifier.width(8.dp))
-        MicButton(state, actions)
+        Spacer(Modifier.width(6.dp))
+        MicButton(state, actions, colors)
     }
 }
 
 @Composable
-private fun MicButton(state: KeyboardState, actions: KeyboardActions) {
-    val listening = state.voice is Voice.Listening
+private fun ToolButton(icon: ImageVector, description: String, colors: KeyColors, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(if (active) colors.function else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = description, tint = colors.muted, modifier = Modifier.size(22.dp))
+    }
+}
+
+/** Up to three words over the keys, the likeliest in the middle, as on Gboard. */
+@Composable
+private fun Suggestions(words: List<String>, actions: KeyboardActions, colors: KeyColors, modifier: Modifier) {
+    val order = when (words.size) {
+        3 -> listOf(words[1], words[0], words[2])
+        else -> words
+    }
+    val best = words.first()
+    Row(modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+        order.forEachIndexed { index, word ->
+            if (index > 0) Box(Modifier.width(1.dp).height(20.dp).background(colors.muted.copy(alpha = 0.3f)))
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { actions.pickSuggestion(word) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    word,
+                    style = Yozma.Body.copy(color = colors.ink, fontSize = 16.sp, fontWeight = if (word == best) FontWeight.SemiBold else FontWeight.Normal),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MicButton(state: KeyboardState, actions: KeyboardActions, colors: KeyColors) {
     Box(
         Modifier
             .size(40.dp)
             .alpha(if (state.secret) 0.4f else 1f)
             .clip(CircleShape)
-            .background(if (listening) Yozma.Clay else Yozma.Green)
+            .background(colors.accent)
             .clickable(onClick = actions::mic),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            if (listening) Icons.Filled.Check else KeyIcons.Mic,
-            contentDescription = t(if (listening) "kb.done" else "kb.speak"),
-            tint = Yozma.Cream,
-            modifier = Modifier.size(22.dp),
-        )
+        Icon(KeyIcons.Mic, contentDescription = t("kb.speak"), tint = colors.onAccent, modifier = Modifier.size(21.dp))
     }
 }
 
 @Composable
-private fun Keys(state: KeyboardState, actions: KeyboardActions) {
+private fun Keys(state: KeyboardState, actions: KeyboardActions, colors: KeyColors) {
+    val view = LocalView.current
+    if (state.page == Page.EMOJI) {
+        EmojiPanel(state, actions, colors, Modifier.fillMaxWidth().height(KEYS_HEIGHT))
+        return
+    }
+    if (state.page == Page.CLIPBOARD) {
+        ClipboardPanel(state, actions, colors, Modifier.fillMaxWidth().height(KEYS_HEIGHT))
+        return
+    }
     val rows = remember(state.language, state.page) { Layouts.rows(state.language, state.page) }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(Modifier.fillMaxWidth()) {
         for (row in rows) {
-            Row(Modifier.fillMaxWidth().height(if (row.short) 40.dp else 50.dp)) {
+            Row(Modifier.fillMaxWidth().height(if (row.short) 42.dp else ROW_HEIGHT)) {
                 if (row.inset > 0f) Spacer(Modifier.weight(row.inset))
-                for (key in row.keys) KeyCell(key, state, actions)
+                for (key in row.keys) KeyCell(key, state, actions, colors, view)
                 if (row.inset > 0f) Spacer(Modifier.weight(row.inset))
             }
         }
@@ -244,58 +435,93 @@ private fun Keys(state: KeyboardState, actions: KeyboardActions) {
 }
 
 @Composable
-private fun RowScope.KeyCell(key: Key, state: KeyboardState, actions: KeyboardActions) {
+private fun RowScope.KeyCell(key: Key, state: KeyboardState, actions: KeyboardActions, colors: KeyColors, view: View) {
     var pressed by remember { mutableStateOf(false) }
     var bounds by remember { mutableStateOf(Rect.Zero) }
-    val function = key.kind != KeyKind.CHAR && key.kind != KeyKind.SPACE
-    val background = when {
-        key.kind == KeyKind.ENTER -> if (pressed) Yozma.BarGreen else Yozma.Green
-        key.kind == KeyKind.SHIFT && state.shiftState != Shift.State.OFF -> Yozma.GreenSoft
-        pressed -> Yozma.LineStrong
-        function -> Yozma.GreenSoft
-        else -> Yozma.Paper
+    // The whole cell, gaps included, takes the touch: a finger between two keys still types.
+    var cellLeft by remember { mutableFloatStateOf(0f) }
+    // As on Gboard: the bottom row's period sits with the function keys.
+    val function = key.kind != KeyKind.CHAR && key.kind != KeyKind.SPACE || key.kind == KeyKind.CHAR && key.text == "." && key.more.isNotEmpty()
+    val shape = when (key.kind) {
+        KeyKind.ENTER, KeyKind.SYMBOLS, KeyKind.LETTERS, KeyKind.MORE_SYMBOLS -> PillShape
+        KeyKind.CHAR, KeyKind.SPACE -> LetterShape
+        else -> FunctionShape
     }
-    val shape = RoundedCornerShape(8.dp)
+    val background = when {
+        key.kind == KeyKind.ENTER -> if (pressed) colors.accentPressed else colors.accent
+        key.kind == KeyKind.SHIFT && state.shiftState != Shift.State.OFF -> if (pressed) colors.functionPressed else colors.accentSoft
+        function -> if (pressed) colors.functionPressed else colors.function
+        // A letter's own press shows in the bubble above it; the key only dims a little.
+        pressed -> colors.keyPressed
+        else -> colors.key
+    }
+    val shadow = colors.shadow
     Box(
         Modifier
             .weight(key.width)
             .fillMaxSize()
-            .padding(horizontal = 2.5.dp, vertical = 3.dp)
-            .onGloballyPositioned { bounds = it.boundsInRoot() }
-            .clip(shape)
-            .background(background)
-            .border(1.dp, if (key.kind == KeyKind.ENTER) Yozma.Green else Yozma.Line, shape)
+            .onGloballyPositioned { cellLeft = it.boundsInRoot().left }
             // Keyed on the key alone: shift read when the finger lifts, so a fast second letter
             // is not lost when the first one turns shift off.
-            .pointerInput(key) { keyGestures(key, state, actions, { bounds }) { pressed = it } },
+            .pointerInput(key) { keyGestures(key, state, actions, view, { bounds }, { cellLeft }) { pressed = it } }
+            .padding(horizontal = 2.5.dp, vertical = 4.dp)
+            .onGloballyPositioned { bounds = it.boundsInRoot() }
+            // One thin shadow under each letter key: it reads as a key without a border.
+            .drawBehind {
+                if (!function && key.kind != KeyKind.ENTER) {
+                    val radius = 8.dp.toPx()
+                    drawRoundRect(shadow, topLeft = Offset(0f, 1.dp.toPx()), size = size, cornerRadius = CornerRadius(radius, radius))
+                }
+            }
+            .clip(shape)
+            .background(background),
         contentAlignment = Alignment.Center,
     ) {
-        KeyFace(key, state.shiftState != Shift.State.OFF, state)
+        KeyFace(key, state.shiftState != Shift.State.OFF, state, colors)
     }
 }
 
 @Composable
-private fun KeyFace(key: Key, upper: Boolean, state: KeyboardState) {
-    val ink = Yozma.Ink
+private fun KeyFace(key: Key, upper: Boolean, state: KeyboardState, colors: KeyColors) {
+    val ink = colors.ink
     when (key.kind) {
-        KeyKind.CHAR -> Text(key.label(upper), style = Yozma.Body.copy(fontSize = if (key.text.length > 1) 15.sp else 21.sp, color = ink))
-        KeyKind.SPACE -> Row(verticalAlignment = Alignment.CenterVertically) {
-            // The microphone on the space bar says that holding it listens.
-            Icon(KeyIcons.Mic, contentDescription = null, tint = Yozma.Faint, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(key.text, style = Yozma.Small.copy(color = Yozma.Muted, fontSize = 13.sp), maxLines = 1)
+        KeyKind.CHAR -> Box(Modifier.fillMaxSize()) {
+            Text(
+                key.label(upper),
+                style = Yozma.Body.copy(fontSize = if (key.text.length > 1) 15.sp else 22.sp, color = ink, lineHeight = 26.sp),
+                modifier = Modifier.align(Alignment.Center),
+            )
+            Hint(key.hint, colors)
         }
+        KeyKind.SPACE -> Text(key.text, style = Yozma.Small.copy(color = colors.muted, fontSize = 14.sp, letterSpacing = 0.5.sp), maxLines = 1)
         KeyKind.SHIFT -> KeyIcon(
             if (state.shiftState == Shift.State.LOCKED) KeyIcons.CapsLock else KeyIcons.Shift,
             t("kb.shift"),
-            if (state.shiftState == Shift.State.OFF) ink else Yozma.Green,
+            if (state.shiftState == Shift.State.OFF) ink else colors.accent,
         )
         KeyKind.BACKSPACE -> KeyIcon(KeyIcons.Backspace, t("kb.delete"), ink)
         KeyKind.GLOBE -> KeyIcon(KeyIcons.Globe, t("kb.switch"), ink)
-        KeyKind.ENTER -> KeyIcon(enterIcon(state.enter), t("kb.enter"), Yozma.Cream)
+        KeyKind.CLIPBOARD -> KeyIcon(KeyIcons.Clipboard, t("kb.clipboard"), ink)
+        KeyKind.ENTER -> KeyIcon(enterIcon(state.enter), t("kb.enter"), colors.onAccent)
+        // The comma with the emoji sign over it, both in the key's own ink, as on Gboard.
+        KeyKind.COMMA_EMOJI -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(KeyIcons.Smile, contentDescription = t("kb.emoji"), tint = colors.muted, modifier = Modifier.size(13.dp))
+            Text(",", style = Yozma.Body.copy(fontSize = 20.sp, lineHeight = 18.sp, color = ink))
+        }
         KeyKind.SYMBOLS, KeyKind.MORE_SYMBOLS, KeyKind.LETTERS ->
             Text(key.text, style = Yozma.Label.copy(fontSize = 14.sp, color = ink), maxLines = 1)
     }
+}
+
+/** The small sign in a key's top right corner: the digit or the emoji a long press gives. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.Hint(hint: String?, colors: KeyColors) {
+    if (hint == null) return
+    Text(
+        hint,
+        style = Yozma.Small.copy(fontSize = 10.sp, lineHeight = 11.sp, color = colors.muted),
+        modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp),
+    )
 }
 
 @Composable
@@ -312,17 +538,24 @@ private fun enterIcon(action: EnterAction): ImageVector = when (action) {
     EnterAction.DONE -> Icons.Filled.Check
 }
 
+/** The phone's own key click, if the person has it on in Android's settings. */
+private fun tick(view: View) {
+    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+}
+
 /**
- * One touch on a key. A letter goes in when the finger lifts; held, it offers its other letters
- * above it, and sliding picks one. Backspace repeats while held. The space bar's touch goes to the
- * service as it happens, since a hold there means listening. Nothing new starts while the voice
- * panel is up: that touch belongs to the panel.
+ * One touch on a key. A letter goes in when the finger lifts, and while it is down its bubble shows
+ * above it; held, it offers its other letters above it, and sliding picks one. Backspace repeats
+ * while held. The space bar's touch goes to the service as it happens, since a hold there means
+ * listening. Nothing new starts while the voice panel is up: that touch belongs to the panel.
  */
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.keyGestures(
     key: Key,
     state: KeyboardState,
     actions: KeyboardActions,
+    view: View,
     bounds: () -> Rect,
+    cellLeft: () -> Float,
     onPressed: (Boolean) -> Unit,
 ) {
     awaitEachGesture {
@@ -332,6 +565,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.keyGestu
             return@awaitEachGesture
         }
         onPressed(true)
+        tick(view)
         try {
             when (key.kind) {
                 KeyKind.SPACE -> {
@@ -353,15 +587,54 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.keyGestu
                     }
                 }
                 KeyKind.BACKSPACE -> {
+                    // Held, it repeats; swiped left, it marks whole words and takes them on letting go.
                     actions.backspace()
-                    var ended = withTimeoutOrNull(REPEAT_START_MS) { waitForUpOrCancellation(); true } != null
-                    while (!ended) {
-                        actions.backspace()
-                        ended = withTimeoutOrNull(REPEAT_EVERY_MS) { waitForUpOrCancellation(); true } != null
+                    val slop = 20.dp.toPx()
+                    val step = 36.dp.toPx()
+                    var words = 0
+                    var repeating = true
+                    var lifted = false
+                    // The repeat keeps its own clock: a still finger still sends small moves, and
+                    // waiting afresh after each of them would never let the repeat start.
+                    var nextRepeat = SystemClock.uptimeMillis() + REPEAT_START_MS
+                    while (true) {
+                        val left = if (repeating) (nextRepeat - SystemClock.uptimeMillis()).coerceAtLeast(0L) else Long.MAX_VALUE
+                        val event = withTimeoutOrNull(left) { awaitPointerEvent() }
+                        if (event == null) {
+                            actions.backspace()
+                            nextRepeat = SystemClock.uptimeMillis() + REPEAT_EVERY_MS
+                            continue
+                        }
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            lifted = true
+                            break
+                        }
+                        val dx = change.position.x - down.position.x
+                        val count = if (dx < -slop) 1 + ((-dx - slop) / step).toInt() else 0
+                        if (count > 0) repeating = false
+                        if (count != words) {
+                            words = count
+                            actions.selectWordsBack(count)
+                            tick(view)
+                        }
+                        change.consume()
+                    }
+                    if (!repeating) actions.endWordSwipe(delete = lifted && words > 0)
+                }
+                KeyKind.COMMA_EMOJI -> {
+                    var up: PointerInputChange? = null
+                    val quick = withTimeoutOrNull(LONG_PRESS_MS) { up = waitForUpOrCancellation(); true } != null
+                    if (!quick) {
+                        actions.press(KeyKind.COMMA_EMOJI)
+                        waitForUpOrCancellation()
+                    } else if (up != null) {
+                        actions.type(",")
                     }
                 }
                 KeyKind.CHAR -> {
                     val upper = state.shiftState != Shift.State.OFF
+                    state.preview = Preview(bounds(), key.label(upper))
                     var up: PointerInputChange? = null
                     val quick = withTimeoutOrNull(LONG_PRESS_MS) { up = waitForUpOrCancellation(); true } != null
                     val options = key.alternatives(upper)
@@ -369,11 +642,13 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.keyGestu
                         quick -> if (up != null) actions.type(key.label(state.shiftState != Shift.State.OFF))
                         options.isEmpty() -> if (waitForUpOrCancellation() != null) actions.type(key.label(state.shiftState != Shift.State.OFF))
                         else -> {
+                            state.preview = null
                             val all = listOf(key.label(upper)) + options
                             // The first choice is the key's own sign, then its other letters.
                             val cell = bounds().width
                             var picked = if (all.size > 1) 1 else 0
                             state.choices = Choices(bounds(), all, picked)
+                            tick(view)
                             val left = choicesLeft(bounds(), all.size, state.width)
                             while (true) {
                                 val event = awaitPointerEvent()
@@ -383,7 +658,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.keyGestu
                                     break
                                 }
                                 change.consume()
-                                val x = bounds().left + change.position.x - left
+                                val x = cellLeft() + change.position.x - left
                                 val next = (x / cell).toInt().coerceIn(0, all.size - 1)
                                 if (next != picked) {
                                     picked = next
@@ -409,7 +684,10 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.keyGestu
             }
         } finally {
             onPressed(false)
-            if (key.kind == KeyKind.CHAR) state.choices = null
+            if (key.kind == KeyKind.CHAR) {
+                state.choices = null
+                state.preview = null
+            }
         }
     }
 }
@@ -420,8 +698,33 @@ private fun choicesLeft(key: Rect, count: Int, width: Float): Float {
     return if (width > 0f) key.left.coerceAtMost(width - span).coerceAtLeast(0f) else key.left
 }
 
+/** The bubble over a held letter: a little wider than the key, standing on top of it. */
 @Composable
-private fun ChoicesPopup(choices: Choices, width: Float) {
+private fun KeyPreview(preview: Preview, width: Float, colors: KeyColors) {
+    val density = LocalDensity.current
+    val key = preview.key
+    val bubbleWidth = maxOf(key.width * 1.35f, with(density) { 44.dp.toPx() })
+    val bubbleHeight = key.height * 1.1f
+    val left = (key.center.x - bubbleWidth / 2).let { if (width > 0f) it.coerceIn(0f, (width - bubbleWidth).coerceAtLeast(0f)) else it }
+    val top = (key.top - bubbleHeight - with(density) { 2.dp.toPx() }).coerceAtLeast(0f)
+    Box(
+        Modifier
+            .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
+            .size(with(density) { bubbleWidth.toDp() }, with(density) { bubbleHeight.toDp() })
+            .drawBehind {
+                val radius = 10.dp.toPx()
+                drawRoundRect(colors.shadow, topLeft = Offset(0f, 2.dp.toPx()), size = size, cornerRadius = CornerRadius(radius, radius))
+            }
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.key),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(preview.text, style = Yozma.Body.copy(fontSize = 30.sp, lineHeight = 34.sp, color = colors.ink))
+    }
+}
+
+@Composable
+private fun ChoicesPopup(choices: Choices, width: Float, colors: KeyColors) {
     val density = LocalDensity.current
     val key = choices.key
     val cellHeight = key.height
@@ -430,50 +733,61 @@ private fun ChoicesPopup(choices: Choices, width: Float) {
     Row(
         Modifier
             .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
+            .drawBehind {
+                val radius = 10.dp.toPx()
+                drawRoundRect(colors.shadow, topLeft = Offset(0f, 2.dp.toPx()), size = size, cornerRadius = CornerRadius(radius, radius))
+            }
             .clip(RoundedCornerShape(10.dp))
-            .background(Yozma.Paper)
-            .border(1.dp, Yozma.LineStrong, RoundedCornerShape(10.dp)),
+            .background(colors.key)
+            .padding(3.dp),
     ) {
         choices.options.forEachIndexed { index, option ->
+            val selected = index == choices.selected
             Box(
                 Modifier
-                    .size(with(density) { key.width.toDp() }, with(density) { cellHeight.toDp() })
-                    .background(if (index == choices.selected) Yozma.Green else Color.Transparent),
+                    .size(with(density) { key.width.toDp() } - 2.dp, with(density) { cellHeight.toDp() } - 6.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (selected) colors.accent else Color.Transparent),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(option, style = Yozma.Body.copy(fontSize = 21.sp, color = if (index == choices.selected) Yozma.Cream else Yozma.Ink))
+                Text(option, style = Yozma.Body.copy(fontSize = 21.sp, color = if (selected) colors.onAccent else colors.ink))
             }
         }
     }
 }
 
-/** Over the keys while Yozma listens or writes: the voice in the middle, cancel and done at the top. */
+/**
+ * Over the whole keyboard while Yozma listens or writes. Tapped on: cancel at the left, done at the
+ * right. Space held: no buttons, letting go is done. Writing: dots, nothing to press.
+ */
 @Composable
-private fun VoicePanel(state: KeyboardState, actions: KeyboardActions, modifier: Modifier) {
-    val voice = state.voice
+private fun VoicePanel(voice: Voice, state: KeyboardState, actions: KeyboardActions, colors: KeyColors) {
     Box(
-        modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(Yozma.BarGreen)
+        Modifier
+            .fillMaxSize()
+            .background(colors.backdrop)
             // Swallows touches, so a tap on the panel never types the key under it.
             .pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume(); waitForUpOrCancellation() } },
     ) {
-        val handsFree = voice is Voice.Listening && voice.handsFree
-        if (handsFree) {
-            RoundAction(Icons.Filled.Close, t("kb.cancel"), Yozma.Cream.copy(alpha = 0.16f), Yozma.Cream, actions::cancelVoice, Modifier.align(Alignment.TopStart))
-            RoundAction(Icons.Filled.Check, t("kb.done"), Yozma.Cream, Yozma.Green, actions::finishVoice, Modifier.align(Alignment.TopEnd))
+        if (voice is Voice.Listening && voice.handsFree) {
+            RoundAction(Icons.Filled.Close, t("kb.cancel"), colors.function, colors.ink, actions::cancelVoice, Modifier.align(Alignment.TopStart))
+            RoundAction(Icons.Filled.Check, t("kb.done"), colors.accent, colors.onAccent, actions::finishVoice, Modifier.align(Alignment.TopEnd))
         }
         Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (voice is Voice.Processing) Dots() else Waves(state.level)
+            if (voice is Voice.Processing) {
+                Dots(colors.accent)
+            } else {
+                VoiceBars(state.level, colors.accent, Modifier.width(220.dp).height(64.dp))
+            }
             Spacer(Modifier.height(14.dp))
             val label = when (voice) {
                 is Voice.Listening -> if (voice.handsFree) t("kb.listening") else t("kb.release")
                 else -> t("kb.processing")
             }
-            Text(label, style = Yozma.Label.copy(color = Yozma.Cream, fontSize = 15.sp))
+            Text(label, style = Yozma.Label.copy(color = colors.muted, fontSize = 15.sp, fontWeight = FontWeight.Medium))
             (voice as? Voice.Listening)?.warning?.let {
                 Spacer(Modifier.height(6.dp))
-                Text(it, style = Yozma.Small.copy(color = Yozma.Clay), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(it, style = Yozma.Small.copy(color = colors.warning), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -483,8 +797,8 @@ private fun VoicePanel(state: KeyboardState, actions: KeyboardActions, modifier:
 private fun RoundAction(icon: ImageVector, description: String, background: Color, tint: Color, onClick: () -> Unit, modifier: Modifier) {
     Box(
         modifier
-            .padding(12.dp)
-            .size(44.dp)
+            .padding(10.dp)
+            .size(46.dp)
             .clip(CircleShape)
             .background(background)
             .clickable(onClick = onClick),
@@ -494,27 +808,56 @@ private fun RoundAction(icon: ImageVector, description: String, background: Colo
     }
 }
 
-/** Bars that follow the voice: taller as it gets louder, never quite still while listening. */
+/**
+ * Bars that follow the voice as a person sees it. The loudness rises quickly and falls slowly, the
+ * middle bars reach highest, and each bar wanders a little on its own, so speech looks like speech;
+ * in silence the bars rest as still dots instead of swinging on a timer.
+ */
 @Composable
-private fun Waves(level: Float) {
-    val phase by rememberInfiniteTransition(label = "waves").animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(1_200, easing = LinearEasing)),
-        label = "phase",
-    )
-    val loud = level.coerceIn(0f, 1f)
-    Canvas(Modifier.width(150.dp).height(56.dp)) {
-        val bars = 13
-        val gap = size.width / bars
-        val bar = gap * 0.42f
-        for (i in 0 until bars) {
-            // Highest in the middle, as a voice looks.
-            val shape = 1f - abs(i - bars / 2) / (bars / 2f) * 0.6f
-            val swing = 0.55f + 0.45f * sin(phase + i * 0.7f)
-            val height = (size.height * (0.12f + 0.88f * loud * shape * swing)).coerceAtLeast(bar)
+private fun VoiceBars(level: Float, color: Color, modifier: Modifier) {
+    val latest by rememberUpdatedState(level)
+    val count = 23
+    val shown = remember { FloatArray(count) }
+    val wander = remember { FloatArray(count) { 0.8f } }
+    val goal = remember { FloatArray(count) { 0.8f } }
+    var frame by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        val random = Random(System.nanoTime())
+        var loud = 0f
+        var last = 0L
+        var nextWander = 0L
+        while (true) {
+            withFrameNanos { now ->
+                val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
+                last = now
+                // A quiet room reads about 0.1 here; below that is silence.
+                val heard = ((latest.coerceIn(0f, 1f) - 0.12f) / 0.88f).coerceAtLeast(0f)
+                loud += (heard - loud) * (1f - exp(-dt / if (heard > loud) 0.05f else 0.2f))
+                if (now >= nextWander) {
+                    for (i in 0 until count) goal[i] = 0.55f + 0.45f * random.nextFloat()
+                    nextWander = now + 120_000_000L
+                }
+                val middle = (count - 1) / 2f
+                for (i in 0 until count) {
+                    wander[i] += (goal[i] - wander[i]) * (1f - exp(-dt / 0.12f))
+                    val x = (i - middle) / middle
+                    val envelope = 0.2f + 0.8f * exp(-x * x * 2.4f)
+                    val want = (loud * envelope * wander[i]).coerceIn(0f, 1f)
+                    shown[i] += (want - shown[i]) * (1f - exp(-dt / 0.06f))
+                }
+                frame = now
+            }
+        }
+    }
+    Canvas(modifier) {
+        // Read here, so every frame redraws only this canvas.
+        if (frame < 0L) return@Canvas
+        val gap = size.width / count
+        val bar = gap * 0.5f
+        for (i in 0 until count) {
+            val height = (bar + (size.height - bar) * shown[i]).coerceIn(bar, size.height)
             drawRoundRect(
-                color = if (i % 4 == 2) Yozma.Clay else Yozma.Cream,
+                color = color,
                 topLeft = Offset(i * gap + (gap - bar) / 2, (size.height - height) / 2),
                 size = Size(bar, height),
                 cornerRadius = CornerRadius(bar / 2, bar / 2),
@@ -523,20 +866,26 @@ private fun Waves(level: Float) {
     }
 }
 
-/** A row of dots that breathe while the words are being written. */
+/** Three dots that rise in turn while the words are being written. */
 @Composable
-private fun Dots() {
+private fun Dots(color: Color) {
     val phase by rememberInfiniteTransition(label = "dots").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(1_100, easing = LinearEasing), RepeatMode.Restart),
         label = "pulse",
     )
-    Row(Modifier.height(56.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        for (i in 0 until 7) {
-            val wave = sin((phase - i / 7f) * 2 * PI).toFloat()
-            val grown = 6.dp + (6 * (wave + 1) / 2).dp
-            Box(Modifier.size(width = 6.dp, height = grown).clip(CircleShape).background(Yozma.Cream.copy(alpha = 0.6f + 0.4f * (wave + 1) / 2)))
+    Row(Modifier.height(64.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        for (i in 0 until 3) {
+            val wave = ((sin((phase - i / 6f) * 2 * PI) + 1) / 2).toFloat()
+            Box(
+                Modifier
+                    .offset { IntOffset(0, (-6 * wave * density).roundToInt()) }
+                    .size(10.dp)
+                    .alpha(0.45f + 0.55f * wave)
+                    .clip(CircleShape)
+                    .background(color),
+            )
         }
     }
 }

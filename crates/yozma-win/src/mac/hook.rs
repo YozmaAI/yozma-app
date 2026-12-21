@@ -7,8 +7,9 @@
 use crate::gesture::{Gesture, GestureAction};
 use crate::mac_ffi::{
     CFMachPortCreateRunLoopSource, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRunInMode, CGEventGetFlags,
-    CGEventGetIntegerValueField, CGEventRef, CGEventTapCreate, CGEventTapEnable, FLAG_COMMAND, FLAG_OPTION, FLAG_SHIFT,
-    K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
+    CGEventGetIntegerValueField, CGEventKeyboardGetUnicodeString, CGEventKeyboardSetUnicodeString, CGEventRef, CGEventTapCreate,
+    CGEventTapEnable, FLAG_CAPS_LOCK, FLAG_COMMAND, FLAG_CONTROL, FLAG_OPTION, FLAG_RIGHT_OPTION, FLAG_SHIFT, K_CG_EVENT_FLAGS_CHANGED,
+    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
     K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_HEAD_INSERT_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE,
     K_CG_SESSION_EVENT_TAP, PlatformError, ask_for_accessibility, kCFAllocatorDefault, kCFRunLoopDefaultMode,
 };
@@ -125,6 +126,8 @@ pub struct HookControl {
     /// The key's code, or 0 for the default.
     hotkey: AtomicU32,
     transform_digits: AtomicU32,
+    /// The keys after P and L write ö ğ ş ç, the key left of 1 writes ʼ (`alphabet`).
+    new_alphabet: AtomicBool,
     stop: AtomicBool,
     capturing: AtomicBool,
     /// The code of the key pressed while capturing, or 0.
@@ -134,6 +137,15 @@ pub struct HookControl {
 impl HookControl {
     pub fn set_transform_digits(&self, digits: u32) {
         self.transform_digits.store(digits, Ordering::SeqCst);
+    }
+
+    /// The 2026 alphabet on this keyboard, in every app, while Yozma runs.
+    pub fn set_new_alphabet(&self, on: bool) {
+        self.new_alphabet.store(on, Ordering::SeqCst);
+    }
+
+    pub fn new_alphabet(&self) -> bool {
+        self.new_alphabet.load(Ordering::SeqCst)
     }
 
     pub fn hotkey(&self) -> Hotkey {
@@ -384,6 +396,14 @@ unsafe extern "C" fn tap_callback(_proxy: *mut c_void, kind: u32, event: CGEvent
     }
     let code = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) } as u32;
     let flags = unsafe { CGEventGetFlags(event) };
+    if kind == K_CG_EVENT_KEY_DOWN || kind == K_CG_EVENT_KEY_UP {
+        let on = STATE
+            .with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|state| state.control.new_alphabet())).unwrap_or(false));
+        if on {
+            // SAFETY: a key event handed to this tap, which stays ours until it is returned.
+            unsafe { write_new_alphabet(event, code, flags) };
+        }
+    }
     // try_borrow: dropping one key beats a panic across this boundary, which would end the app.
     let decided = STATE.with(|cell| {
         cell.try_borrow_mut().ok().and_then(|mut slot| {
@@ -406,6 +426,48 @@ unsafe extern "C" fn tap_callback(_proxy: *mut c_void, kind: u32, event: CGEvent
             if swallow { std::ptr::null_mut() } else { event }
         }
         None => event,
+    }
+}
+
+/// The keys the new alphabet takes over, by their position: `[ ] ; ' \``.
+fn alphabet_base(code: u32) -> Option<char> {
+    match code {
+        33 => Some('['),
+        30 => Some(']'),
+        41 => Some(';'),
+        39 => Some('\''),
+        50 => Some('`'),
+        _ => None,
+    }
+}
+
+/// Rewrites the letter a key event carries, in place, so the app gets ö where the layout said [.
+/// Command and Control stay shortcuts; Right Option gives the old symbol back. What the layout
+/// itself wrote decides, so a Russian layout's х is left alone.
+unsafe fn write_new_alphabet(event: CGEventRef, code: u32, flags: u64) {
+    let Some(position) = alphabet_base(code) else { return };
+    if flags & (FLAG_COMMAND | FLAG_CONTROL) != 0 {
+        return;
+    }
+    let letter = if flags & FLAG_OPTION != 0 {
+        if flags & FLAG_RIGHT_OPTION == 0 {
+            return;
+        }
+        crate::alphabet::original(position, flags & FLAG_SHIFT != 0)
+    } else {
+        let mut units = [0u16; 4];
+        let mut length: usize = 0;
+        unsafe { CGEventKeyboardGetUnicodeString(event, units.len(), &mut length, units.as_mut_ptr()) };
+        if length != 1 {
+            return;
+        }
+        let written = char::from_u32(u32::from(units[0]));
+        written.and_then(|written| crate::alphabet::new_letter(written, flags & FLAG_CAPS_LOCK != 0))
+    };
+    if let Some(letter) = letter {
+        let mut units = [0u16; 2];
+        let encoded = letter.encode_utf16(&mut units);
+        unsafe { CGEventKeyboardSetUnicodeString(event, encoded.len(), encoded.as_ptr()) };
     }
 }
 

@@ -110,6 +110,20 @@ pub fn tap_mouse(side: MouseSide) -> windows::core::Result<()> {
     send(&[button(MOUSEEVENTF_XDOWN), button(MOUSEEVENTF_XUP)])
 }
 
+/// One letter as Unicode key events, for a key the new alphabet took. Unlike `type_unicode` it lets
+/// the person's Shift be: they are still typing, and the next letter needs it.
+pub fn type_char(letter: char) -> windows::core::Result<()> {
+    let mut units = [0u16; 2];
+    let inputs: Vec<INPUT> = letter
+        .encode_utf16(&mut units)
+        .iter()
+        .flat_map(|&unit| {
+            [key_input(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE), key_input(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]
+        })
+        .collect();
+    send(&inputs)
+}
+
 /// Types text as Unicode key events, independent of the keyboard layout. Never a line break: in
 /// the terminals that get typed text, that would be Enter (`insert::for_typing`).
 pub fn type_unicode(text: &str) -> windows::core::Result<()> {

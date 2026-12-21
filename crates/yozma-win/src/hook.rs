@@ -5,7 +5,7 @@
 //! gesture and hands the result to a callback; all real work happens elsewhere.
 
 use crate::gesture::{Gesture, GestureAction};
-use crate::typing::{INJECTED_MARKER, MouseSide, Stroke, press_keys, tap_key, tap_mouse};
+use crate::typing::{INJECTED_MARKER, MouseSide, Stroke, press_keys, tap_key, tap_mouse, type_char};
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -14,12 +14,13 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CAPITAL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_X, VK_Z,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, MAPVK_VK_TO_CHAR, MapVirtualKeyExW, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LMENU,
+    VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT, VK_X, VK_Z,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KillTimer, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
+    KillTimer, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 const REINSTALL_MESSAGE: u32 = WM_APP + 1;
@@ -156,6 +157,8 @@ pub struct HookControl {
     hotkey: AtomicU32,
     /// One bit per digit that has a transform on it.
     transform_digits: AtomicU32,
+    /// The keys after P and L write ö ğ ş ç, the key left of 1 writes ʼ (`alphabet`).
+    new_alphabet: AtomicBool,
     capturing: AtomicBool,
     /// `Hotkey::encoded` of the key or side button pressed while capturing, or 0.
     captured: AtomicU32,
@@ -165,6 +168,15 @@ impl HookControl {
     /// Any other Win+Alt+digit stays with Windows.
     pub fn set_transform_digits(&self, digits: u32) {
         self.transform_digits.store(digits, Ordering::SeqCst);
+    }
+
+    /// The 2026 alphabet on this keyboard, in every app, while Yozma runs.
+    pub fn set_new_alphabet(&self, on: bool) {
+        self.new_alphabet.store(on, Ordering::SeqCst);
+    }
+
+    pub fn new_alphabet(&self) -> bool {
+        self.new_alphabet.load(Ordering::SeqCst)
     }
 
     pub fn hotkey(&self) -> Hotkey {
@@ -272,6 +284,10 @@ struct HookState {
     hotkey_stroke: Stroke,
     /// Presses held back while deciding, to be sent on once the hook has let go of its state.
     pending_presses: Option<[Stroke; 2]>,
+    /// A letter of the new alphabet to type once the hook has let go of its state.
+    pending_letter: Option<char>,
+    /// One bit per key the new alphabet took the press of (`alphabet_slot`): its release goes too.
+    alphabet_down: u8,
 }
 
 thread_local! {
@@ -427,7 +443,62 @@ fn on_key(state: &mut HookState, stroke: Stroke, is_press: bool, is_release: boo
             return (true, None);
         }
     }
+    if let Some(decided) = on_alphabet_key(state, vk, is_press, is_release) {
+        return decided;
+    }
     (false, None)
+}
+
+/// The keys the new alphabet takes over, by their US virtual-key codes: `[ ] ; ' \``.
+fn alphabet_slot(vk: u32) -> Option<u8> {
+    match vk {
+        0xDB => Some(0),
+        0xDD => Some(1),
+        0xBA => Some(2),
+        0xDE => Some(3),
+        0xC0 => Some(4),
+        _ => None,
+    }
+}
+
+/// What the key writes with the new alphabet on, or `None` to leave it to the app. Shortcuts with
+/// Ctrl, Left Alt or Win stay shortcuts; Right Alt gives the old symbol back.
+fn alphabet_letter(vk: u32) -> Option<char> {
+    if is_held(VK_LWIN) || is_held(VK_RWIN) || is_held(VK_LMENU) {
+        return None;
+    }
+    let right_alt = is_held(VK_RMENU);
+    if is_held(VK_CONTROL) && !right_alt {
+        return None;
+    }
+    // What the focused window's own layout writes on this key: on a Russian one it is a letter.
+    let base = unsafe {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let layout = GetKeyboardLayout(thread);
+        char::from_u32(MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, Some(layout)) & 0xFFFF)?
+    };
+    let shift = is_held(VK_SHIFT);
+    if right_alt {
+        return crate::alphabet::original(base, shift);
+    }
+    let caps = unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 1 != 0;
+    crate::alphabet::original(base, false)?;
+    crate::alphabet::new_letter(base, shift != caps)
+}
+
+fn on_alphabet_key(state: &mut HookState, vk: u32, is_press: bool, is_release: bool) -> Option<(bool, Option<Hotkey>)> {
+    let bit = 1u8 << alphabet_slot(vk)?;
+    if is_release && state.alphabet_down & bit != 0 {
+        state.alphabet_down &= !bit;
+        return Some((true, None));
+    }
+    if !is_press || !state.control.new_alphabet() || state.control.probe.is_active() {
+        return None;
+    }
+    let letter = alphabet_letter(vk)?;
+    state.alphabet_down |= bit;
+    state.pending_letter = Some(letter);
+    Some((true, None))
 }
 
 fn on_mouse_button(state: &mut HookState, side: MouseSide, is_press: bool) -> (bool, Option<Hotkey>) {
@@ -474,11 +545,14 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 cell.try_borrow_mut().ok().and_then(|mut slot| {
                     slot.as_mut().map(|state| {
                         let (swallow, replay) = on_key(state, stroke, is_press, is_release);
-                        (swallow, replay, state.pending_presses.take())
+                        (swallow, replay, state.pending_presses.take(), state.pending_letter.take())
                     })
                 })
             });
-            if let Some((swallow, replay, presses)) = decided {
+            if let Some((swallow, replay, presses, letter)) = decided {
+                if let Some(letter) = letter {
+                    let _ = type_char(letter);
+                }
                 if let Some(hotkey) = replay {
                     replay_tap(hotkey);
                 }
@@ -590,6 +664,8 @@ fn run_hook_thread(on_event: OnEvent, control: Arc<HookControl>, ready: std::syn
             swallowed_key: None,
             hotkey_stroke: Stroke::default(),
             pending_presses: None,
+            pending_letter: None,
+            alphabet_down: 0,
         });
     });
     let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
@@ -689,6 +765,8 @@ mod tests {
             swallowed_key: None,
             hotkey_stroke: Stroke::default(),
             pending_presses: None,
+            pending_letter: None,
+            alphabet_down: 0,
         };
         (state, control, heard)
     }
