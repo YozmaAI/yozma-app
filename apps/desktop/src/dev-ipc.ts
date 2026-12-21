@@ -51,6 +51,7 @@ const state: Settings = {
   mic_device: "",
   hotkey: "vk:20",
   launch_at_login: "on",
+  new_alphabet_keyboard: "off",
   style_personal: "casual",
   style_work: "formal",
   style_email: "formal",

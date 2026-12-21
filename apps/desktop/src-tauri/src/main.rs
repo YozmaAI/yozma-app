@@ -80,6 +80,7 @@ struct SettingsDto {
     mic_device: String,
     hotkey: String,
     launch_at_login: String,
+    new_alphabet_keyboard: String,
     style_personal: &'static str,
     style_work: &'static str,
     style_email: &'static str,
@@ -1166,6 +1167,7 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         mic_device: hub_setting_or(&app, "mic_device", ""),
         hotkey: hub_setting_or(&app, "hotkey", yozma_win::hook::DEFAULT_HOTKEY),
         launch_at_login: hub_setting_or(&app, "launch_at_login", "off"),
+        new_alphabet_keyboard: hub_setting_or(&app, yozma_win::alphabet::SETTING, "off"),
         style_personal: settings.style_personal.as_str(),
         style_work: settings.style_work.as_str(),
         style_email: settings.style_email.as_str(),
@@ -1260,6 +1262,7 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "mic_device" => value.len() <= MAX_MIC_NAME,
         "hotkey" => DictationKey::parse(value).is_some(),
         "launch_at_login" => matches!(value, "on" | "off"),
+        yozma_win::alphabet::SETTING => matches!(value, "on" | "off"),
         "onboarded" => value == "1",
         "bar_position" => yozma_core::settings::BarPosition::parse(value).is_some(),
         "sounds" => matches!(value, "on" | "off"),
@@ -1309,6 +1312,7 @@ fn set_setting(app: State<'_, App>, tray: State<'_, TrayMenu>, key: String, valu
                 app.hook().set_hotkey(hotkey);
             }
         }
+        yozma_win::alphabet::SETTING => app.hook().set_new_alphabet(value == "on"),
         _ => {}
     }
     Ok(())
@@ -1932,6 +1936,8 @@ mod tests {
         assert!(is_valid_setting("mic_device", "(SHUNCCM) (USB)"));
         assert!(!is_valid_setting("mic_device", &"x".repeat(300)));
         assert!(is_valid_setting("hotkey", "vk:20"));
+        assert!(is_valid_setting("new_alphabet_keyboard", "on"));
+        assert!(!is_valid_setting("new_alphabet_keyboard", "yes"));
         assert!(is_valid_setting("hotkey", "mouse:x2"));
         assert!(!is_valid_setting("hotkey", "vk:13"), "Enter is needed for typing");
         assert!(is_valid_setting("launch_at_login", "on"));

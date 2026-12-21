@@ -11,7 +11,7 @@ import { NotesPage } from "./NotesPage";
 import { FilesPage } from "./FilesPage";
 import { SnippetsPage } from "./SnippetsPage";
 import { TransformsPage } from "./TransformsPage";
-import { NoticeCard, PlansDialog, UsageCard } from "./AccountPanel";
+import { NoticeCard, PlansDialog } from "./AccountPanel";
 import { WindowButtons } from "./WindowButtons";
 import { InviteDialog } from "./InviteDialog";
 import { ensureInviteSnippet, inviteDue, lastInviteShown, loadReferral, rememberInviteShown } from "./invite";
@@ -269,7 +269,6 @@ export function App() {
             </div>
             <div className="side-rest" />
             <NoticeCard />
-            <UsageCard onPlans={() => setPlansOpen(true)} />
             <div className="foot">
               {updateVersion && (
                 <button type="button" className="nav-item update-row" title={closedHint("update.install") ?? updateVersion} onClick={() => void updateInstall()}>

@@ -1,6 +1,7 @@
 package app.yozma.keyboard
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
 import android.inputmethodservice.InputMethodService
@@ -14,9 +15,13 @@ import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.InputMethodSubtype
+import android.provider.Settings
 import androidx.compose.ui.platform.ComposeView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -91,6 +96,16 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
     /** Bumped to call off a watch that has not begun yet. */
     private var watchSerial = 0
 
+    /** The words typed here, for the suggestions; saved a moment after the last change. */
+    private val memory = WordMemory()
+    private val saveWords = Runnable { saveTyping() }
+    private var typingDirty = false
+    /** The field lets the keyboard learn: not a password box, not an incognito one. */
+    private var mayLearn = false
+    private var lastSpaceAt = 0L
+    /** Where the cursor stood, and the text before it, when a swipe from backspace began. */
+    private var wordSwipe: Pair<Int, String>? = null
+
     private val looking = Runnable { lookAgain() }
     private val holdCheck = Runnable { holdDue() }
     private val clearNote = Runnable { ui.note = null }
@@ -105,11 +120,22 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         val density = resources.displayMetrics.density
         hold = HoldToTalk(holdMs = HOLD_MS, slopPx = 12 * density, stepPx = 14 * density)
         Dictation.attach(this, surface)
+        getSystemService(ClipboardManager::class.java)?.addPrimaryClipChangedListener(clipListener)
+        val saved = getSharedPreferences(TYPING_PREFS, MODE_PRIVATE)
+        memory.load(saved.getString("words", "").orEmpty())
+        ui.recentEmoji = saved.getString("emoji", "").orEmpty().split('\n').filter { it.isNotEmpty() }
         Diag.log("Klaviatura ishga tushdi")
     }
 
     override fun onCreateInputView(): View {
-        window.window?.decorView?.let(::own)
+        window.window?.decorView?.let { decor ->
+            own(decor)
+            // The phone's bar at the bottom, with its back and keyboard buttons: the keys stay above it.
+            ViewCompat.setOnApplyWindowInsetsListener(decor) { view, insets ->
+                ui.bottomInset = bottomOf(insets)
+                ViewCompat.onApplyWindowInsets(view, insets)
+            }
+        }
         return ComposeView(this).apply {
             own(this)
             setContent { KeyboardView(ui, this@YozmaKeyboard) }
@@ -134,6 +160,7 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         }
         val type = attribute.inputType
         ui.secret = FieldRules.secret(type)
+        mayLearn = FieldRules.mayLearn(type, attribute.imeOptions) && type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT
         ui.enter = Enter.action(attribute.imeOptions, type)
         multiLine = type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT && type and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
     }
@@ -142,9 +169,11 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         super.onStartInputView(info, restarting)
         registry.currentState = Lifecycle.State.RESUMED
         ui.language = KeyboardLanguage.from(tagOf(currentSubtype()))
+        window.window?.decorView?.let { decor -> ViewCompat.getRootWindowInsets(decor)?.let { ui.bottomInset = bottomOf(it) } }
         if (!restarting) {
             ui.page = startPage(info.inputType)
             ui.choices = null
+            ui.preview = null
         }
         autoShift()
         showing = true
@@ -160,6 +189,8 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
             ui.voice is Voice.Listening && owned -> Core.get(this).bubble(BubbleAction.FINISH)
         }
         ui.choices = null
+        ui.preview = null
+        wordSwipe = null
         showing = false
         BubbleService.instance?.updateVisibility()
         registry.currentState = Lifecycle.State.CREATED
@@ -174,6 +205,8 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
     }
 
     override fun onDestroy() {
+        if (typingDirty) saveTyping()
+        getSystemService(ClipboardManager::class.java)?.removePrimaryClipChangedListener(clipListener)
         main.removeCallbacksAndMessages(null)
         recorder?.stop()
         recorder = null
@@ -193,7 +226,126 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         // The preview moves the cursor too; capitals follow only the person's own typing.
-        if (!composer.composing) autoShift()
+        if (!composer.composing) {
+            autoShift()
+            suggest()
+        }
+    }
+
+    // ---- Suggestions -------------------------------------------------------------------------
+
+    /** Words this person has typed before that start with the word at the cursor. */
+    private fun suggest() {
+        val ic = currentInputConnection
+        if (ic == null || !mayLearn || ui.page != Page.LETTERS || wordSwipe != null) {
+            ui.suggestions = emptyList()
+            return
+        }
+        val before = ic.getTextBeforeCursor(48, 0) ?: ""
+        val picked = memory.suggest(Words.current(before))
+        if (picked != ui.suggestions) ui.suggestions = picked
+    }
+
+    override fun pickSuggestion(word: String) {
+        val ic = currentInputConnection ?: return
+        val typed = Words.current(ic.getTextBeforeCursor(48, 0) ?: "")
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(typed.length, 0)
+        ic.commitText("$word ", 1)
+        ic.endBatchEdit()
+        learn(word)
+        lastSpaceAt = SystemClock.uptimeMillis()
+        ui.shift.typed()
+        ui.syncShift()
+    }
+
+    /** The word just before the cursor is finished: the next suggestions can offer it. */
+    private fun learnWordBefore() {
+        val ic = currentInputConnection ?: return
+        learn(Words.current(ic.getTextBeforeCursor(48, 0) ?: ""))
+    }
+
+    private fun learn(word: String) {
+        if (!mayLearn || ui.secret || word.length < 2) return
+        memory.learn(word)
+        typingDirty = true
+        main.removeCallbacks(saveWords)
+        main.postDelayed(saveWords, SAVE_WORDS_MS)
+    }
+
+    private fun saveTyping() {
+        typingDirty = false
+        getSharedPreferences(TYPING_PREFS, MODE_PRIVATE).edit()
+            .putString("words", memory.saved())
+            .putString("emoji", ui.recentEmoji.joinToString("\n"))
+            .apply()
+    }
+
+    override fun paste(text: String) {
+        currentInputConnection?.commitText(text, 1) ?: return
+        ui.page = Page.LETTERS
+    }
+
+    override fun openSettings() {
+        openApp()
+    }
+
+    /** A copy made while the keyboard runs, unless the app marked it secret (a password manager). */
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { noteClip() }
+
+    private fun noteClip() {
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
+        val clip = runCatching { clipboard.primaryClip }.getOrNull() ?: return
+        val secret = Build.VERSION.SDK_INT >= 33 && clip.description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true
+        if (secret || ui.secret || clip.itemCount == 0) return
+        val text = clip.getItemAt(0).coerceToText(this)?.toString()?.trim().orEmpty()
+        if (text.isEmpty() || text.length > MAX_CLIP) return
+        ui.clips = (listOf(text) + ui.clips.filter { it != text }).take(RECENT_CLIPS)
+    }
+
+    override fun typeEmoji(text: String) {
+        currentInputConnection?.commitText(text, 1) ?: return
+        ui.recentEmoji = (listOf(text) + ui.recentEmoji.filter { it != text }).take(RECENT_EMOJI)
+        typingDirty = true
+        main.removeCallbacks(saveWords)
+        main.postDelayed(saveWords, SAVE_WORDS_MS)
+    }
+
+    // ---- Backspace swiped left: whole words ----------------------------------------------------
+
+    override fun selectWordsBack(count: Int) {
+        val ic = currentInputConnection ?: return
+        val swipe = wordSwipe ?: run {
+            val extracted = ic.getExtractedText(ExtractedTextRequest(), 0) ?: return
+            val end = extracted.startOffset + extracted.selectionEnd
+            (end to (ic.getTextBeforeCursor(400, 0) ?: "").toString()).also { wordSwipe = it }
+        }
+        val (end, before) = swipe
+        val back = Words.backOver(before, count)
+        ic.setSelection(end - back, end)
+    }
+
+    override fun endWordSwipe(delete: Boolean) {
+        val (end, _) = wordSwipe ?: return
+        val ic = currentInputConnection
+        wordSwipe = null
+        if (ic == null) return
+        if (delete && !ic.getSelectedText(0).isNullOrEmpty()) ic.commitText("", 1) else ic.setSelection(end, end)
+    }
+
+    /**
+     * How far up the phone's bar reaches. With gesture navigation since Android 13 the keyboard's own
+     * window carries the back and switch-keyboard buttons, a bar's height tall, even where the
+     * reported inset is only the thin gesture line.
+     */
+    private fun bottomOf(insets: WindowInsetsCompat): Int {
+        val reported = maxOf(
+            insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom,
+            insets.getInsets(WindowInsetsCompat.Type.tappableElement()).bottom,
+        )
+        val gestures = Build.VERSION.SDK_INT >= 33 && Settings.Secure.getInt(contentResolver, "navigation_mode", 0) == 2
+        val buttons = (resources.displayMetrics.density * IME_BUTTONS_DP).toInt()
+        return if (gestures) maxOf(reported, buttons) else reported
     }
 
     private fun currentSubtype(): InputMethodSubtype? = getSystemService(InputMethodManager::class.java)?.currentInputMethodSubtype
@@ -218,7 +370,10 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
     // ---- Keys --------------------------------------------------------------------------------
 
     override fun type(text: String) {
-        currentInputConnection?.commitText(text, 1) ?: return
+        val ic = currentInputConnection ?: return
+        // A sign after a word finishes it; a letter or the tick goes on with it.
+        if (text.length == 1 && !text[0].isLetter() && text != "ʼ") learnWordBefore()
+        ic.commitText(text, 1)
         ui.shift.typed()
         ui.syncShift()
     }
@@ -253,12 +408,21 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
             KeyKind.LETTERS -> ui.page = Page.LETTERS
             KeyKind.ENTER -> enter()
             KeyKind.GLOBE -> nextKeyboard()
+            KeyKind.COMMA_EMOJI -> {
+                ui.page = Page.EMOJI
+                ui.suggestions = emptyList()
+            }
+            KeyKind.CLIPBOARD -> {
+                ui.page = Page.CLIPBOARD
+                ui.suggestions = emptyList()
+            }
             KeyKind.CHAR, KeyKind.SPACE, KeyKind.BACKSPACE -> {}
         }
     }
 
     private fun enter() {
         val ic = currentInputConnection ?: return
+        learnWordBefore()
         val action = Enter.code(ui.enter)
         when {
             action != null -> ic.performEditorAction(action)
@@ -311,8 +475,26 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         when (hold.up()) {
             HoldToTalk.Release.FINISH -> Core.get(this).bubble(BubbleAction.HOLD_END)
             // Not `type`: a space should not use up a shift tapped for the next word.
-            HoldToTalk.Release.SPACE -> currentInputConnection?.commitText(" ", 1)
+            HoldToTalk.Release.SPACE -> space()
             HoldToTalk.Release.NONE -> {}
+        }
+    }
+
+    /** A space, or with a second one quickly after a word, a full stop and a space, as on Gboard. */
+    private fun space() {
+        val ic = currentInputConnection ?: return
+        learnWordBefore()
+        val now = SystemClock.uptimeMillis()
+        val before = ic.getTextBeforeCursor(2, 0) ?: ""
+        if (Words.doubleSpaceMakesStop(before, now - lastSpaceAt)) {
+            ic.beginBatchEdit()
+            ic.deleteSurroundingText(1, 0)
+            ic.commitText(". ", 1)
+            ic.endBatchEdit()
+            lastSpaceAt = 0L
+        } else {
+            ic.commitText(" ", 1)
+            lastSpaceAt = now
         }
     }
 
@@ -641,6 +823,12 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
 
     companion object {
         private const val HOLD_MS = 300L
+        private const val TYPING_PREFS = "keyboard_typing"
+        private const val SAVE_WORDS_MS = 2_000L
+        private const val RECENT_EMOJI = 32
+        private const val RECENT_CLIPS = 10
+        private const val IME_BUTTONS_DP = 48
+        private const val MAX_CLIP = 2_000
         private const val NOTE_MS = 5_000L
         private const val LONG_NOTE_MS = 8_000L
         private const val FIRST_LOOK_MS = 1_200L

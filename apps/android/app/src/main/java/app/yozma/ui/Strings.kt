@@ -321,6 +321,11 @@ private val TEXTS: Map<String, Array<String>> = mapOf(
     "kb.delete" to arrayOf("Öçiriş", "Удалить", "Delete"),
     "kb.switch" to arrayOf("Boşqa klaviatura", "Другая клавиатура", "Next keyboard"),
     "kb.enter" to arrayOf("Kiritiş", "Ввод", "Enter"),
+    "kb.emoji" to arrayOf("Emoji", "Эмодзи", "Emoji"),
+    "kb.clipboard" to arrayOf("Bufer", "Буфер обмена", "Clipboard"),
+    "kb.clipEmpty" to arrayOf("Nusxa olingan matn şu yerda çiqadi", "Здесь появится скопированный текст", "Text you copy shows up here"),
+    "kb.settings" to arrayOf("Sozlamalar", "Настройки", "Settings"),
+    "kb.letters" to arrayOf("Harflar", "Буквы", "Letters"),
 
     // Home
     "tab.home" to arrayOf("Boş sahifa", "Главная", "Home"),
