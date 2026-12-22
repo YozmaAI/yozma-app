@@ -1,18 +1,20 @@
 //! Turns a meeting recorded with yozma-audio's `meeting_record` (`siz.wav` and `ular.wav`) into one
 //! text, in the order things were said, and says what it cost. For measuring only.
 //!
-//! `cargo run --release -p yozma-local --example meeting_text -- <folder with the models> <meeting> [--ru] [--live | --words]`
+//! `cargo run --release -p yozma-local --example meeting_text -- <folder with the models> <meeting> [--ru] [--raw] [--live | --words]`
 //!
 //! On its own: the careful pass over the finished recording. The other two hear both channels at the
 //! pace of speech on one thread, as during a meeting, which shows whether this computer keeps up:
 //! `--live` a sentence at a time (what Kotib is to do), `--words` word by word, as a dictation is.
-//! `--ru` hears Russian and English, otherwise Uzbek.
+//! `--ru` hears Russian and English, otherwise Uzbek. The speakers' sound is taken out of the
+//! microphone first, unless `--raw`.
 //!
 //! The text goes to `matn.txt`, `matn-live.txt` or `matn-words.txt` in the meeting's folder.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tinyasr::{DEFAULT_BEAM, Event, Files, Models, Options, SAMPLE_RATE, Session, Transcription, Word};
+use yozma_core::echo::EchoCanceller;
 use yozma_local::sentences::{Piece, Sentences};
 
 /// 100 ms, as the microphone gives it.
@@ -180,7 +182,9 @@ fn main() -> Outcome<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
     let plain: Vec<&String> = args.iter().filter(|arg| !arg.starts_with("--")).collect();
-    let [folder, meeting] = plain[..] else { return Err("usage: meeting_text <models> <meeting> [--ru] [--live | --words]".into()) };
+    let [folder, meeting] = plain[..] else {
+        return Err("usage: meeting_text <models> <meeting> [--ru] [--raw] [--live | --words]".into());
+    };
     let (folder, meeting) = (Path::new(folder), Path::new(meeting));
     let (file, languages): (_, &[&str]) = if has("--ru") { ("en-ru-uk.tzf", &["ru", "en"]) } else { ("uz.tzf", &["uz-Latn"]) };
 
@@ -190,6 +194,14 @@ fn main() -> Outcome<()> {
         if path.is_file() {
             channels.push((who, read_wav(&path)?));
         }
+    }
+    if let [(_, you), (_, them)] = &mut channels[..]
+        && !has("--raw")
+    {
+        let began = Instant::now();
+        let mut canceller = EchoCanceller::default();
+        *you = you.chunks(PIECE).zip(them.chunks(PIECE)).flat_map(|(you, them)| canceller.push(you, them)).collect();
+        println!("aks-sado olib tashlandi: {} ms da", began.elapsed().as_millis());
     }
     if channels.is_empty() {
         return Err(format!("no siz.wav or ular.wav in {}", meeting.display()).into());

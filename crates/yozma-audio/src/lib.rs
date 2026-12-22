@@ -6,7 +6,7 @@ mod system;
 mod wav;
 
 pub use mic::{MicChoice, MicSource, input_device_names, privacy_block};
-pub use system::{SystemSound, SystemSoundError};
+pub use system::{InStep, SystemSound, SystemSoundError};
 pub use wav::{WavError, WavSource, decode_wav};
 pub use yozma_core::resample::Resampler;
 

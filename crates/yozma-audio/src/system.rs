@@ -213,14 +213,39 @@ fn listen(timeline: &Arc<Mutex<Timeline>>, started: Instant) -> Result<Listening
     Ok(Listening { _stream: stream, dead })
 }
 
+/// Keeps another source, the microphone, in step with a [`SystemSound`]. A device can take half a
+/// second from being opened to its first audio, so when it was opened says nothing: only when its
+/// audio arrives does.
+pub struct InStep {
+    began: Instant,
+    sent: u64,
+}
+
+impl InStep {
+    /// `began`: when the other source's first sample was, see [`SystemSound::began`].
+    pub fn with(began: Instant) -> Self {
+        Self { began, sent: 0 }
+    }
+
+    /// For a chunk that arrived at `arrived`: how many samples of silence go before it.
+    pub fn silence_before(&mut self, chunk: usize, arrived: Instant) -> usize {
+        let behind = Timeline::at(arrived.saturating_duration_since(self.began)).saturating_sub(self.sent + chunk as u64);
+        let late = LATE_MS * u64::from(SAMPLE_RATE) / 1_000;
+        let silence = if self.sent == 0 || behind > late { behind } else { 0 };
+        self.sent += silence + chunk as u64;
+        silence as usize
+    }
+}
+
 /// Listens until dropped. Dropping it closes the stream before it returns.
 pub struct SystemSound {
+    began: Instant,
     stop: Option<mpsc::Sender<()>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SystemSound {
-    /// `on_chunk` gets 100 ms of 16 kHz mono at a time, from the moment this returns, without
+    /// `on_chunk` gets 100 ms of 16 kHz mono at a time, from [`SystemSound::began`] on, without
     /// gaps. It runs on the audio thread, so it must only pass the audio on. Opening a device can
     /// take a second: not for the thread that draws.
     ///
@@ -242,7 +267,7 @@ impl SystemSound {
                         return;
                     }
                 };
-                let _ = opened.send(Ok(()));
+                let _ = opened.send(Ok(started));
                 let mut tried = Instant::now();
                 while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(TICK) {
                     if listening.as_ref().is_some_and(|listening| listening.dead.load(Ordering::SeqCst)) {
@@ -259,10 +284,17 @@ impl SystemSound {
             })
             .map_err(|error| SystemSoundError::Failed(error.to_string()))?;
         match outcome.recv() {
-            Ok(Ok(())) => Ok(Self { stop: Some(stop), worker: Some(worker) }),
+            Ok(Ok(began)) => Ok(Self { began, stop: Some(stop), worker: Some(worker) }),
             Ok(Err(error)) => Err(error),
             Err(_) => Err(SystemSoundError::Failed("the listening thread ended".into())),
         }
+    }
+}
+
+impl SystemSound {
+    /// When its first sample was. A little before `start` returned: opening the device took a while.
+    pub fn began(&self) -> Instant {
+        self.began
     }
 }
 
@@ -354,6 +386,19 @@ mod tests {
         }
         let heard = heard.lock().unwrap();
         assert!(heard[8_000].abs_diff((0.4 * f32::from(i16::MAX)) as i16) < 200);
+    }
+
+    #[test]
+    fn a_microphone_slow_to_start_is_put_where_its_audio_belongs() {
+        let began = Instant::now();
+        let mut microphone = InStep::with(began);
+        // Its first 100 ms were all there 600 ms after the start, so they began at 500 ms.
+        assert_eq!(microphone.silence_before(1_600, began + ms(600)), 8_000);
+        // Steady from there, and a little late once: nothing to put in.
+        assert_eq!(microphone.silence_before(1_600, began + ms(700)), 0);
+        assert_eq!(microphone.silence_before(1_600, began + ms(950)), 0);
+        // It was gone for a second.
+        assert_eq!(microphone.silence_before(1_600, began + ms(1_900)), 16_000);
     }
 
     #[test]

@@ -9,9 +9,9 @@
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use yozma_audio::{MicChoice, MicSource, SystemSound};
+use yozma_audio::{InStep, MicChoice, MicSource, SystemSound};
 use yozma_core::audio::SAMPLE_RATE;
 use yozma_core::ports::{AudioEvent, AudioSource};
 
@@ -74,7 +74,8 @@ impl Wav {
 }
 
 enum Heard {
-    You(Box<[i16]>),
+    /// And when it arrived.
+    You(Box<[i16]>, Instant),
     Them(Box<[i16]>),
     Stop,
 }
@@ -95,17 +96,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let system = SystemSound::start(move |chunk| {
         let _ = to.send(Heard::Them(chunk));
     })?;
-    let started = Instant::now();
+    let started = system.began();
 
-    // The microphone may open later than the system's sound: that much silence goes first.
-    let mic_late = Arc::new(Mutex::new(Duration::ZERO));
+    let mut in_step = InStep::with(started);
     let mut source = MicSource::new(MicChoice::default());
     let mic = with_mic.then(|| {
-        let (to, late) = (sender.clone(), mic_late.clone());
+        let to = sender.clone();
         source.start(Arc::new(move |event| match event {
-            AudioEvent::Opened => *late.lock().unwrap() = started.elapsed(),
+            AudioEvent::Opened => {}
             AudioEvent::Chunk(chunk) => {
-                let _ = to.send(Heard::You(chunk));
+                let _ = to.send(Heard::You(chunk, Instant::now()));
             }
             AudioEvent::Failed(code) => eprintln!("mikrofon: {}", code.as_str()),
         }))
@@ -123,12 +123,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while limit.is_none_or(|limit| started.elapsed() < limit) {
         match heard.recv_timeout(Duration::from_millis(100)) {
             Ok(Heard::Them(chunk)) => them.push(&chunk)?,
-            Ok(Heard::You(chunk)) => {
+            Ok(Heard::You(chunk, arrived)) => {
                 if let Some(you) = &mut you {
-                    if you.samples == 0 {
-                        let late = mic_late.lock().unwrap().as_millis() as usize * SAMPLE_RATE as usize / 1_000;
-                        you.push(&vec![0; late])?;
-                    }
+                    you.push(&vec![0; in_step.silence_before(chunk.len(), arrived)])?;
                     you.push(&chunk)?;
                 }
             }
