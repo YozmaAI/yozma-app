@@ -6,6 +6,7 @@
 
 pub mod adpcm;
 pub mod audio;
+pub mod calls;
 pub mod engine;
 pub mod errors;
 pub mod fake;

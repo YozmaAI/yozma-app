@@ -62,6 +62,7 @@ const state: Settings = {
   transform_auto: "",
   onboarded: !query.has("setup"),
   live_text: "on",
+  kotib_detect: "on",
   speech_engine: "device",
   on_device: query.has("ondevice"),
 };
@@ -413,6 +414,15 @@ mockIPC((command, args) => {
         repeat: /har kuni|every day|каждый день/i.test(text) ? "daily" : null,
       };
     }
+    case "call_card":
+      return query.get("card") === "call" ? { kind: query.has("over") ? "over" : "began", app: query.has("over") ? null : "Google Chrome" } : null;
+    case "call_card_accept":
+      if (query.has("fail")) throw query.get("fail");
+      return undefined;
+    case "call_card_close":
+      return undefined;
+    case "take_opened_meeting":
+      return query.has("meeting") ? Number(query.get("meeting")) : null;
     case "take_reminded_note":
       return null;
     case "open_sales_chat":

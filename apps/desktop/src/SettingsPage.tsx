@@ -47,7 +47,7 @@ function SelectRow<K extends SettingKey>({ setting, label, hint, current, option
   );
 }
 
-function ToggleRow({ label, hint, on, onChange, disabled }: { label: MessageKey; hint?: MessageKey; on: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
+export function ToggleRow({ label, hint, on, onChange, disabled }: { label: MessageKey; hint?: MessageKey; on: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
   const t = useT();
   return (
     <div className="group-row">

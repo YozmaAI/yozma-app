@@ -38,6 +38,8 @@ export interface Settings {
   /** Learning a word when someone fixes it in the field right after a dictation. */
   dictionary_learning: "on" | "off";
   theme: "system" | "light" | "dark";
+  /** Offering to write a call down when one begins. */
+  kotib_detect: "on" | "off";
   /** Empty means whatever Windows has as its default. */
   mic_device: string;
   /** `vk:<code>`, `mouse:x1` or `mouse:x2`. */
@@ -485,6 +487,19 @@ export const meetings = () => invoke<MeetingRow[]>("meetings");
 export const meeting = (id: number) => invoke<Meeting | null>("meeting", { id });
 export const meetingSetTitle = (id: number, title: string) => invoke<void>("meeting_set_title", { id, title });
 export const meetingSetNotes = (id: number, notes: string) => invoke<void>("meeting_set_notes", { id, notes });
+/** What the small card in the corner of the screen says. */
+export interface CallCard {
+  kind: "began" | "over";
+  /** The app the call is in. */
+  app: string | null;
+}
+export const callCard = () => invoke<CallCard | null>("call_card");
+/** Fails as `meetingStart` does. */
+export const callCardAccept = () => invoke<void>("call_card_accept");
+export const callCardClose = () => invoke<void>("call_card_close");
+/** The meeting the card asked to open, once. */
+export const takeOpenedMeeting = () => invoke<number | null>("take_opened_meeting");
+
 /** Fails with "plan", "quota", "offline", "signed_out", "not_ready" or "failed". */
 export const meetingSummarize = (id: number) => invoke<void>("meeting_summarize", { id });
 export const meetingDelete = (id: number) => invoke<void>("meeting_delete", { id });

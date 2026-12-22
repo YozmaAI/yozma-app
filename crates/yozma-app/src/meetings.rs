@@ -6,7 +6,7 @@
 use crate::Device;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use yozma_audio::meeting::{Ear, Side, Speech};
@@ -20,6 +20,10 @@ use yozma_store::{MeetingSide, MeetingTurn, Store};
 /// One left on by mistake ends by itself.
 const LONGEST: Duration = Duration::from_secs(3 * 60 * 60);
 const SAMPLES_PER_MS: usize = 16;
+/// Quieter than this, on average over a chunk, what the computer plays is silence (0.4%).
+const AUDIBLE: f64 = 0.004 * 32_768.0;
+/// As long as between two words of someone speaking.
+const STILL_HEARD: Duration = Duration::from_millis(1_500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeetingError {
@@ -89,11 +93,22 @@ struct Shared {
     finishing: Mutex<Option<i64>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     mic_problem: Mutex<Option<ErrorCode>>,
+    /// When the computer last played something.
+    others_heard: Mutex<Option<Instant>>,
     listener: Mutex<Option<Listener>>,
 }
 
 #[derive(Clone)]
 pub struct Meetings(Arc<Shared>);
+
+/// Does not keep Yozma from closing.
+pub(crate) struct WeakMeetings(Weak<Shared>);
+
+impl WeakMeetings {
+    pub(crate) fn upgrade(&self) -> Option<Meetings> {
+        self.0.upgrade().map(Meetings)
+    }
+}
 
 /// Audio comes with the moment it arrived: by the time it is looked at, seconds may have passed.
 enum Heard {
@@ -112,12 +127,22 @@ impl Meetings {
             finishing: Mutex::default(),
             worker: Mutex::default(),
             mic_problem: Mutex::default(),
+            others_heard: Mutex::default(),
             listener: Mutex::default(),
         }))
     }
 
     pub fn on_news(&self, listener: impl Fn(&MeetingNews) + Send + Sync + 'static) {
         *self.0.listener.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakMeetings {
+        WeakMeetings(Arc::downgrade(&self.0))
+    }
+
+    /// In the meeting being recorded, just now.
+    pub(crate) fn others_are_heard(&self) -> bool {
+        self.0.others_heard.lock().unwrap().is_some_and(|at| at.elapsed() < STILL_HEARD)
     }
 
     pub fn state(&self) -> MeetingState {
@@ -140,8 +165,14 @@ impl Meetings {
         }
         let (to_worker, heard) = channel();
 
-        let them = to_worker.clone();
+        *self.0.others_heard.lock().unwrap() = None;
+        let (them, shared) = (to_worker.clone(), Arc::downgrade(&self.0));
         let system = SystemSound::start(move |chunk| {
+            if audible(&chunk)
+                && let Some(shared) = shared.upgrade()
+            {
+                *shared.others_heard.lock().unwrap() = Some(Instant::now());
+            }
             let _ = them.send(Heard::Them(chunk, Instant::now()));
         })
         .inspect_err(|error| log::warn!("meeting: {error}"))
@@ -271,6 +302,11 @@ impl Shared {
         *self.finishing.lock().unwrap() = None;
         self.tell(&MeetingNews::Changed);
     }
+}
+
+fn audible(chunk: &[i16]) -> bool {
+    let power: f64 = chunk.iter().map(|&sample| f64::from(sample).powi(2)).sum();
+    power > AUDIBLE.powi(2) * chunk.len() as f64
 }
 
 /// Until told to stop: takes the audio as it comes, and hands on each sentence when it is over.

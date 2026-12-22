@@ -17,7 +17,8 @@ import { WindowButtons } from "./WindowButtons";
 import { InviteDialog } from "./InviteDialog";
 import { ensureInviteSnippet, inviteDue, lastInviteShown, loadReferral, rememberInviteShown } from "./invite";
 import { LEGAL_VERSION } from "../../../packages/shared/src/plans";
-import { MEETINGS_CHANGED, type Referral, type SettingKey, type Settings, finishSetup, meetingState, recordConsent, setSetting, settings, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
+import { MEETINGS_CHANGED, type Referral, type SettingKey, type Settings, finishSetup, meetingState, recordConsent, setSetting, settings, takeOpenedMeeting, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
+import { applyTheme } from "./theme";
 import { LocaleContext, type MessageKey, translator } from "./i18n";
 import { useLibraryChanges } from "./library-events";
 import { type IncomingFile, nextIncoming } from "./files";
@@ -56,12 +57,6 @@ function rememberSideOpen(open: boolean) {
   } catch {
     // It opens again next time, nothing more.
   }
-}
-
-/** The chosen theme wins over the system's, and `system` leaves it to the stylesheet. */
-function applyTheme(theme: Settings["theme"]) {
-  if (theme === "system") document.documentElement.removeAttribute("data-theme");
-  else document.documentElement.setAttribute("data-theme", theme);
 }
 
 function isDark(theme: Settings["theme"]): boolean {
@@ -152,6 +147,22 @@ export function App() {
     return () => window.removeEventListener("focus", look);
   }, []);
   const revealed = useCallback(() => setReminded(null), []);
+
+  // The call card brings the Hub, or opens it: its meeting opens on the Kotib page.
+  const [openedMeeting, setOpenedMeeting] = useState<number | null>(null);
+  useEffect(() => {
+    const look = () =>
+      void takeOpenedMeeting().then((id) => {
+        if (id === null) return;
+        setSheet(null);
+        setPage("kotib");
+        setOpenedMeeting(id);
+      }, () => {});
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, []);
+  const meetingOpened = useCallback(() => setOpenedMeeting(null), []);
 
   // Once set up and signed in: the invite phrase joins the snippets, and the invite window opens
   // by itself on the first visit and then at most once a week.
@@ -332,7 +343,15 @@ export function App() {
             {page === "snippets" && <SnippetsPage />}
             {page === "notes" && <NotesPage hotkey={current.hotkey} reveal={reminded} onRevealed={revealed} />}
             {page === "files" && <FilesPage onPlans={() => setPlansOpen(true)} incoming={incoming} />}
-            {page === "kotib" && <KotibPage onPlans={() => setPlansOpen(true)} />}
+            {page === "kotib" && (
+              <KotibPage
+                detect={current.kotib_detect === "on"}
+                onDetect={(on) => void choose("kotib_detect", on ? "on" : "off")}
+                opened={openedMeeting}
+                onOpened={meetingOpened}
+                onPlans={() => setPlansOpen(true)}
+              />
+            )}
             {page === "transforms" && <TransformsPage current={current} onChoose={(key, value) => void choose(key, value)} />}
             <LearnedNotice />
           </main>

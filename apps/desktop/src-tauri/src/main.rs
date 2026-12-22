@@ -5,6 +5,7 @@
 //! The core does not depend on anything here. The WebView2 behind the Hub costs hundreds of
 //! megabytes, so it exists only while the Hub is open and is destroyed when it closes.
 
+mod call_card;
 mod updates;
 
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,7 @@ struct SettingsDto {
     voice_donation: &'static str,
     /// Learning a word when someone fixes a dictation in the field right after it.
     dictionary_learning: String,
+    kotib_detect: String,
     theme: String,
     mic_device: String,
     hotkey: String,
@@ -1307,6 +1309,7 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         voice_donation: if settings.donate_voice { "on" } else { "off" },
         dictionary_learning: hub_setting_or(&app, yozma_store::LEARNING_SETTING, "on"),
         theme: hub_setting_or(&app, "theme", "system"),
+        kotib_detect: hub_setting_or(&app, call_card::SETTING, "on"),
         mic_device: hub_setting_or(&app, "mic_device", ""),
         hotkey: hub_setting_or(&app, "hotkey", yozma_win::hook::DEFAULT_HOTKEY),
         launch_at_login: hub_setting_or(&app, "launch_at_login", "off"),
@@ -1410,7 +1413,7 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "bar_position" => yozma_core::settings::BarPosition::parse(value).is_some(),
         "sounds" => matches!(value, "on" | "off"),
         "save_audio" => matches!(value, "on" | "off"),
-        "dictionary_learning" => matches!(value, "on" | "off"),
+        "dictionary_learning" | call_card::SETTING => matches!(value, "on" | "off"),
         "script" => matches!(value, "latin" | "cyrillic"),
         "apostrophe" => matches!(value, "new" | "official" | "ascii"),
         "locale" => yozma_core::Locale::parse(value).is_some(),
@@ -1617,6 +1620,10 @@ const REMINDER_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_sec
 #[derive(Default)]
 struct ReminderShown(std::sync::Mutex<Option<(i64, std::time::Instant)>>);
 
+/// The meeting the call card asked for, until the Hub takes it.
+#[derive(Default)]
+struct MeetingToOpen(ReminderShown);
+
 impl ReminderShown {
     fn set(&self, id: i64) {
         *self.0.lock().unwrap() = Some((id, std::time::Instant::now()));
@@ -1782,6 +1789,8 @@ fn main() {
         .manage(FileJob::default())
         .manage(OpenedFile(std::sync::Mutex::new(opened)))
         .manage(ReminderShown::default())
+        .manage(MeetingToOpen::default())
+        .manage(call_card::CallCard::default())
         .invoke_handler(tauri::generate_handler![
             update_ready,
             file_transcribe_path,
@@ -1795,6 +1804,10 @@ fn main() {
             meeting_set_notes,
             meeting_summarize,
             meeting_delete,
+            call_card::call_card,
+            call_card::call_card_accept,
+            call_card::call_card_close,
+            call_card::take_opened_meeting,
             file_history,
             delete_file_history_item,
             clear_file_history,
@@ -1931,6 +1944,10 @@ fn main() {
                     MeetingNews::Changed => for_hub.emit(MEETINGS_CHANGED, ()),
                 };
             });
+            if kotib_shown() && core.meetings().state().available {
+                let for_card = app.handle().clone();
+                core.meetings().watch_calls(move |news| call_card::tell(&for_card, news));
+            }
             // A fix taught the dictionary a word: the Hub says so, with Undo, if it is open.
             let for_hub = app.handle().clone();
             core.on_word_learned(move |words| {
@@ -1980,7 +1997,7 @@ fn main() {
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
         // The page cannot be trusted to say goodbye: a microphone left open would stay open, and a
         // dictation key left in its test would stop dictating.
-        RunEvent::WindowEvent { event: WindowEvent::Destroyed, .. } => {
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == HUB_LABEL => {
             let core = handle.state::<App>();
             core.mic_test().stop();
             core.hook().stop_key_test();
@@ -2088,6 +2105,7 @@ mod tests {
         assert!(is_valid_setting("retention", "never"));
         assert!(is_valid_setting("language_hints", "ru-RU,en-US"));
         assert!(is_valid_setting("theme", "dark"));
+        assert!(is_valid_setting("kotib_detect", "off"));
         assert!(is_valid_setting("bar_position", "top"));
         assert!(!is_valid_setting("bar_position", "left"));
         assert!(is_valid_setting("sounds", "off"));

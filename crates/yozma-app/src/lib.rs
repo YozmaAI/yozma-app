@@ -2,6 +2,7 @@
 //! runner both start this, so everything here can be exercised without a WebView.
 
 mod account;
+mod calls;
 mod crash;
 mod deeplink;
 mod desktop;
@@ -26,6 +27,7 @@ use yozma_core::ports::{AudioSource, Notice, PlanLimits, Rewriter, SessionStore,
 use yozma_core::transforms::digit_mask;
 
 pub use account::{CloudLink, CredentialChoice, OPEN_HUB_LINK, text_key};
+pub use calls::CallNews;
 pub use deeplink::forward_deep_link;
 pub use meetings::{MeetingError, MeetingNews, MeetingState, Meetings};
 pub use setup::MicTest;

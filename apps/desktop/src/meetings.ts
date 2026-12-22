@@ -50,6 +50,12 @@ export function summaryText(summary: MeetingSummary, t: Translate): string {
     .join("\n\n");
 }
 
+const START_PROBLEMS: Record<string, MessageKey> = {
+  busy: "kotib.problemBusy",
+  no_sound: "kotib.problemNoSound",
+};
+export const startProblem = (code: unknown): MessageKey => START_PROBLEMS[String(code)] ?? "kotib.problemStart";
+
 const SUMMARY_PROBLEMS: Record<string, MessageKey> = {
   plan: "kotib.summaryPlan",
   quota: "kotib.summaryQuota",

@@ -16,4 +16,11 @@ Kotib karnay ovozini mikrofondan [Sonora](https://github.com/dignifiedquire/sono
 - Mualliflar: The WebRTC project authors, Sonora mualliflari
 - Litsenziya: [BSD-3-Clause](https://github.com/dignifiedquire/sonora/blob/main/LICENSE)
 
+## Anarlog va OpenWhispr
+
+Kotib qo'ng'iroq boshlanganini va tugaganini ikki ochiq loyihaning qoidalari bilan payqaydi (`crates/yozma-core/src/calls.rs`). Kod Rust'da qayta yozilgan, vaqt chegaralari va mantiq o'shalardan olingan.
+
+- Boshlanishi: [Anarlog](https://github.com/fastrepl/anarlog), MIT, Copyright (c) 2023-present Fastrepl, Inc.
+- Tugashi: [OpenWhispr](https://github.com/OpenWhispr/openwhispr), MIT, Copyright (c) 2024 OpenWhispr Team
+
 Boshqa Rust va npm kutubxonalari o'z litsenziyalari bilan `Cargo.lock` va `pnpm-lock.yaml` da ko'rsatilgan.

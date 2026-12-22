@@ -5127,3 +5127,61 @@ input.meeting-title::placeholder {
   gap: 10px 12px;
   margin-top: 20px;
 }
+
+.meeting-detect {
+  margin-top: 28px;
+}
+
+.call-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 100vh;
+  padding: 0 10px 0 16px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+}
+
+.call-card > div {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.call-card strong {
+  font-weight: 600;
+}
+
+.call-card p {
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.call-card span {
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.call-card-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--pill);
+  background: none;
+  color: var(--ink-faint);
+  cursor: pointer;
+}
+
+.call-card-close:hover {
+  background: var(--button-soft);
+  color: var(--ink);
+}

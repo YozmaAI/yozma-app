@@ -12,6 +12,8 @@ pub mod credentials;
 #[cfg(windows)]
 pub mod hook;
 #[cfg(windows)]
+pub mod mic_use;
+#[cfg(windows)]
 pub mod sound;
 #[cfg(windows)]
 pub mod system;
@@ -34,6 +36,9 @@ pub mod credentials;
 #[cfg(target_os = "macos")]
 #[path = "mac/hook.rs"]
 pub mod hook;
+#[cfg(target_os = "macos")]
+#[path = "mac/mic_use.rs"]
+pub mod mic_use;
 #[cfg(target_os = "macos")]
 #[path = "mac/sound.rs"]
 pub mod sound;

@@ -22,20 +22,29 @@ import {
   meetingSummarize,
   meetings as readMeetings,
 } from "./api";
+import { ToggleRow } from "./SettingsPage";
 import { clock } from "./files";
 import { dayKey, formatDay, formatTimeOfDay } from "./format";
 import { LocaleContext, type MessageKey, useT } from "./i18n";
-import { blocksOf, meetingText, sideName, stepNote, summaryProblem, withTurn } from "./meetings";
+import { blocksOf, meetingText, sideName, startProblem, stepNote, summaryProblem, withTurn } from "./meetings";
 
 const SAVE_AFTER_MS = 600;
 
-const START_PROBLEMS: Record<string, MessageKey> = {
-  busy: "kotib.problemBusy",
-  no_sound: "kotib.problemNoSound",
-};
-
 /** Kotib: meetings written down on this computer, one side at a time. */
-export function KotibPage({ onPlans }: { onPlans: () => void }) {
+export function KotibPage({
+  detect,
+  onDetect,
+  opened,
+  onOpened,
+  onPlans,
+}: {
+  detect: boolean;
+  onDetect: (on: boolean) => void;
+  /** A meeting to open right away, asked for outside this page. */
+  opened: number | null;
+  onOpened: () => void;
+  onPlans: () => void;
+}) {
   const t = useT();
   const [state, setState] = useState<MeetingState | null>(null);
   const [rows, setRows] = useState<MeetingRow[] | null>(null);
@@ -49,6 +58,11 @@ export function KotibPage({ onPlans }: { onPlans: () => void }) {
   }, []);
   useEffect(read, [read]);
   useAppEvent(MEETINGS_CHANGED, read);
+  useEffect(() => {
+    if (opened === null) return;
+    setOpenId(opened);
+    onOpened();
+  }, [opened, onOpened]);
 
   const start = async () => {
     setStarting(true);
@@ -56,7 +70,7 @@ export function KotibPage({ onPlans }: { onPlans: () => void }) {
     try {
       setOpenId(await meetingStart());
     } catch (error) {
-      setProblem(START_PROBLEMS[String(error)] ?? "kotib.problemStart");
+      setProblem(startProblem(error));
     }
     setStarting(false);
     read();
@@ -100,6 +114,9 @@ export function KotibPage({ onPlans }: { onPlans: () => void }) {
       )}
       {rows?.length === 0 && <p className="empty">{t("kotib.empty")}</p>}
       {rows && rows.length > 0 && <MeetingList rows={rows} onOpen={setOpenId} />}
+      <div className="group meeting-detect">
+        <ToggleRow label="kotib.detect" hint="kotib.detectHint" on={detect} onChange={onDetect} />
+      </div>
     </div>
   );
 }
