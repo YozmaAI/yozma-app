@@ -1,6 +1,6 @@
-import { listen } from "@tauri-apps/api/event";
 import { ArrowLeft, Check, Copy, Square, Trash2 } from "lucide-react";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useAppEvent } from "./app-event";
 import { PageHead, Tabs } from "./PageHead";
 import {
   MEETING_SAID,
@@ -30,23 +30,6 @@ const START_PROBLEMS: Record<string, MessageKey> = {
   busy: "kotib.problemBusy",
   no_sound: "kotib.problemNoSound",
 };
-
-/** Hears an event of the app for as long as the page is open. */
-function useAppEvent<T>(name: string, heard: (payload: T) => void) {
-  const latest = useRef(heard);
-  latest.current = heard;
-  useEffect(() => {
-    let stop: (() => void) | undefined;
-    let gone = false;
-    listen<T>(name, (event) => latest.current(event.payload))
-      .then((unlisten) => (gone ? unlisten() : (stop = unlisten)))
-      .catch(() => {});
-    return () => {
-      gone = true;
-      stop?.();
-    };
-  }, [name]);
-}
 
 /** Kotib: meetings written down on this computer, one side at a time. */
 export function KotibPage() {

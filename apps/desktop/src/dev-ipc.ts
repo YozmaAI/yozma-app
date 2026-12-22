@@ -243,6 +243,16 @@ let meetingItems: Meeting[] =
         },
       ];
 let meetingLive: number | null = null;
+// `?meetings=long` is in the middle of a long one.
+if (query.get("meetings") === "long") {
+  const turns = Array.from({ length: 60 }, (_, index) => ({
+    side: index % 2 === 0 ? ("them" as const) : ("you" as const),
+    startMs: index * 9000,
+    text: "Bu uzoq uçraşuvning yana bir gapi, matn ekranga siğmay qolişi uçun yozilgan.",
+  }));
+  meetingItems = [{ id: 1, title: "Uzoq uçraşuv", notes: "", startedAt: now - 540_000, endedAt: null, turns }];
+  meetingLive = 1;
+}
 // `?opened` has a voice message waiting, as if opened with Yozma from Telegram Desktop's folder.
 let opened: string | null = query.has("opened") ? "C:\\Users\\Sinov\\Downloads\\Telegram Desktop\\audio_1.ogg" : null;
 if (files !== null) Object.assign(profile, { files: files !== "free", fileSecondsLeft: files === "free" ? 0 : 4 * 3600 });

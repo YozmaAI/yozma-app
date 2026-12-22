@@ -4949,7 +4949,14 @@ input[type="text"] {
   }
 }
 
+/* Stays in sight however long the text gets: this is where a recording is stopped. */
 .meeting-top {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin: -27px -30px 0;
+  padding: 20px 30px 10px;
+  background: var(--page);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4974,6 +4981,22 @@ input.meeting-title[type="text"] {
   font: 600 22px/1.3 var(--font-display);
   outline: none;
   user-select: text;
+}
+
+.nav-item .live-dot {
+  margin-left: auto;
+}
+
+.side.closed .nav-item {
+  position: relative;
+}
+
+.side.closed .nav-item .live-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
 }
 
 input.meeting-title::placeholder {

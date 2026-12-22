@@ -17,11 +17,12 @@ import { WindowButtons } from "./WindowButtons";
 import { InviteDialog } from "./InviteDialog";
 import { ensureInviteSnippet, inviteDue, lastInviteShown, loadReferral, rememberInviteShown } from "./invite";
 import { LEGAL_VERSION } from "../../../packages/shared/src/plans";
-import { type Referral, type SettingKey, type Settings, finishSetup, meetingState, recordConsent, setSetting, settings, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
+import { MEETINGS_CHANGED, type Referral, type SettingKey, type Settings, finishSetup, meetingState, recordConsent, setSetting, settings, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
 import { LocaleContext, type MessageKey, translator } from "./i18n";
 import { useLibraryChanges } from "./library-events";
 import { type IncomingFile, nextIncoming } from "./files";
 import { useIncomingFiles } from "./opened-files";
+import { useAppEvent } from "./app-event";
 
 type Page = "dictation" | "insights" | "dictionary" | "snippets" | "notes" | "files" | "kotib" | "transforms";
 
@@ -97,7 +98,16 @@ export function App() {
 
   // Kotib is not ready for everyone yet: only builds made for trying it have its page.
   const [kotib, setKotib] = useState(false);
-  useEffect(() => void meetingState().then((state) => setKotib(state.available), () => {}), []);
+  // The microphone is on for as long as a meeting is recorded: every page says so.
+  const [meetingOn, setMeetingOn] = useState(false);
+  const lookAtMeetings = useCallback(() => {
+    void meetingState().then((state) => {
+      setKotib(state.available);
+      setMeetingOn(state.recording !== null);
+    }, () => {});
+  }, []);
+  useEffect(lookAtMeetings, [lookAtMeetings]);
+  useAppEvent(MEETINGS_CHANGED, lookAtMeetings);
 
   const locale = current?.locale ?? "uz-Latn";
   const t = translator(locale);
@@ -270,6 +280,7 @@ export function App() {
                 >
                   <Icon size={15} strokeWidth={1.6} />
                   <span className="side-label">{t(label)}</span>
+                  {id === "kotib" && meetingOn && <span className="live-dot" role="img" aria-label={t("kotib.recording")} />}
                 </button>
               ))}
             </div>
