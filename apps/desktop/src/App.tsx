@@ -332,7 +332,7 @@ export function App() {
             {page === "snippets" && <SnippetsPage />}
             {page === "notes" && <NotesPage hotkey={current.hotkey} reveal={reminded} onRevealed={revealed} />}
             {page === "files" && <FilesPage onPlans={() => setPlansOpen(true)} incoming={incoming} />}
-            {page === "kotib" && <KotibPage />}
+            {page === "kotib" && <KotibPage onPlans={() => setPlansOpen(true)} />}
             {page === "transforms" && <TransformsPage current={current} onChoose={(key, value) => void choose(key, value)} />}
             <LearnedNotice />
           </main>

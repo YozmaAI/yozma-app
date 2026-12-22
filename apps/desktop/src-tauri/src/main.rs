@@ -546,6 +546,7 @@ struct MeetingDto {
     started_at: u64,
     ended_at: Option<u64>,
     turns: Vec<MeetingTurnDto>,
+    summary: Option<serde_json::Value>,
 }
 
 /// Kotib is not ready for everyone: only builds made for trying it show it.
@@ -602,6 +603,7 @@ fn meeting(app: State<'_, App>, id: i64) -> Result<Option<MeetingDto>, String> {
         started_at: meeting.started_at_ms,
         ended_at: meeting.ended_at_ms,
         turns: meeting.turns.into_iter().map(MeetingTurnDto::from).collect(),
+        summary: meeting.summary.and_then(|summary| serde_json::from_str(&summary).ok()),
     }))
 }
 
@@ -613,6 +615,13 @@ fn meeting_set_title(app: State<'_, App>, id: i64, title: String) -> Result<(), 
 #[tauri::command]
 fn meeting_set_notes(app: State<'_, App>, id: i64, notes: String) -> Result<(), String> {
     app.store().set_meeting_notes(id, &notes).map_err(describe)
+}
+
+/// Fails with plan, quota, offline, signed_out, not_ready or failed. Written in the Hub's language.
+#[tauri::command]
+async fn meeting_summarize(app: State<'_, App>, id: i64) -> Result<(), &'static str> {
+    let locale = app.store().settings().locale;
+    app.summarize_meeting(id, locale).await
 }
 
 /// One being recorded is stopped first.
@@ -1784,6 +1793,7 @@ fn main() {
             meeting,
             meeting_set_title,
             meeting_set_notes,
+            meeting_summarize,
             meeting_delete,
             file_history,
             delete_file_history_item,

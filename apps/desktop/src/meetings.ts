@@ -1,6 +1,6 @@
-import type { MeetingTurn } from "./api";
+import type { MeetingSummary, MeetingTurn } from "./api";
 import { clock } from "./files";
-import type { Translate } from "./i18n";
+import type { MessageKey, Translate } from "./i18n";
 
 /** Sentences of one side in a row, shown under one name. */
 export interface SpokenBlock {
@@ -31,9 +31,37 @@ export function blocksOf(turns: readonly MeetingTurn[]): SpokenBlock[] {
 
 export const sideName = (side: MeetingTurn["side"], t: Translate) => t(side === "you" ? "kotib.you" : "kotib.them");
 
+/** Who does it and by when, as far as the meeting said. */
+export const stepNote = (step: MeetingSummary["nextSteps"][number]) => [step.owner, step.due].filter((part) => part?.trim()).join(", ");
+
+export function summaryText(summary: MeetingSummary, t: Translate): string {
+  const list = (title: string, lines: string[]) => (lines.length === 0 ? "" : [title, ...lines.map((line) => `- ${line}`)].join("\n"));
+  return [
+    summary.tldr.trim(),
+    list(t("kotib.decisions"), summary.decisions.map((point) => point.text)),
+    list(
+      t("kotib.nextSteps"),
+      summary.nextSteps.map((step) => (stepNote(step) ? `${step.action} (${stepNote(step)})` : step.action)),
+    ),
+    ...summary.topics.map((topic) => list(topic.title, topic.points.map((point) => point.text))),
+    list(t("kotib.openQuestions"), summary.openQuestions.map((point) => point.text)),
+  ]
+    .filter((part) => part !== "")
+    .join("\n\n");
+}
+
+const SUMMARY_PROBLEMS: Record<string, MessageKey> = {
+  plan: "kotib.summaryPlan",
+  quota: "kotib.summaryQuota",
+  offline: "kotib.summaryOffline",
+  signed_out: "kotib.summarySignedOut",
+  not_ready: "kotib.summaryNotReady",
+};
+export const summaryProblem = (code: unknown): MessageKey => SUMMARY_PROBLEMS[String(code)] ?? "kotib.summaryFailed";
+
 /** The whole meeting as text, for pasting somewhere. The person's own notes go first. */
-export function meetingText(meeting: { title: string; notes: string; turns: readonly MeetingTurn[] }, t: Translate): string {
+export function meetingText(meeting: { title: string; notes: string; turns: readonly MeetingTurn[]; summary: MeetingSummary | null }, t: Translate): string {
   const said = blocksOf(meeting.turns).map((block) => `[${clock(Math.floor(block.startMs / 1000))}] ${sideName(block.side, t)}: ${block.text}`);
-  const parts = [meeting.title.trim(), meeting.notes.trim(), said.join("\n")];
+  const parts = [meeting.title.trim(), meeting.notes.trim(), meeting.summary ? summaryText(meeting.summary, t) : "", said.join("\n")];
   return parts.filter((part) => part !== "").join("\n\n");
 }

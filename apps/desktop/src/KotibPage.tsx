@@ -9,6 +9,8 @@ import {
   type MeetingRow,
   type MeetingSaid,
   type MeetingState,
+  type MeetingSummary,
+  type SummaryPoint,
   copyText,
   meeting as readMeeting,
   meetingDelete,
@@ -17,12 +19,13 @@ import {
   meetingStart,
   meetingState,
   meetingStop,
+  meetingSummarize,
   meetings as readMeetings,
 } from "./api";
 import { clock } from "./files";
 import { dayKey, formatDay, formatTimeOfDay } from "./format";
 import { LocaleContext, type MessageKey, useT } from "./i18n";
-import { blocksOf, meetingText, sideName, withTurn } from "./meetings";
+import { blocksOf, meetingText, sideName, stepNote, summaryProblem, withTurn } from "./meetings";
 
 const SAVE_AFTER_MS = 600;
 
@@ -32,7 +35,7 @@ const START_PROBLEMS: Record<string, MessageKey> = {
 };
 
 /** Kotib: meetings written down on this computer, one side at a time. */
-export function KotibPage() {
+export function KotibPage({ onPlans }: { onPlans: () => void }) {
   const t = useT();
   const [state, setState] = useState<MeetingState | null>(null);
   const [rows, setRows] = useState<MeetingRow[] | null>(null);
@@ -65,6 +68,7 @@ export function KotibPage() {
         key={openId}
         id={openId}
         state={state}
+        onPlans={onPlans}
         onBack={() => {
           setOpenId(null);
           read();
@@ -123,10 +127,11 @@ function MeetingList({ rows, onOpen }: { rows: MeetingRow[]; onOpen: (id: number
   );
 }
 
-function MeetingView({ id, state, onBack }: { id: number; state: MeetingState | null; onBack: () => void }) {
+function MeetingView({ id, state, onPlans, onBack }: { id: number; state: MeetingState | null; onPlans: () => void; onBack: () => void }) {
   const t = useT();
   const [meeting, setMeeting] = useState<Meeting | null>(null);
-  const [tab, setTab] = useState<"text" | "notes">("text");
+  const [tab, setTab] = useState<"text" | "notes" | "summary">("text");
+  const [jump, setJump] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [problem, setProblem] = useState(false);
@@ -138,7 +143,7 @@ function MeetingView({ id, state, onBack }: { id: number; state: MeetingState | 
     readMeeting(id).then(
       (found) => {
         if (!found) return onBack();
-        setMeeting((old) => (old ? { ...old, turns: found.turns, endedAt: found.endedAt } : found));
+        setMeeting((old) => (old ? { ...old, turns: found.turns, endedAt: found.endedAt, summary: found.summary, title: old.title || found.title } : found));
       },
       () => setProblem(true),
     );
@@ -240,9 +245,22 @@ function MeetingView({ id, state, onBack }: { id: number; state: MeetingState | 
         tabs={[
           { id: "text", label: t("kotib.text") },
           { id: "notes", label: t("kotib.notes") },
+          { id: "summary", label: t("kotib.summary") },
         ]}
       />
-      {tab === "notes" ? (
+      {tab === "summary" && (
+        <Summary
+          meeting={meeting}
+          ready={!live && !finishing}
+          onPlans={onPlans}
+          onMade={readAgain}
+          onJump={(startMs) => {
+            setJump(startMs);
+            setTab("text");
+          }}
+        />
+      )}
+      {tab === "notes" && (
         <textarea
           className="note-field meeting-notes"
           value={meeting.notes}
@@ -253,9 +271,8 @@ function MeetingView({ id, state, onBack }: { id: number; state: MeetingState | 
             saveNotes(event.target.value);
           }}
         />
-      ) : (
-        <Transcript meeting={meeting} live={live} />
       )}
+      {tab === "text" && <Transcript meeting={meeting} live={live} jump={jump} onJumped={() => setJump(null)} />}
     </div>
   );
 }
@@ -317,7 +334,102 @@ function Consent() {
   );
 }
 
-function Transcript({ meeting, live }: { meeting: Meeting; live: boolean }) {
+/** Which meetings are being summarised: the answer comes to the meeting, whatever page is open by then. */
+const making = new Set<number>();
+
+/** What a model made of the meeting. Only the text goes to it, and only when the person asks. */
+function Summary({ meeting, ready, onPlans, onMade, onJump }: { meeting: Meeting; ready: boolean; onPlans: () => void; onMade: () => void; onJump: (startMs: number) => void }) {
+  const t = useT();
+  const [busy, setBusy] = useState(making.has(meeting.id));
+  const [problem, setProblem] = useState<MessageKey | null>(null);
+
+  const make = async () => {
+    making.add(meeting.id);
+    setBusy(true);
+    setProblem(null);
+    try {
+      await meetingSummarize(meeting.id);
+      onMade();
+    } catch (error) {
+      setProblem(summaryProblem(error));
+    }
+    making.delete(meeting.id);
+    setBusy(false);
+  };
+
+  const { summary } = meeting;
+  const locked = problem === "kotib.summaryPlan" || problem === "kotib.summaryQuota";
+  return (
+    <div className="meeting-summary">
+      {summary && <SummaryBody summary={summary} onJump={onJump} />}
+      {problem && (
+        <p className="inline-problem" role="alert">
+          {t(problem)}
+        </p>
+      )}
+      <div className="meeting-make">
+        <button type="button" className={summary ? "btn" : "btn solid"} disabled={busy || !ready || meeting.turns.length === 0} onClick={() => void make()}>
+          {t(busy ? "kotib.summaryMaking" : summary ? "kotib.summaryAgain" : "kotib.summaryMake")}
+        </button>
+        {locked && (
+          <button type="button" className="btn soft" onClick={onPlans}>
+            {t("kotib.plans")}
+          </button>
+        )}
+        {!summary && <span className="muted">{t(ready ? "kotib.summaryNote" : "kotib.summaryNotReady")}</span>}
+      </div>
+    </div>
+  );
+}
+
+function SummaryBody({ summary, onJump }: { summary: MeetingSummary; onJump: (startMs: number) => void }) {
+  const t = useT();
+  const at = (startMs: number) => (
+    <button type="button" className="meeting-at" title={t("kotib.showInText")} onClick={() => onJump(startMs)}>
+      {clock(Math.floor(startMs / 1000))}
+    </button>
+  );
+  const points = (title: string, items: SummaryPoint[], key: string = title) =>
+    items.length > 0 && (
+      <section key={key}>
+        <h2>{title}</h2>
+        <ul>
+          {items.map((item, index) => (
+            <li key={index}>
+              <span>{item.text}</span>
+              {at(item.startMs)}
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
+  return (
+    <>
+      <p className="meeting-tldr">{summary.tldr}</p>
+      {points(t("kotib.decisions"), summary.decisions)}
+      {summary.nextSteps.length > 0 && (
+        <section>
+          <h2>{t("kotib.nextSteps")}</h2>
+          <ul>
+            {summary.nextSteps.map((step, index) => (
+              <li key={index}>
+                <span>
+                  {step.action}
+                  {stepNote(step) && <small>{stepNote(step)}</small>}
+                </span>
+                {at(step.startMs)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {summary.topics.map((topic, index) => points(topic.title, topic.points, `topic-${index}`))}
+      {points(t("kotib.openQuestions"), summary.openQuestions)}
+    </>
+  );
+}
+
+function Transcript({ meeting, live, jump, onJumped }: { meeting: Meeting; live: boolean; jump: number | null; onJumped: () => void }) {
   const t = useT();
   const end = useRef<HTMLDivElement>(null);
   const blocks = blocksOf(meeting.turns);
@@ -327,11 +439,25 @@ function Transcript({ meeting, live }: { meeting: Meeting; live: boolean }) {
     if (!live || !mark) return;
     if (mark.getBoundingClientRect().top < window.innerHeight + 240) mark.scrollIntoView({ block: "end" });
   }, [live, meeting.turns]);
+  // From the summary: the words it rests on, shown for a moment.
+  const target = jump === null ? -1 : blocks.filter((block) => block.startMs <= jump).length - 1;
+  const found = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (jump === null) return;
+    found.current?.scrollIntoView({ block: "center" });
+    const timer = setTimeout(onJumped, 2500);
+    return () => clearTimeout(timer);
+    // `onJumped` is new on each render; the place to go is the same.
+  }, [jump]);
   if (blocks.length === 0) return <p className="empty">{t(live ? "kotib.listening" : "kotib.noText")}</p>;
   return (
     <div className="meeting-text">
-      {blocks.map((block) => (
-        <div key={`${block.side}-${block.startMs}`} className={`meeting-turn ${block.side}`}>
+      {blocks.map((block, index) => (
+        <div
+          key={`${block.side}-${block.startMs}`}
+          ref={index === target ? found : undefined}
+          className={`meeting-turn ${block.side}${index === target ? " found" : ""}`}
+        >
           <span className="history-time">{clock(Math.floor(block.startMs / 1000))}</span>
           <div>
             <span className="meeting-who">{sideName(block.side, t)}</span>

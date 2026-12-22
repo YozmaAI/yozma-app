@@ -434,6 +434,21 @@ export interface MeetingRow {
   preview: string;
 }
 
+/** Something said, and when in the meeting. */
+export interface SummaryPoint {
+  text: string;
+  startMs: number;
+}
+
+export interface MeetingSummary {
+  title: string;
+  tldr: string;
+  topics: { title: string; points: SummaryPoint[] }[];
+  decisions: SummaryPoint[];
+  nextSteps: { action: string; owner: string | null; due: string | null; startMs: number }[];
+  openQuestions: SummaryPoint[];
+}
+
 export interface Meeting {
   id: number;
   title: string;
@@ -441,6 +456,7 @@ export interface Meeting {
   startedAt: number;
   endedAt: number | null;
   turns: MeetingTurn[];
+  summary: MeetingSummary | null;
 }
 
 export interface MeetingState {
@@ -469,6 +485,8 @@ export const meetings = () => invoke<MeetingRow[]>("meetings");
 export const meeting = (id: number) => invoke<Meeting | null>("meeting", { id });
 export const meetingSetTitle = (id: number, title: string) => invoke<void>("meeting_set_title", { id, title });
 export const meetingSetNotes = (id: number, notes: string) => invoke<void>("meeting_set_notes", { id, notes });
+/** Fails with "plan", "quota", "offline", "signed_out", "not_ready" or "failed". */
+export const meetingSummarize = (id: number) => invoke<void>("meeting_summarize", { id });
 export const meetingDelete = (id: number) => invoke<void>("meeting_delete", { id });
 
 /** Said by the app when a file opened with Yozma ("Open with", a double click) is waiting. */

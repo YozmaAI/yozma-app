@@ -503,6 +503,52 @@ impl App {
         &self.meetings
     }
 
+    /// Asks for a meeting's summary, keeps it, and puts right the words it found misheard. Fails
+    /// with plan, quota, offline, signed_out, not_ready or failed.
+    pub async fn summarize_meeting(&self, id: i64, locale: yozma_core::Locale) -> Result<(), &'static str> {
+        let link = self.cloud.as_ref().filter(|link| link.is_signed_in()).ok_or("signed_out")?;
+        Self::summarize(&self.store, link, id, locale).await
+    }
+
+    /// The same without a running app, for trying it against a backend on this computer.
+    pub async fn summarize(store: &Store, link: &CloudLink, id: i64, locale: yozma_core::Locale) -> Result<(), &'static str> {
+        let kept = |error: yozma_store::StoreError| {
+            log::error!("meeting summary: {error}");
+            "failed"
+        };
+        let meeting = store.meeting(id).map_err(kept)?.ok_or("not_ready")?;
+        // Its last sentences may still be on their way, and they often hold what was agreed.
+        let ended = meeting.ended_at_ms.filter(|_| !meeting.turns.is_empty()).ok_or("not_ready")?;
+        let turns = meeting.turns.iter().map(|turn| yozma_cloud::SummaryTurn {
+            side: turn.side.as_str(),
+            start_ms: turn.start_ms,
+            text: turn.text.clone(),
+        });
+        let seconds = ended.saturating_sub(meeting.started_at_ms) / 1_000;
+        let summary = link.summarize_meeting(meeting.uid, seconds, locale, meeting.notes, turns.collect()).await.map_err(|error| {
+            log::warn!("meeting summary: {error}");
+            match error.kind {
+                ErrorKind::PlanRequired | ErrorKind::AccessRestricted => "plan",
+                ErrorKind::QuotaExceeded => "quota",
+                ErrorKind::Offline | ErrorKind::Timeout => "offline",
+                ErrorKind::AuthExpired => "signed_out",
+                _ => "failed",
+            }
+        })?;
+        let fixes: Vec<yozma_store::MeetingFix> = summary
+            .corrections
+            .iter()
+            .map(|fix| yozma_store::MeetingFix { turn: fix.turn, wrong: fix.wrong.clone(), right: fix.right.clone() })
+            .collect();
+        let json = serde_json::to_string(&summary).expect("a summary is plain data");
+        let done = store.save_meeting_summary(id, &json, &fixes).map_err(kept)?;
+        log::info!("meeting summary: kept, {done} of {} corrections made", fixes.len());
+        if meeting.title.is_empty() {
+            store.set_meeting_title(id, &summary.title).map_err(kept)?;
+        }
+        Ok(())
+    }
+
     /// From the next time the microphone opens.
     pub fn choose_mic(&self, name: &str) {
         name.clone_into(&mut self.mic_choice.lock().unwrap());

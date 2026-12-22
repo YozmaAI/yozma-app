@@ -33,8 +33,20 @@ pub(crate) const MIGRATION: &str = r#"
     CREATE INDEX meeting_turn_meeting ON meeting_turn (meeting_id, start_ms);
 "#;
 
+pub(crate) const SUMMARY_MIGRATION: &str = r#"
+    -- What a model made of a meeting, sealed: JSON the Hub reads. Made again, it takes the old one's
+    -- place. `heard` is what the recogniser wrote, sealed, where the summary corrected a word.
+    CREATE TABLE meeting_summary (
+        meeting_id INTEGER PRIMARY KEY REFERENCES meeting (id) ON DELETE CASCADE,
+        summary TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    ALTER TABLE meeting_turn ADD COLUMN heard TEXT;
+"#;
+
 const TITLE_KIND: &str = "meeting_title";
 const NOTES_KIND: &str = "meeting_notes";
+const SUMMARY_KIND: &str = "meeting_summary";
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_NOTES_CHARS: usize = 50_000;
 /// How much of a meeting its row in the list shows.
@@ -61,6 +73,32 @@ fn turn_kind(side: &str, start_ms: i64) -> String {
     format!("meeting_turn:{side}:{start_ms}")
 }
 
+fn heard_kind(side: &str, start_ms: i64) -> String {
+    format!("meeting_heard:{side}:{start_ms}")
+}
+
+/// A misheard word: in turn number `turn` of [`Meeting::turns`], `wrong` should be `right`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeetingFix {
+    pub turn: usize,
+    pub wrong: String,
+    pub right: String,
+}
+
+/// The text with the words put right, if they stand in it on their own and exactly once: else it
+/// is not clear what was meant.
+fn put_right(text: &str, fix: &MeetingFix) -> Option<String> {
+    let part_of_word = |c: char| c.is_alphanumeric() || matches!(c, '\'' | 'ʻ' | 'ʼ' | '’' | '‘');
+    let mut places = text.match_indices(fix.wrong.as_str()).map(|(at, _)| at).filter(|&at| {
+        !text[..at].chars().next_back().is_some_and(part_of_word) && !text[at + fix.wrong.len()..].chars().next().is_some_and(part_of_word)
+    });
+    let at = places.next()?;
+    if fix.wrong.trim().is_empty() || places.next().is_some() {
+        return None;
+    }
+    Some(format!("{}{}{}", &text[..at], fix.right, &text[at + fix.wrong.len()..]))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeetingTurn {
     pub side: MeetingSide,
@@ -85,12 +123,16 @@ pub struct MeetingRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Meeting {
     pub id: i64,
+    /// The same everywhere, unlike `id`.
+    pub uid: String,
     pub title: String,
     pub notes: String,
     pub started_at_ms: u64,
     pub ended_at_ms: Option<u64>,
     /// In the order they were said.
     pub turns: Vec<MeetingTurn>,
+    /// JSON, as it was given to `save_meeting_summary`.
+    pub summary: Option<String>,
 }
 
 type Raw = (i64, String, String, String, i64, Option<i64>);
@@ -114,17 +156,20 @@ pub(crate) fn close_unfinished(connection: &Connection) -> rusqlite::Result<usiz
     )
 }
 
-fn turns(connection: &Connection, sealer: &Sealer, id: i64, uid: &str, limit: u32) -> rusqlite::Result<Vec<MeetingTurn>> {
+/// Each with its row.
+fn turns(connection: &Connection, sealer: &Sealer, id: i64, uid: &str, limit: u32) -> rusqlite::Result<Vec<(i64, MeetingTurn)>> {
     let mut statement =
-        connection.prepare("SELECT side, start_ms, text FROM meeting_turn WHERE meeting_id = ?1 ORDER BY start_ms, id LIMIT ?2")?;
+        connection.prepare("SELECT id, side, start_ms, text FROM meeting_turn WHERE meeting_id = ?1 ORDER BY start_ms, id LIMIT ?2")?;
     let rows = statement
-        .query_map(params![id, limit], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?)))?
+        .query_map(params![id, limit], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     // One the key does not open is left out rather than shown empty.
-    let open = |(side, start_ms, text): (String, i64, String)| {
+    let open = |(row, side, start_ms, text): (i64, String, i64, String)| {
         let text = sealer.open(&text, uid, &turn_kind(&side, start_ms))?;
         let side = if side == MeetingSide::You.as_str() { MeetingSide::You } else { MeetingSide::Them };
-        Some(MeetingTurn { side, start_ms: ms(start_ms), text })
+        Some((row, MeetingTurn { side, start_ms: ms(start_ms), text }))
     };
     Ok(rows.into_iter().filter_map(open).collect())
 }
@@ -173,7 +218,7 @@ impl Store {
         let rows = statement.query_map(params![limit], raw)?.collect::<Result<Vec<_>, _>>()?;
         let mut meetings = Vec::with_capacity(rows.len());
         for (id, uid, title, _, started_at, ended_at) in rows {
-            let said = turns(&connection, sealer, id, &uid, 3)?.into_iter().map(|turn| turn.text).collect::<Vec<_>>().join(" ");
+            let said = turns(&connection, sealer, id, &uid, 3)?.into_iter().map(|(_, turn)| turn.text).collect::<Vec<_>>().join(" ");
             meetings.push(MeetingRow {
                 id,
                 title: sealer.open(&title, &uid, TITLE_KIND).unwrap_or_default(),
@@ -193,14 +238,51 @@ impl Store {
             .query_row(&format!("SELECT {COLUMNS} FROM meeting s WHERE s.id = ?1 AND {OF_CURRENT_ACCOUNT}"), params![id], raw)
             .optional()?;
         let Some((id, uid, title, notes, started_at, ended_at)) = found else { return Ok(None) };
+        let summary: Option<String> =
+            connection.query_row("SELECT summary FROM meeting_summary WHERE meeting_id = ?1", params![id], |row| row.get(0)).optional()?;
         Ok(Some(Meeting {
             id,
             title: sealer.open(&title, &uid, TITLE_KIND).unwrap_or_default(),
             notes: sealer.open(&notes, &uid, NOTES_KIND).unwrap_or_default(),
             started_at_ms: ms(started_at),
             ended_at_ms: ended_at.map(ms),
-            turns: turns(&connection, sealer, id, &uid, u32::MAX)?,
+            turns: turns(&connection, sealer, id, &uid, u32::MAX)?.into_iter().map(|(_, turn)| turn).collect(),
+            summary: summary.and_then(|summary| sealer.open(&summary, &uid, SUMMARY_KIND)),
+            uid,
         }))
+    }
+
+    /// Keeps a summary and puts right the words it says were misheard. What the recogniser wrote
+    /// stays beside the correction. Returns how many were put right.
+    pub fn save_meeting_summary(&self, id: i64, summary: &str, fixes: &[MeetingFix]) -> Result<usize, StoreError> {
+        let Some(sealer) = self.sealer.as_deref() else { return Ok(0) };
+        let mut connection = self.reader.lock().unwrap();
+        let Some(uid) = uid_of(&connection, id)? else { return Ok(0) };
+        let mut turns = turns(&connection, sealer, id, &uid, u32::MAX)?;
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO meeting_summary (meeting_id, summary, created_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (meeting_id) DO UPDATE SET summary = excluded.summary, created_at = excluded.created_at",
+            params![id, sealer.seal(summary, &uid, SUMMARY_KIND), now_ms() as i64],
+        )?;
+        let mut done = 0;
+        for fix in fixes {
+            let Some((row, turn)) = turns.get_mut(fix.turn) else { continue };
+            let Some(text) = put_right(&turn.text, fix) else { continue };
+            let (side, start_ms) = (turn.side.as_str(), i64::try_from(turn.start_ms).unwrap_or(i64::MAX));
+            transaction.execute(
+                "UPDATE meeting_turn SET text = ?2, heard = COALESCE(heard, ?3) WHERE id = ?1",
+                params![
+                    *row,
+                    sealer.seal(&text, &uid, &turn_kind(side, start_ms)),
+                    sealer.seal(&turn.text, &uid, &heard_kind(side, start_ms))
+                ],
+            )?;
+            turn.text = text;
+            done += 1;
+        }
+        transaction.commit()?;
+        Ok(done)
     }
 
     pub fn set_meeting_title(&self, id: i64, title: &str) -> Result<(), StoreError> {
@@ -313,6 +395,48 @@ mod tests {
             let bytes = std::fs::read(format!("{}{suffix}", temp.0.display())).unwrap_or_default();
             assert!(!bytes.windows(6).any(|window| window == b"maxfiy"));
         }
+    }
+
+    #[test]
+    fn a_summary_puts_misheard_words_right_and_keeps_what_was_heard() {
+        let temp = Temp::new("summary");
+        let store = open(&temp.0);
+        let id = store.start_meeting().unwrap().unwrap();
+        store.add_meeting_turn(id, &said(MeetingSide::You, 0, "Bolalarni guruhi, bolalarnikidan keyin.")).unwrap();
+        store.add_meeting_turn(id, &said(MeetingSide::Them, 1_000, "ha, ha, oʻzi shunday")).unwrap();
+        let fix = |turn, wrong: &str, right: &str| MeetingFix { turn, wrong: wrong.into(), right: right.into() };
+        let fixes = [
+            fix(0, "Bolalarni", "Bolalarning"),
+            fix(0, "guruhi", "guruhidan"),
+            fix(1, "ha", "xa"),
+            fix(1, "o", "u"),
+            fix(1, "yoʻq soʻz", "bor"),
+            fix(9, "ha", "xa"),
+        ];
+        assert_eq!(store.save_meeting_summary(id, r#"{"title":"maxfiy"}"#, &fixes).unwrap(), 2);
+        let meeting = store.meeting(id).unwrap().unwrap();
+        assert_eq!(meeting.turns[0].text, "Bolalarning guruhidan, bolalarnikidan keyin.");
+        assert_eq!(meeting.turns[1].text, "ha, ha, oʻzi shunday");
+        assert_eq!(meeting.summary.as_deref(), Some(r#"{"title":"maxfiy"}"#));
+
+        // Made again: the new one stands, and what was first heard is still what was heard.
+        store.save_meeting_summary(id, "{}", &[fix(0, "keyin", "oldin")]).unwrap();
+        assert_eq!(store.meeting(id).unwrap().unwrap().summary.as_deref(), Some("{}"));
+        let connection = Connection::open(&temp.0).unwrap();
+        let (sealed, heard): (String, String) = connection
+            .query_row(
+                "SELECT s.summary, t.heard FROM meeting_summary s JOIN meeting_turn t ON t.meeting_id = s.meeting_id WHERE t.side = 'you'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(!sealed.contains("{}"));
+        let heard = store.sealer.as_deref().unwrap().open(&heard, &meeting.uid, &heard_kind("you", 0));
+        assert_eq!(heard.as_deref(), Some("Bolalarni guruhi, bolalarnikidan keyin."));
+
+        store.delete_meeting(id).unwrap();
+        let left: i64 = connection.query_row("SELECT count(*) FROM meeting_summary", [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

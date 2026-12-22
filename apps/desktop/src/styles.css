@@ -5053,3 +5053,77 @@ input.meeting-title::placeholder {
 .meeting-turn.you .meeting-who {
   color: var(--accent);
 }
+
+.meeting-turn.found {
+  margin: -8px -10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+
+.meeting-summary {
+  margin-top: 16px;
+  user-select: text;
+}
+
+.meeting-tldr {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.meeting-summary section {
+  margin-top: 20px;
+}
+
+.meeting-summary h2 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.meeting-summary ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.meeting-summary li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: baseline;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  line-height: 1.5;
+}
+
+.meeting-summary li small {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.meeting-at {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-faint);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.meeting-at:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.meeting-make {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  margin-top: 20px;
+}

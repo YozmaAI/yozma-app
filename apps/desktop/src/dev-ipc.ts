@@ -240,6 +240,7 @@ let meetingItems: Meeting[] =
             { side: "them", startMs: 16_000, text: "Sinovga neça kun kerak?" },
             { side: "you", startMs: 19_000, text: "Ikki kun. Juma kuni natijani yuboraman." },
           ],
+          summary: null,
         },
       ];
 let meetingLive: number | null = null;
@@ -250,7 +251,7 @@ if (query.get("meetings") === "long") {
     startMs: index * 9000,
     text: "Bu uzoq uçraşuvning yana bir gapi, matn ekranga siğmay qolişi uçun yozilgan.",
   }));
-  meetingItems = [{ id: 1, title: "Uzoq uçraşuv", notes: "", startedAt: now - 540_000, endedAt: null, turns }];
+  meetingItems = [{ id: 1, title: "Uzoq uçraşuv", notes: "", startedAt: now - 540_000, endedAt: null, turns, summary: null }];
   meetingLive = 1;
 }
 // `?opened` has a voice message waiting, as if opened with Yozma from Telegram Desktop's folder.
@@ -529,7 +530,7 @@ mockIPC((command, args) => {
       return { available: true, recording: meetingLive, finishing: null, micProblem: null, onlyMic: false };
     case "meeting_start": {
       const id = meetingItems.length + 1;
-      meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [] }, ...meetingItems];
+      meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [], summary: null }, ...meetingItems];
       meetingLive = id;
       return id;
     }
@@ -538,7 +539,7 @@ mockIPC((command, args) => {
       meetingLive = null;
       return undefined;
     case "meetings":
-      return meetingItems.map(({ turns, notes: _, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
+      return meetingItems.map(({ turns, notes: _, summary: __, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
     case "meeting":
       return meetingItems.find((item) => item.id === (args as { id: number }).id) ?? null;
     case "meeting_set_title":
@@ -546,6 +547,25 @@ mockIPC((command, args) => {
       const { id, ...change } = args as { id: number; title?: string; notes?: string };
       meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, ...change } : item));
       return undefined;
+    }
+    case "meeting_summarize": {
+      // `?summary=quota` (or plan, offline, signed_out) fails that way.
+      if (query.has("summary")) throw query.get("summary");
+      const { id } = args as { id: number };
+      const summary = {
+        title: "Yangi versiya rejasi",
+        tldr: "Yangi versiya juma kunigi sinov natijasidan keyin çiqadi. Dizayn tayyor.",
+        topics: [{ title: "Yangi versiya", points: [{ text: "Dizayn tayyor, faqat sinov qolgan.", startMs: 9000 }] }],
+        decisions: [{ text: "Sinovga ikki kun beriladi.", startMs: 19_000 }],
+        nextSteps: [{ action: "Sinov natijasini yuboriş", owner: "Siz", due: "juma kuni", startMs: 19_000 }],
+        openQuestions: [{ text: "Yangi versiya aynan qaysi kuni çiqadi?", startMs: 2000 }],
+      };
+      return new Promise((done) =>
+        setTimeout(() => {
+          meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, summary } : item));
+          done(undefined);
+        }, 1500),
+      );
     }
     case "meeting_delete":
       meetingItems = meetingItems.filter((item) => item.id !== (args as { id: number }).id);
