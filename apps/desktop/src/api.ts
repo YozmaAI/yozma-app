@@ -417,6 +417,60 @@ export const fileCancel = () => invoke<void>("file_cancel");
 export const fileHistory = () => invoke<FileHistoryItem[]>("file_history");
 export const deleteFileHistoryItem = (id: number) => invoke<void>("delete_file_history_item", { id });
 export const clearFileHistory = () => invoke<void>("clear_file_history");
+
+/** Kotib's meetings. `you` is the microphone, `them` what the computer plays. */
+export interface MeetingTurn {
+  side: "you" | "them";
+  startMs: number;
+  text: string;
+}
+
+export interface MeetingRow {
+  id: number;
+  title: string;
+  startedAt: number;
+  /** Null while it is being recorded. */
+  endedAt: number | null;
+  preview: string;
+}
+
+export interface Meeting {
+  id: number;
+  title: string;
+  notes: string;
+  startedAt: number;
+  endedAt: number | null;
+  turns: MeetingTurn[];
+}
+
+export interface MeetingState {
+  /** False in builds without Kotib: the page is not shown. */
+  available: boolean;
+  recording: number | null;
+  /** Stopped, its last sentences still being worked out. */
+  finishing: number | null;
+  micProblem: string | null;
+  onlyMic: boolean;
+}
+
+export interface MeetingSaid {
+  id: number;
+  turn: MeetingTurn;
+}
+
+export const MEETING_SAID = "meeting-said";
+export const MEETINGS_CHANGED = "meetings-changed";
+
+export const meetingState = () => invoke<MeetingState>("meeting_state");
+/** Fails with "unavailable", "busy", "no_sound" or "storage". */
+export const meetingStart = () => invoke<number>("meeting_start");
+export const meetingStop = () => invoke<void>("meeting_stop");
+export const meetings = () => invoke<MeetingRow[]>("meetings");
+export const meeting = (id: number) => invoke<Meeting | null>("meeting", { id });
+export const meetingSetTitle = (id: number, title: string) => invoke<void>("meeting_set_title", { id, title });
+export const meetingSetNotes = (id: number, notes: string) => invoke<void>("meeting_set_notes", { id, notes });
+export const meetingDelete = (id: number) => invoke<void>("meeting_delete", { id });
+
 /** Said by the app when a file opened with Yozma ("Open with", a double click) is waiting. */
 export const FILE_OPENED = "file-opened";
 /** The path of that file, once: taking it clears it. Null when none is waiting. */

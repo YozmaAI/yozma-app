@@ -7,6 +7,7 @@ mod deeplink;
 mod desktop;
 mod learn;
 mod logger;
+mod meetings;
 mod setup;
 
 use desktop::{HubOpener, WinDesktop};
@@ -26,13 +27,14 @@ use yozma_core::transforms::digit_mask;
 
 pub use account::{CloudLink, CredentialChoice, OPEN_HUB_LINK, text_key};
 pub use deeplink::forward_deep_link;
+pub use meetings::{MeetingError, MeetingNews, MeetingState, Meetings};
 pub use setup::MicTest;
 pub use yozma_audio::input_device_names;
 pub use yozma_cloud::history::{HistorySync, HistorySyncError, TurnedOn};
 pub use yozma_cloud::{Account, CloudError, ErrorKind, LoginCheck, LoginProblem, Provider, Referral};
 pub use yozma_core::ports::BarAction;
-pub use yozma_store::LearnedWord;
 use yozma_store::Store;
+pub use yozma_store::{LearnedWord, Meeting, MeetingRow, MeetingSide, MeetingTurn};
 use yozma_stt::{
     EnvFile, GeminiFile, GeminiLive, LiveConfig, LocalKeyFile, LocalKeyTokens, MissingKey, TokenPool, find_env_file, network_runtime,
 };
@@ -197,12 +199,55 @@ struct Speech {
 }
 
 /// The routes themselves live in yozma-cloud, shared with the phone.
-fn backend_speech(url: &str, config: &AppConfig, limits: &Arc<PlanLimits>, runtime: &tokio::runtime::Handle) -> Result<Speech, CloudError> {
+fn backend_speech(
+    url: &str,
+    config: &AppConfig,
+    limits: &Arc<PlanLimits>,
+    device: Option<Device>,
+    runtime: &tokio::runtime::Handle,
+) -> Result<Speech, CloudError> {
     let cloud_config = CloudConfig { base_url: url.to_string(), app_version: APP_VERSION.to_string() };
     let cloud = Cloud::new(cloud_config, account::credential_store(config.credentials))?;
     let routes = yozma_cloud::backend_routes(&cloud, limits, runtime);
-    let (primary, russian) = on_device_first(&cloud, limits, routes.primary, routes.russian);
+    let (primary, russian) = on_device_first(&cloud, limits, device, routes.primary, routes.russian);
     Ok(Speech { primary, russian: Some(russian), fallback: Some(routes.fallback), backend: Some((cloud, routes.tokens)) })
+}
+
+/// Speech to text on this computer, one for dictation and meetings alike: the model is large.
+#[cfg(feature = "local-stt")]
+type Device = Arc<yozma_local::TinyAsr>;
+/// Never there without it.
+#[cfg(not(feature = "local-stt"))]
+type Device = NoDevice;
+#[cfg(not(feature = "local-stt"))]
+#[derive(Clone)]
+enum NoDevice {}
+
+#[cfg(feature = "local-stt")]
+fn device_speech() -> Option<Device> {
+    let source = yozma_local::ModelSource::find();
+    if source.is_none() {
+        log::error!("local-stt: no tinyasr model found, speech stays with the backend");
+    }
+    source.map(|source| Arc::new(yozma_local::TinyAsr::new(source)))
+}
+
+#[cfg(not(feature = "local-stt"))]
+fn device_speech() -> Option<Device> {
+    None
+}
+
+/// Hears a meeting's sentences in the language the person dictates in.
+#[cfg(feature = "local-stt")]
+fn hear_with(device: Device, language_hints: Vec<String>) -> meetings::Hear {
+    let request = yozma_core::ports::SttRequest { language_hints, ..Default::default() };
+    let voice = yozma_local::Voice::of(&request).unwrap_or(yozma_local::Voice::Uzbek);
+    Box::new(move |audio| device.hear(voice, audio))
+}
+
+#[cfg(not(feature = "local-stt"))]
+fn hear_with(device: Device, _language_hints: Vec<String>) -> meetings::Hear {
+    match device {}
 }
 
 /// Test builds only (`local-stt`): a signed-in account dictates on this computer (tinyasr), in
@@ -211,15 +256,12 @@ fn backend_speech(url: &str, config: &AppConfig, limits: &Arc<PlanLimits>, runti
 fn on_device_first(
     cloud: &Arc<Cloud>,
     limits: &Arc<PlanLimits>,
+    device: Option<Device>,
     uzbek: Arc<dyn SttProvider>,
     russian: Arc<dyn SttProvider>,
 ) -> (Arc<dyn SttProvider>, Arc<dyn SttProvider>) {
-    use yozma_local::{Gate, LocalFirst, ModelSource, TinyAsr, Voice};
-    let Some(source) = ModelSource::find() else {
-        log::error!("local-stt: no tinyasr model found, speech stays with the backend");
-        return (uzbek, russian);
-    };
-    let local = Arc::new(TinyAsr::new(source));
+    use yozma_local::{Gate, LocalFirst, Voice};
+    let Some(local) = device else { return (uzbek, russian) };
     limits.set_device_model(true);
     let signed_in = cloud.clone();
     let plan = limits.clone();
@@ -235,6 +277,7 @@ fn on_device_first(
 fn on_device_first(
     _cloud: &Arc<Cloud>,
     _limits: &Arc<PlanLimits>,
+    _device: Option<Device>,
     uzbek: Arc<dyn SttProvider>,
     russian: Arc<dyn SttProvider>,
 ) -> (Arc<dyn SttProvider>, Arc<dyn SttProvider>) {
@@ -252,10 +295,10 @@ fn no_speech(runtime: &tokio::runtime::Handle) -> Speech {
     }
 }
 
-fn speech_providers(config: &AppConfig, limits: &Arc<PlanLimits>, runtime: &tokio::runtime::Handle) -> Speech {
+fn speech_providers(config: &AppConfig, limits: &Arc<PlanLimits>, device: Option<Device>, runtime: &tokio::runtime::Handle) -> Speech {
     match &config.stt {
         SttChoice::Fake(text) => Speech { primary: Arc::new(FakeStt::text(text)), russian: None, fallback: None, backend: None },
-        SttChoice::Backend { url } => backend_speech(url, config, limits, runtime).unwrap_or_else(|error| {
+        SttChoice::Backend { url } => backend_speech(url, config, limits, device, runtime).unwrap_or_else(|error| {
             log::error!("the backend address is not usable: {error}");
             no_speech(runtime)
         }),
@@ -307,6 +350,7 @@ pub struct App {
     engine: Option<JoinHandle<()>>,
     hook_control: Arc<HookControl>,
     mic_test: MicTest,
+    meetings: Meetings,
     mic_choice: MicChoice,
     open_hub: HubOpener,
     /// Told when the account brought words, snippets, notes, transforms or settings.
@@ -365,7 +409,8 @@ impl App {
         let runtime = network_runtime();
         crash::send_waiting(&config.data_dir, runtime.handle());
         let limits = Arc::new(PlanLimits::default());
-        let speech = speech_providers(&config, &limits, runtime.handle());
+        let device = device_speech();
+        let speech = speech_providers(&config, &limits, device.clone(), runtime.handle());
         let rewriter = speech
             .backend
             .as_ref()
@@ -421,6 +466,7 @@ impl App {
             std::thread::Builder::new().name("yozma-engine".into()).spawn(move || engine.run()).expect("spawning the engine thread");
 
         log::info!("started");
+        let meetings = Meetings::new(device, store.clone(), mic_choice.clone());
         Ok(Self {
             sender,
             store,
@@ -428,6 +474,7 @@ impl App {
             engine: Some(thread),
             hook_control: hook.control(),
             mic_test: MicTest::new(mic_choice.clone()),
+            meetings,
             mic_choice,
             open_hub,
             library_pulled,
@@ -449,6 +496,11 @@ impl App {
 
     pub fn mic_test(&self) -> &MicTest {
         &self.mic_test
+    }
+
+    /// Kotib, the meeting notetaker.
+    pub fn meetings(&self) -> &Meetings {
+        &self.meetings
     }
 
     /// From the next time the microphone opens.
@@ -641,6 +693,7 @@ impl SessionStore for AnnouncingStore {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.meetings.close();
         let _ = self.sender.send(EngineEvent::Shutdown);
         if let Some(engine) = self.engine.take() {
             let _ = engine.join();

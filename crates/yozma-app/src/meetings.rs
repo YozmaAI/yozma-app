@@ -1,0 +1,373 @@
+//! Kotib: records a meeting and writes down what each side says, all on this computer. The
+//! microphone is "you" and what the computer plays is "them"; nobody joins the call.
+//!
+//! No audio is kept or sent anywhere. Each sentence goes to the store as soon as it is heard.
+
+use crate::Device;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use yozma_audio::{InStep, MicChoice, MicSource, SystemSound};
+use yozma_core::ErrorCode;
+use yozma_core::audio::wipe_samples;
+use yozma_core::meeting::{Ear, Side};
+use yozma_core::ports::{AudioCapture, AudioEvent, AudioSource, SessionStore};
+use yozma_core::sentences::Piece;
+use yozma_store::{MeetingSide, MeetingTurn, Store};
+
+/// One left on by mistake ends by itself.
+const LONGEST: Duration = Duration::from_secs(3 * 60 * 60);
+const SAMPLES_PER_MS: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeetingError {
+    /// This build has no speech model.
+    Unavailable,
+    /// One is being recorded, or its last words are still being worked out.
+    Busy,
+    /// Neither the microphone nor the computer's sound can be heard.
+    NoSound,
+    /// It could not be written down.
+    Storage,
+}
+
+impl MeetingError {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::Busy => "busy",
+            Self::NoSound => "no_sound",
+            Self::Storage => "storage",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeetingNews {
+    Said {
+        id: i64,
+        turn: MeetingTurn,
+    },
+    /// One began, ended, or has all its text.
+    Changed,
+}
+
+/// What is going on now, for the Hub.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MeetingState {
+    pub available: bool,
+    pub recording: Option<i64>,
+    /// Stopped, with its last sentences still being worked out.
+    pub finishing: Option<i64>,
+    /// Why the microphone is not heard, if it is not.
+    pub mic_problem: Option<ErrorCode>,
+    /// Only the microphone is heard: the system does not let us hear what the computer plays.
+    pub only_mic: bool,
+}
+
+type Listener = Box<dyn Fn(&MeetingNews) + Send + Sync>;
+/// Speech to text: what was said, and where in the audio, in seconds.
+pub(crate) type Hear = Box<dyn Fn(&[f32]) -> Result<Vec<(f32, String)>, String> + Send>;
+
+struct Recording {
+    id: i64,
+    /// Dropping these closes the devices.
+    mic: Box<dyn AudioCapture>,
+    system: Option<SystemSound>,
+    to_worker: Sender<Heard>,
+}
+
+struct Shared {
+    device: Option<Device>,
+    store: Store,
+    mic_choice: MicChoice,
+    recording: Mutex<Option<Recording>>,
+    finishing: Mutex<Option<i64>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    mic_problem: Mutex<Option<ErrorCode>>,
+    listener: Mutex<Option<Listener>>,
+}
+
+#[derive(Clone)]
+pub struct Meetings(Arc<Shared>);
+
+enum Heard {
+    /// With the moment it arrived.
+    You(Box<[i16]>, Instant),
+    Them(Box<[i16]>),
+    Stop,
+}
+
+impl Meetings {
+    pub(crate) fn new(device: Option<Device>, store: Store, mic_choice: MicChoice) -> Self {
+        Self(Arc::new(Shared {
+            device,
+            store,
+            mic_choice,
+            recording: Mutex::default(),
+            finishing: Mutex::default(),
+            worker: Mutex::default(),
+            mic_problem: Mutex::default(),
+            listener: Mutex::default(),
+        }))
+    }
+
+    pub fn on_news(&self, listener: impl Fn(&MeetingNews) + Send + Sync + 'static) {
+        *self.0.listener.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    pub fn state(&self) -> MeetingState {
+        let recording = self.0.recording.lock().unwrap();
+        MeetingState {
+            available: self.0.device.is_some(),
+            recording: recording.as_ref().map(|recording| recording.id),
+            finishing: *self.0.finishing.lock().unwrap(),
+            mic_problem: *self.0.mic_problem.lock().unwrap(),
+            only_mic: recording.as_ref().is_some_and(|recording| recording.system.is_none()),
+        }
+    }
+
+    /// Opens both devices, which can take a second: not for the thread that draws.
+    pub fn start(&self) -> Result<i64, MeetingError> {
+        let device = self.0.device.clone().ok_or(MeetingError::Unavailable)?;
+        let mut recording = self.0.recording.lock().unwrap();
+        if recording.is_some() || self.0.finishing.lock().unwrap().is_some() {
+            return Err(MeetingError::Busy);
+        }
+        let (to_worker, heard) = channel();
+
+        let them = to_worker.clone();
+        let system = SystemSound::start(move |chunk| {
+            let _ = them.send(Heard::Them(chunk));
+        })
+        .inspect_err(|error| log::warn!("meeting: {error}"))
+        .ok();
+        let began = system.as_ref().map_or_else(Instant::now, SystemSound::began);
+
+        *self.0.mic_problem.lock().unwrap() = None;
+        // Whether the microphone opens is known a little later; until then nothing is assumed.
+        let (answered, answer) = channel();
+        let (you, shared) = (to_worker.clone(), Arc::downgrade(&self.0));
+        let mic = MicSource::new(self.0.mic_choice.clone()).start(Arc::new(move |event| match event {
+            AudioEvent::Opened => {
+                let _ = answered.send(true);
+            }
+            AudioEvent::Chunk(chunk) => {
+                let _ = you.send(Heard::You(chunk, Instant::now()));
+            }
+            AudioEvent::Failed(code) => {
+                let _ = answered.send(false);
+                if let Some(shared) = shared.upgrade() {
+                    *shared.mic_problem.lock().unwrap() = Some(code);
+                    shared.tell(&MeetingNews::Changed);
+                }
+            }
+        }));
+        if system.is_none() && !answer.recv_timeout(Duration::from_secs(8)).unwrap_or(false) {
+            return Err(MeetingError::NoSound);
+        }
+
+        let id = match self.0.store.start_meeting() {
+            Ok(Some(id)) => id,
+            Ok(None) => return Err(MeetingError::Storage),
+            Err(error) => {
+                log::error!("meeting: {error}");
+                return Err(MeetingError::Storage);
+            }
+        };
+        let hear = crate::hear_with(device, self.0.store.settings().language_hints);
+        let (weak, only_mic) = (Arc::downgrade(&self.0), system.is_none());
+        let worker = std::thread::Builder::new().name("yozma-meeting".into()).spawn(move || {
+            let keep = |turn: MeetingTurn| {
+                if let Some(shared) = weak.upgrade() {
+                    shared.keep(id, turn);
+                }
+            };
+            let too_long = || {
+                if let Some(shared) = weak.upgrade() {
+                    log::info!("meeting: ended by itself after {} minutes", LONGEST.as_secs() / 60);
+                    // Closing the devices waits for their threads: not from this one.
+                    let _ = std::thread::Builder::new().name("yozma-meeting-end".into()).spawn(move || Self(shared).stop());
+                }
+            };
+            listen(&heard, began, only_mic, &hear, keep, too_long);
+            if let Some(shared) = weak.upgrade() {
+                shared.finished(id);
+            }
+        });
+        match worker {
+            Ok(worker) => *self.0.worker.lock().unwrap() = Some(worker),
+            Err(error) => {
+                log::error!("meeting: no thread: {error}");
+                let _ = self.0.store.delete_meeting(id);
+                return Err(MeetingError::Storage);
+            }
+        }
+        *recording = Some(Recording { id, mic, system, to_worker });
+        drop(recording);
+        log::info!("meeting: started{}", if only_mic { ", microphone only" } else { "" });
+        self.0.tell(&MeetingNews::Changed);
+        Ok(id)
+    }
+
+    /// Closes the devices at once. The last sentences are still worked out after this returns.
+    pub fn stop(&self) {
+        let mut current = self.0.recording.lock().unwrap();
+        let Some(Recording { id, mic, system, to_worker }) = current.take() else { return };
+        *self.0.finishing.lock().unwrap() = Some(id);
+        drop(current);
+        drop(mic);
+        drop(system);
+        // Whatever the devices sent goes first.
+        let _ = to_worker.send(Heard::Stop);
+        self.0.tell(&MeetingNews::Changed);
+    }
+
+    /// Yozma is closing: the last sentences are waited for, so they are not lost.
+    pub(crate) fn close(&self) {
+        self.stop();
+        let worker = self.0.worker.lock().unwrap().take();
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Shared {
+    fn tell(&self, news: &MeetingNews) {
+        if let Some(listener) = self.listener.lock().unwrap().as_ref() {
+            listener(news);
+        }
+    }
+
+    /// Cleaned up as a dictation is: the person's alphabet and words. Snippets are for dictating.
+    fn keep(&self, id: i64, mut turn: MeetingTurn) {
+        let (settings, dictionary) = (self.store.settings(), self.store.dictionary());
+        let context = yozma_core::pipeline::Context {
+            settings: &settings,
+            dictionary: &dictionary,
+            snippets: &[],
+            style: yozma_text::TextStyle::default(),
+            plain: false,
+        };
+        turn.text = yozma_core::pipeline::process(&turn.text, context).final_text;
+        if turn.text.trim().is_empty() {
+            return;
+        }
+        if let Err(error) = self.store.add_meeting_turn(id, &turn) {
+            log::error!("meeting: a sentence could not be kept: {error}");
+        }
+        self.tell(&MeetingNews::Said { id, turn });
+    }
+
+    fn finished(&self, id: i64) {
+        if let Err(error) = self.store.end_meeting(id) {
+            log::error!("meeting: {error}");
+        }
+        *self.finishing.lock().unwrap() = None;
+        self.tell(&MeetingNews::Changed);
+    }
+}
+
+/// Until told to stop: takes the audio as it comes, and hands on each sentence when it is over.
+fn listen(heard: &Receiver<Heard>, began: Instant, only_mic: bool, hear: &Hear, keep: impl Fn(MeetingTurn), too_long: impl Fn()) {
+    let (mut ear, mut in_step) = (Ear::default(), InStep::with(began));
+    let told = AtomicBool::new(false);
+    let work_out = |pieces: Vec<(Side, Piece)>| {
+        for (side, mut piece) in pieces {
+            let side = match side {
+                Side::You => MeetingSide::You,
+                Side::Them => MeetingSide::Them,
+            };
+            let start = piece.start / SAMPLES_PER_MS;
+            match hear(&piece.audio) {
+                Ok(said) => {
+                    for (at, text) in said {
+                        keep(MeetingTurn { side, start_ms: (start + (at * 1_000.0) as usize) as u64, text });
+                    }
+                }
+                // Never the words: only that it failed.
+                Err(error) => log::error!("meeting: a sentence was not heard: {error}"),
+            }
+            piece.audio.fill(0.0);
+        }
+    };
+    loop {
+        match heard.recv_timeout(Duration::from_millis(500)) {
+            Ok(Heard::You(mut chunk, arrived)) => {
+                let silence = vec![0; in_step.silence_before(chunk.len(), arrived)];
+                ear.you(&silence);
+                ear.you(&chunk);
+                if only_mic {
+                    ear.them(&vec![0; silence.len() + chunk.len()]);
+                }
+                wipe_samples(&mut chunk);
+            }
+            Ok(Heard::Them(mut chunk)) => {
+                ear.them(&chunk);
+                wipe_samples(&mut chunk);
+                // The others are heard even when the microphone gives nothing.
+                ear.you(&vec![0; in_step.silence_until(Instant::now())]);
+            }
+            Ok(Heard::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        work_out(ear.pieces());
+        if began.elapsed() > LONGEST && !told.swap(true, Ordering::SeqCst) {
+            too_long();
+        }
+    }
+    work_out(ear.finish());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A second of sound every other second, so there are pauses to cut at.
+    fn beeps(seconds: usize) -> Vec<i16> {
+        (0..seconds * 16_000).map(|index| if index / 16_000 % 2 == 0 { ((index as f32 * 0.3).sin() * 6_000.0) as i16 } else { 0 }).collect()
+    }
+
+    fn run(send: impl FnOnce(&Sender<Heard>, Instant), only_mic: bool) -> Vec<(MeetingSide, u64)> {
+        let (sender, heard) = channel();
+        // As if it had been going on for long enough for all of it to have arrived.
+        let began = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
+        send(&sender, began);
+        sender.send(Heard::Stop).unwrap();
+        let kept = Mutex::new(Vec::new());
+        let hear: Hear = Box::new(|_| Ok(vec![(0.0, "gap".into())]));
+        listen(&heard, began, only_mic, &hear, |turn| kept.lock().unwrap().push((turn.side, turn.start_ms)), || {});
+        kept.into_inner().unwrap()
+    }
+
+    #[test]
+    fn the_microphone_alone_is_enough() {
+        let said = run(
+            |sender, began| {
+                for (index, chunk) in beeps(6).chunks(1_600).enumerate() {
+                    let arrived = began + Duration::from_millis(100 * (index as u64 + 1));
+                    sender.send(Heard::You(chunk.into(), arrived)).unwrap();
+                }
+            },
+            true,
+        );
+        assert_eq!(said.iter().map(|(side, _)| *side).collect::<Vec<_>>(), [MeetingSide::You; 3]);
+        assert!(said[1].1.abs_diff(1_700) < 200, "{said:?}");
+    }
+
+    #[test]
+    fn the_others_are_heard_when_the_microphone_gives_nothing() {
+        let said = run(
+            |sender, _| {
+                for chunk in beeps(6).chunks(1_600) {
+                    sender.send(Heard::Them(chunk.into())).unwrap();
+                }
+            },
+            false,
+        );
+        assert_eq!(said.iter().map(|(side, _)| *side).collect::<Vec<_>>(), [MeetingSide::Them; 3]);
+    }
+}

@@ -12,3 +12,8 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# The speech model and the sound arithmetic are far too slow to try out unoptimised.
+[profile.dev.package]
+tinyasr = { opt-level = 3 }
+yozma-core = { opt-level = 2 }

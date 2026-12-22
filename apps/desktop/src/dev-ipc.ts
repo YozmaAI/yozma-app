@@ -15,7 +15,7 @@
 //   http://localhost:1420/?invite           the invite window, as on a first visit (&trial for the Plus week)
 
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { Account, AuthState, DictionaryWord, FileHistoryItem, LearnedWord, Insights, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
+import type { Account, AuthState, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
 
 const query = new URLSearchParams(location.search);
 const now = Date.now();
@@ -223,6 +223,26 @@ let fileItems: FileHistoryItem[] =
         { id: 2, name: "ovozli xabar.ogg", seconds: 75, createdAt: Date.now() - 3 * 3600 * 1000, text: "Salom, ertaga soat önda uçraşamizmi? Hujjatlarni ham olib kel." },
         { id: 1, name: "majlis 12-dekabr.m4a", seconds: 1860, createdAt: Date.now() - 2 * 86_400_000, text: "Bugungi majlisda uç masala körildi: narxlar, reklama va yangi versiya." },
       ];
+// Kotib: `?page=kotib` lists one meeting, `?meetings=none` none.
+let meetingItems: Meeting[] =
+  query.get("meetings") === "none"
+    ? []
+    : [
+        {
+          id: 1,
+          title: "Yangi versiya rejasi",
+          notes: "",
+          startedAt: now - 26 * 3600 * 1000,
+          endedAt: now - 26 * 3600 * 1000 + 1_845_000,
+          turns: [
+            { side: "them", startMs: 2000, text: "Assalomu alaykum. Bugun yangi versiyani qaçon çiqarişni kelişib olamiz." },
+            { side: "you", startMs: 9000, text: "Vaalaykum assalom. Menimça, dizayn tayyor, sinov qoldi." },
+            { side: "them", startMs: 16_000, text: "Sinovga neça kun kerak?" },
+            { side: "you", startMs: 19_000, text: "Ikki kun. Juma kuni natijani yuboraman." },
+          ],
+        },
+      ];
+let meetingLive: number | null = null;
 // `?opened` has a voice message waiting, as if opened with Yozma from Telegram Desktop's folder.
 let opened: string | null = query.has("opened") ? "C:\\Users\\Sinov\\Downloads\\Telegram Desktop\\audio_1.ogg" : null;
 if (files !== null) Object.assign(profile, { files: files !== "free", fileSecondsLeft: files === "free" ? 0 : 4 * 3600 });
@@ -495,6 +515,31 @@ mockIPC((command, args) => {
           }
         }, 1500),
       );
+    case "meeting_state":
+      return { available: true, recording: meetingLive, finishing: null, micProblem: null, onlyMic: false };
+    case "meeting_start": {
+      const id = meetingItems.length + 1;
+      meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [] }, ...meetingItems];
+      meetingLive = id;
+      return id;
+    }
+    case "meeting_stop":
+      meetingItems = meetingItems.map((item) => (item.id === meetingLive ? { ...item, endedAt: Date.now() } : item));
+      meetingLive = null;
+      return undefined;
+    case "meetings":
+      return meetingItems.map(({ turns, notes: _, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
+    case "meeting":
+      return meetingItems.find((item) => item.id === (args as { id: number }).id) ?? null;
+    case "meeting_set_title":
+    case "meeting_set_notes": {
+      const { id, ...change } = args as { id: number; title?: string; notes?: string };
+      meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, ...change } : item));
+      return undefined;
+    }
+    case "meeting_delete":
+      meetingItems = meetingItems.filter((item) => item.id !== (args as { id: number }).id);
+      return undefined;
     case "file_history":
       return fileItems;
     case "delete_file_history_item":

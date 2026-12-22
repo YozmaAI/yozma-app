@@ -21,6 +21,8 @@ use yozma_core::audio::SAMPLE_RATE;
 
 /// Audio that arrives this much behind the clock is late, not lost. Past it, there was a gap.
 const LATE_MS: u64 = 200;
+/// A microphone this far behind is taken to give nothing for now.
+const LOST: Duration = Duration::from_secs(2);
 /// How often the worker looks at the stream and fills silence.
 const TICK: Duration = Duration::from_millis(100);
 /// How long to wait before trying again when no output device can be opened mid-meeting.
@@ -235,6 +237,15 @@ impl InStep {
         self.sent += silence + chunk as u64;
         silence as usize
     }
+
+    /// For a source that may have gone quiet for good, a microphone pulled out: how many samples of
+    /// silence bring it to `LOST` before `now`. None while it is merely late.
+    pub fn silence_until(&mut self, now: Instant) -> usize {
+        let settled = Timeline::at(now.saturating_duration_since(self.began).saturating_sub(LOST));
+        let silence = settled.saturating_sub(self.sent);
+        self.sent += silence;
+        silence as usize
+    }
 }
 
 /// Listens until dropped. Dropping it closes the stream before it returns.
@@ -399,6 +410,10 @@ mod tests {
         assert_eq!(microphone.silence_before(1_600, began + ms(950)), 0);
         // It was gone for a second.
         assert_eq!(microphone.silence_before(1_600, began + ms(1_900)), 16_000);
+        // Then it was pulled out: silence takes its place, and if it comes back, that is now.
+        assert_eq!(microphone.silence_until(began + ms(3_000)), 0);
+        assert_eq!(microphone.silence_until(began + ms(5_900)), 32_000);
+        assert_eq!(microphone.silence_before(1_600, began + ms(6_000)), 32_000);
     }
 
     #[test]

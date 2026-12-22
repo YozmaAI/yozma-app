@@ -9,11 +9,13 @@ mod file_history;
 mod history_sync;
 mod learning;
 mod library;
+mod meetings;
 pub mod reminders;
 mod seal;
 
 pub use file_history::FileTranscriptRow;
 pub use learning::{LEARNING_SETTING, LearnedWord, Observed};
+pub use meetings::{Meeting, MeetingRow, MeetingSide, MeetingTurn};
 pub use seal::TextKey;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -377,6 +379,7 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE stash_note ADD COLUMN notified_at INTEGER;
 "#,
     file_history::MIGRATION,
+    meetings::MIGRATION,
 ];
 
 fn now_ms() -> u64 {
@@ -935,6 +938,7 @@ impl Store {
         audio_files::sweep(&audio_dir, &writer);
         purge_usage_outbox(&writer)?;
         library::fill_note_uids(&writer)?;
+        meetings::close_unfinished(&writer)?;
         ensure_stats_device(&writer)?;
         let reader = Connection::open(path)?;
         configure(&reader)?;

@@ -19,8 +19,8 @@ use tauri_plugin_notification::NotificationExt;
 use updates::Updates;
 use yozma_app::{
     Account, App, AppConfig, AudioChoice, CloudLink, DictationKey, ErrorKind, FileError, FileInput, FileProgress, FileReadError,
-    HistorySync, HistorySyncError, LoginCheck, OPEN_HUB_LINK, Provider, Referral, StartError, SttChoice, TurnedOn, forward_deep_link,
-    opened_files,
+    HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingNews, MeetingRow, MeetingTurn, OPEN_HUB_LINK, Provider, Referral,
+    StartError, SttChoice, TurnedOn, forward_deep_link, opened_files,
 };
 use yozma_core::Locale;
 use yozma_core::library::NoteMeta;
@@ -488,6 +488,140 @@ fn percent_decode(text: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
+/// How many meetings the Kotib page lists.
+const MEETINGS_LIMIT: u32 = 500;
+/// Said to the Hub with each sentence of the meeting under way, and when one begins or ends.
+const MEETING_SAID: &str = "meeting-said";
+const MEETINGS_CHANGED: &str = "meetings-changed";
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct MeetingTurnDto {
+    /// `you` or `them`.
+    side: &'static str,
+    start_ms: u64,
+    text: String,
+}
+
+impl From<MeetingTurn> for MeetingTurnDto {
+    fn from(turn: MeetingTurn) -> Self {
+        Self { side: turn.side.as_str(), start_ms: turn.start_ms, text: turn.text }
+    }
+}
+
+#[derive(Serialize, Clone)]
+struct MeetingSaidDto {
+    id: i64,
+    turn: MeetingTurnDto,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingStateDto {
+    available: bool,
+    recording: Option<i64>,
+    finishing: Option<i64>,
+    mic_problem: Option<&'static str>,
+    only_mic: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingRowDto {
+    id: i64,
+    title: String,
+    started_at: u64,
+    ended_at: Option<u64>,
+    preview: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingDto {
+    id: i64,
+    title: String,
+    notes: String,
+    started_at: u64,
+    ended_at: Option<u64>,
+    turns: Vec<MeetingTurnDto>,
+}
+
+/// Kotib is not ready for everyone: only builds made for trying it show it.
+fn kotib_shown() -> bool {
+    cfg!(debug_assertions) || cfg!(feature = "dev-sources")
+}
+
+#[tauri::command(async)]
+fn meeting_state(app: State<'_, App>) -> MeetingStateDto {
+    let state = app.meetings().state();
+    MeetingStateDto {
+        available: state.available && kotib_shown(),
+        recording: state.recording,
+        finishing: state.finishing,
+        mic_problem: state.mic_problem.map(|code| code.as_str()),
+        only_mic: state.only_mic,
+    }
+}
+
+/// Fails with unavailable, busy, no_sound or storage. Opening the devices can take a second.
+#[tauri::command(async)]
+fn meeting_start(app: State<'_, App>) -> Result<i64, &'static str> {
+    if !kotib_shown() {
+        return Err(MeetingError::Unavailable.as_str());
+    }
+    app.meetings().start().map_err(MeetingError::as_str)
+}
+
+#[tauri::command(async)]
+fn meeting_stop(app: State<'_, App>) {
+    app.meetings().stop();
+}
+
+#[tauri::command(async)]
+fn meetings(app: State<'_, App>) -> Result<Vec<MeetingRowDto>, String> {
+    let rows = app.store().meetings(MEETINGS_LIMIT).map_err(describe)?;
+    let dto = |row: MeetingRow| MeetingRowDto {
+        id: row.id,
+        title: row.title,
+        started_at: row.started_at_ms,
+        ended_at: row.ended_at_ms,
+        preview: row.preview,
+    };
+    Ok(rows.into_iter().map(dto).collect())
+}
+
+#[tauri::command(async)]
+fn meeting(app: State<'_, App>, id: i64) -> Result<Option<MeetingDto>, String> {
+    let found = app.store().meeting(id).map_err(describe)?;
+    Ok(found.map(|meeting| MeetingDto {
+        id: meeting.id,
+        title: meeting.title,
+        notes: meeting.notes,
+        started_at: meeting.started_at_ms,
+        ended_at: meeting.ended_at_ms,
+        turns: meeting.turns.into_iter().map(MeetingTurnDto::from).collect(),
+    }))
+}
+
+#[tauri::command]
+fn meeting_set_title(app: State<'_, App>, id: i64, title: String) -> Result<(), String> {
+    app.store().set_meeting_title(id, &title).map_err(describe)
+}
+
+#[tauri::command]
+fn meeting_set_notes(app: State<'_, App>, id: i64, notes: String) -> Result<(), String> {
+    app.store().set_meeting_notes(id, &notes).map_err(describe)
+}
+
+/// One being recorded is stopped first.
+#[tauri::command(async)]
+fn meeting_delete(app: State<'_, App>, id: i64) -> Result<(), String> {
+    if app.meetings().state().recording == Some(id) {
+        app.meetings().stop();
+    }
+    app.store().delete_meeting(id).map_err(describe)
 }
 
 /// The files turned into text, newest first.
@@ -1643,6 +1777,14 @@ fn main() {
             update_ready,
             file_transcribe_path,
             file_transcribe_bytes,
+            meeting_state,
+            meeting_start,
+            meeting_stop,
+            meetings,
+            meeting,
+            meeting_set_title,
+            meeting_set_notes,
+            meeting_delete,
             file_history,
             delete_file_history_item,
             clear_file_history,
@@ -1770,6 +1912,14 @@ fn main() {
             core.on_library_pulled(move || {
                 reminders.nudge();
                 let _ = for_hub.emit("library-changed", ());
+            });
+            // Kotib: each sentence as it is heard, for the page that is open.
+            let for_hub = app.handle().clone();
+            core.meetings().on_news(move |news| {
+                let _ = match news {
+                    MeetingNews::Said { id, turn } => for_hub.emit(MEETING_SAID, MeetingSaidDto { id: *id, turn: turn.clone().into() }),
+                    MeetingNews::Changed => for_hub.emit(MEETINGS_CHANGED, ()),
+                };
             });
             // A fix taught the dictionary a word: the Hub says so, with Undo, if it is open.
             let for_hub = app.handle().clone();

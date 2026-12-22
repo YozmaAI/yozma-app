@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use tinyasr::{DEFAULT_BEAM, Event, Files, Models, Options, SAMPLE_RATE, Session, Transcription, Word};
 use yozma_core::echo::EchoCanceller;
-use yozma_local::sentences::{Piece, Sentences};
+use yozma_core::sentences::{Piece, Sentences};
 
 /// 100 ms, as the microphone gives it.
 const PIECE: usize = SAMPLE_RATE as usize / 10;

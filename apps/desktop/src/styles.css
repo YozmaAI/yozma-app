@@ -4924,3 +4924,109 @@ input[type="text"] {
   color: var(--ink-soft);
   font-size: 12px;
 }
+
+/* ---- Kotib: meetings, who said what ------------------------------------------------------------ */
+
+.live-dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--live);
+  animation: live-dot 1.6s ease-in-out infinite;
+}
+
+@keyframes live-dot {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot {
+    animation: none;
+  }
+}
+
+.meeting-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+}
+
+.meeting-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+input.meeting-title[type="text"] {
+  width: 100%;
+  margin: 14px 0 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: 600 22px/1.3 var(--font-display);
+  outline: none;
+  user-select: text;
+}
+
+input.meeting-title::placeholder {
+  color: var(--ink-faint);
+}
+
+.meeting-consent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: var(--card-r);
+  background: var(--accent-soft);
+  font-size: 13px;
+}
+
+.meeting-consent p {
+  flex: 1 1 240px;
+  margin: 0;
+}
+
+.meeting-notes {
+  min-height: 320px;
+  margin-top: 14px;
+}
+
+.meeting-text {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+  user-select: text;
+}
+
+.meeting-turn {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  align-items: baseline;
+}
+
+.meeting-turn p {
+  margin: 2px 0 0;
+  line-height: 1.55;
+}
+
+.meeting-who {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.meeting-turn.you .meeting-who {
+  color: var(--accent);
+}

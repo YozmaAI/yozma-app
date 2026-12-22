@@ -1,4 +1,4 @@
-import { BarChart3, BookOpen, CircleUser, Download, FileAudio, Gift, Mic, Moon, NotebookPen, PanelLeft, Scissors, Settings as SettingsIcon, Sun, Wand2 } from "lucide-react";
+import { BarChart3, BookOpen, CircleUser, Download, FileAudio, Gift, Mic, Moon, NotebookText, NotebookPen, PanelLeft, Scissors, Settings as SettingsIcon, Sun, Wand2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Art } from "./Art";
 import { DictationPage, FirstUseSheet } from "./DictationPage";
@@ -9,6 +9,7 @@ import { type Section, SettingsSheet } from "./SettingsPage";
 import { Setup } from "./Setup";
 import { NotesPage } from "./NotesPage";
 import { FilesPage } from "./FilesPage";
+import { KotibPage } from "./KotibPage";
 import { SnippetsPage } from "./SnippetsPage";
 import { TransformsPage } from "./TransformsPage";
 import { NoticeCard, PlansDialog } from "./AccountPanel";
@@ -16,13 +17,13 @@ import { WindowButtons } from "./WindowButtons";
 import { InviteDialog } from "./InviteDialog";
 import { ensureInviteSnippet, inviteDue, lastInviteShown, loadReferral, rememberInviteShown } from "./invite";
 import { LEGAL_VERSION } from "../../../packages/shared/src/plans";
-import { type Referral, type SettingKey, type Settings, finishSetup, recordConsent, setSetting, settings, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
+import { type Referral, type SettingKey, type Settings, finishSetup, meetingState, recordConsent, setSetting, settings, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
 import { LocaleContext, type MessageKey, translator } from "./i18n";
 import { useLibraryChanges } from "./library-events";
 import { type IncomingFile, nextIncoming } from "./files";
 import { useIncomingFiles } from "./opened-files";
 
-type Page = "dictation" | "insights" | "dictionary" | "snippets" | "notes" | "files" | "transforms";
+type Page = "dictation" | "insights" | "dictionary" | "snippets" | "notes" | "files" | "kotib" | "transforms";
 
 const PAGES: { id: Page; label: MessageKey; Icon: typeof Mic }[] = [
   { id: "dictation", label: "nav.dictation", Icon: Mic },
@@ -31,6 +32,7 @@ const PAGES: { id: Page; label: MessageKey; Icon: typeof Mic }[] = [
   { id: "snippets", label: "nav.snippets", Icon: Scissors },
   { id: "notes", label: "nav.notes", Icon: NotebookPen },
   { id: "files", label: "nav.files", Icon: FileAudio },
+  { id: "kotib", label: "nav.kotib", Icon: NotebookText },
   { id: "transforms", label: "nav.transforms", Icon: Wand2 },
 ];
 
@@ -92,6 +94,10 @@ export function App() {
   const [inviteOpen, setInviteOpen] = useState(false);
   // A voice message opened with Yozma or dropped on the window, for the Files page to take.
   const [incoming, setIncoming] = useState<IncomingFile | null>(null);
+
+  // Kotib is not ready for everyone yet: only builds made for trying it have its page.
+  const [kotib, setKotib] = useState(false);
+  useEffect(() => void meetingState().then((state) => setKotib(state.available), () => {}), []);
 
   const locale = current?.locale ?? "uz-Latn";
   const t = translator(locale);
@@ -250,7 +256,7 @@ export function App() {
               <span className="side-label">Yozma</span>
             </div>
             <div className="nav">
-              {PAGES.map(({ id, label, Icon }) => (
+              {PAGES.filter(({ id }) => id !== "kotib" || kotib).map(({ id, label, Icon }) => (
                 <button
                   key={id}
                   type="button"
@@ -315,6 +321,7 @@ export function App() {
             {page === "snippets" && <SnippetsPage />}
             {page === "notes" && <NotesPage hotkey={current.hotkey} reveal={reminded} onRevealed={revealed} />}
             {page === "files" && <FilesPage onPlans={() => setPlansOpen(true)} incoming={incoming} />}
+            {page === "kotib" && <KotibPage />}
             {page === "transforms" && <TransformsPage current={current} onChoose={(key, value) => void choose(key, value)} />}
             <LearnedNotice />
           </main>

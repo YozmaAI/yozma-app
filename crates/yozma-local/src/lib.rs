@@ -21,7 +21,6 @@ use std::time::Instant;
 use yozma_core::errors::ErrorCode;
 use yozma_core::ports::{SttEvent, SttEvents, SttFailure, SttProvider, SttRequest, SttSession};
 
-pub mod sentences;
 pub mod tee;
 
 /// What the person dictates in, from the app's speech setting.
@@ -187,6 +186,18 @@ impl TinyAsr {
                 models(&cell, &source, voice);
             })
             .ok();
+    }
+
+    /// A finished stretch of speech, in one careful pass: what was said, and when it began, in
+    /// seconds from its start. Loads the model if need be. Takes about a tenth of the audio's length.
+    pub fn hear(&self, voice: Voice, audio: &[f32]) -> Result<Vec<(f32, String)>, String> {
+        let models = models(&self.models[voice.index()], &self.source, voice).as_ref().map_err(Clone::clone)?;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tinyasr::Transcription::new(models, audio, voice.languages(), tinyasr::DEFAULT_BEAM)
+                .filter_map(|words| Some((words.first()?.start, text_of(&words, voice))))
+                .collect()
+        }))
+        .map_err(|_| "tinyasr stopped on an internal error".into())
     }
 
     fn open_voice(&self, voice: Voice, events: SttEvents) -> Box<dyn SttSession> {
