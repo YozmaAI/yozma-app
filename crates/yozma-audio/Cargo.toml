@@ -11,6 +11,11 @@ cpal = "0.18"
 log = "0.4"
 yozma-core = { path = "../yozma-core" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = ["Win32_Foundation", "Win32_System_Registry"]

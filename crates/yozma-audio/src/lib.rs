@@ -1,6 +1,8 @@
 //! Where audio comes from. Both sources hand the engine 16 kHz mono chunks and write nothing
 //! to disk; the WAV source exists so a whole dictation can be exercised without speaking.
 
+#[cfg(target_os = "macos")]
+mod mac_permission;
 mod mic;
 mod wav;
 
