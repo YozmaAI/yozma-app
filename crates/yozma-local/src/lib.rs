@@ -21,6 +21,7 @@ use std::time::Instant;
 use yozma_core::errors::ErrorCode;
 use yozma_core::ports::{SttEvent, SttEvents, SttFailure, SttProvider, SttRequest, SttSession};
 
+pub mod sentences;
 pub mod tee;
 
 /// What the person dictates in, from the app's speech setting.
