@@ -244,6 +244,14 @@ impl Store {
         Ok(meetings)
     }
 
+    /// The same meetings without opening them, newest first.
+    pub fn meeting_ids(&self, limit: u32) -> Result<Vec<i64>, StoreError> {
+        let connection = self.reader.lock().unwrap();
+        let mut statement = connection
+            .prepare(&format!("SELECT s.id FROM meeting s WHERE {OF_CURRENT_ACCOUNT} ORDER BY s.started_at DESC, s.id DESC LIMIT ?1"))?;
+        Ok(statement.query_map(params![limit], |row| row.get(0))?.collect::<Result<_, _>>()?)
+    }
+
     /// `None` when it is gone, or another account's.
     pub fn meeting(&self, id: i64) -> Result<Option<Meeting>, StoreError> {
         let Some(sealer) = self.sealer.as_deref() else { return Ok(None) };

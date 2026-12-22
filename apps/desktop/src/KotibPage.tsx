@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, Copy, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, Copy, Search, Square, Trash2 } from "lucide-react";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useAppEvent } from "./app-event";
 import { MeetingQuestions, useAsk } from "./MeetingQuestions";
@@ -6,7 +6,9 @@ import { PageHead, Tabs } from "./PageHead";
 import {
   MEETING_SAID,
   MEETINGS_CHANGED,
+  type ExcerptPart,
   type Meeting,
+  type MeetingFound,
   type MeetingRow,
   type MeetingSaid,
   type MeetingState,
@@ -22,6 +24,7 @@ import {
   meetingStop,
   meetingSummarize,
   meetings as readMeetings,
+  meetingsFind,
 } from "./api";
 import { ToggleRow } from "./SettingsPage";
 import { clock } from "./files";
@@ -31,6 +34,15 @@ import { blocksOf, meetingText, sideName, startProblem, stepNote, summaryProblem
 import { useWork } from "./work";
 
 const SAVE_AFTER_MS = 600;
+const FIND_AFTER_MS = 150;
+
+type MeetingTab = "text" | "notes" | "summary" | "ask";
+/** A meeting to show, and where in it. */
+interface Opening {
+  id: number;
+  tab?: MeetingTab;
+  startMs?: number | null;
+}
 
 /** Kotib: meetings written down on this computer, one side at a time. */
 export function KotibPage({
@@ -50,7 +62,10 @@ export function KotibPage({
   const t = useT();
   const [state, setState] = useState<MeetingState | null>(null);
   const [rows, setRows] = useState<MeetingRow[] | null>(null);
-  const [openId, setOpenId] = useState<number | null>(null);
+  const [open, setOpen] = useState<Opening | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<MeetingFound[] | null>(null);
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<MessageKey | null>(null);
 
@@ -62,15 +77,31 @@ export function KotibPage({
   useAppEvent(MEETINGS_CHANGED, read);
   useEffect(() => {
     if (opened === null) return;
-    setOpenId(opened);
+    setOpen({ id: opened });
     onOpened();
   }, [opened, onOpened]);
+  // Again when the meetings change, and what was found stays on the screen until then.
+  const wanted = query.trim();
+  useEffect(() => {
+    if (wanted === "") return setFound(null);
+    let current = true;
+    const timer = setTimeout(() => {
+      meetingsFind(wanted).then(
+        (meetings) => current && setFound(meetings),
+        () => current && setProblem("history.actionFailed"),
+      );
+    }, FIND_AFTER_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [wanted, rows]);
 
   const start = async () => {
     setStarting(true);
     setProblem(null);
     try {
-      setOpenId(await meetingStart());
+      setOpen({ id: await meetingStart() });
     } catch (error) {
       setProblem(startProblem(error));
     }
@@ -78,15 +109,16 @@ export function KotibPage({
     read();
   };
 
-  if (openId !== null) {
+  if (open !== null) {
     return (
       <MeetingView
-        key={openId}
-        id={openId}
+        key={open.id}
+        id={open.id}
+        at={open}
         state={state}
         onPlans={onPlans}
         onBack={() => {
-          setOpenId(null);
+          setOpen(null);
           read();
         }}
       />
@@ -97,12 +129,30 @@ export function KotibPage({
   return (
     <div className="page-inner narrow">
       <PageHead title={t("nav.kotib")} badge={t("kotib.badge")}>
+        {rows &&
+          rows.length > 0 &&
+          (searching ? (
+            <input
+              type="text"
+              className="history-search"
+              placeholder={t("words.search")}
+              aria-label={t("words.search")}
+              autoFocus
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onBlur={() => query === "" && setSearching(false)}
+            />
+          ) : (
+            <button type="button" className="icon-btn" aria-label={t("words.search")} title={t("words.search")} onClick={() => setSearching(true)}>
+              <Search size={14} strokeWidth={1.6} />
+            </button>
+          ))}
         {recording === null ? (
           <button type="button" className="btn solid" disabled={starting || state === null || state.finishing !== null} onClick={() => void start()}>
             {t(starting ? "kotib.starting" : "kotib.start")}
           </button>
         ) : (
-          <button type="button" className="btn solid" onClick={() => setOpenId(recording)}>
+          <button type="button" className="btn solid" onClick={() => setOpen({ id: recording })}>
             <span className="live-dot" aria-hidden="true" />
             {t("kotib.recording")}
           </button>
@@ -115,7 +165,9 @@ export function KotibPage({
         </p>
       )}
       {rows?.length === 0 && <p className="empty">{t("kotib.empty")}</p>}
-      {rows && rows.length > 0 && <MeetingList rows={rows} onOpen={setOpenId} />}
+      {found?.length === 0 && <p className="empty">{t("history.noMatch")}</p>}
+      {found && found.length > 0 && <FoundList found={found} onOpen={setOpen} />}
+      {!found && rows && rows.length > 0 && <MeetingList rows={rows} onOpen={(id) => setOpen({ id })} />}
       <div className="group meeting-detect">
         <ToggleRow label="kotib.detect" hint="kotib.detectHint" on={detect} onChange={onDetect} />
       </div>
@@ -146,11 +198,46 @@ function MeetingList({ rows, onOpen }: { rows: MeetingRow[]; onOpen: (id: number
   );
 }
 
-function MeetingView({ id, state, onPlans, onBack }: { id: number; state: MeetingState | null; onPlans: () => void; onBack: () => void }) {
+const FOUND_ON: Record<Exclude<MeetingTab, "text">, MessageKey> = { notes: "kotib.notes", summary: "kotib.summary", ask: "kotib.ask" };
+
+function Marked({ parts }: { parts: ExcerptPart[] }) {
+  return parts.map((part, index) => (part.found ? <mark key={index}>{part.text}</mark> : part.text));
+}
+
+/** What the search found: opened, it shows the place with the words. */
+function FoundList({ found, onOpen }: { found: MeetingFound[]; onOpen: (opening: Opening) => void }) {
+  const t = useT();
+  const locale = useContext(LocaleContext);
+  const now = new Date();
+  return (
+    <ul className="note-list meetings-found">
+      {found.map((row) => {
+        const { foundIn, startMs } = row;
+        const place = startMs !== null ? clock(Math.floor(startMs / 1000)) : foundIn && foundIn !== "text" ? t(FOUND_ON[foundIn]) : null;
+        return (
+          <li key={row.id}>
+            <button type="button" className="note-card" onClick={() => onOpen({ id: row.id, tab: foundIn ?? undefined, startMs })}>
+              <span className="note-title">{row.title.length > 0 ? <Marked parts={row.title} /> : t("kotib.untitled")}</span>
+              <span className="note-preview">
+                {place && <span className="found-place">{place}</span>}
+                {row.excerpt.length > 0 ? <Marked parts={row.excerpt} /> : t("kotib.noText")}
+              </span>
+              <span className="note-when">
+                {formatDay(dayKey(row.startedAt, now), locale, t)}, {formatTimeOfDay(row.startedAt)}
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function MeetingView({ id, at, state, onPlans, onBack }: { id: number; at: Opening; state: MeetingState | null; onPlans: () => void; onBack: () => void }) {
   const t = useT();
   const [meeting, setMeeting] = useState<Meeting | null>(null);
-  const [tab, setTab] = useState<"text" | "notes" | "summary" | "ask">("text");
-  const [jump, setJump] = useState<number | null>(null);
+  const [tab, setTab] = useState<MeetingTab>(at.tab ?? "text");
+  const [jump, setJump] = useState<number | null>(at.startMs ?? null);
   const [copied, setCopied] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [problem, setProblem] = useState(false);

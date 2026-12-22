@@ -19,9 +19,9 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWin
 use tauri_plugin_notification::NotificationExt;
 use updates::Updates;
 use yozma_app::{
-    Account, App, AppConfig, AudioChoice, CloudLink, DictationKey, ErrorKind, FileError, FileInput, FileProgress, FileReadError,
-    HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingNews, MeetingRow, MeetingTurn, OPEN_HUB_LINK, Provider, Referral,
-    StartError, SttChoice, TurnedOn, forward_deep_link, opened_files,
+    Account, App, AppConfig, AudioChoice, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError, FileInput, FileProgress,
+    FileReadError, FoundIn, HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingFound, MeetingNews, MeetingRow, MeetingTurn,
+    OPEN_HUB_LINK, Provider, Referral, StartError, SttChoice, TurnedOn, find, forward_deep_link, opened_files,
 };
 use yozma_core::Locale;
 use yozma_core::library::NoteMeta;
@@ -594,6 +594,41 @@ fn meetings(app: State<'_, App>) -> Result<Vec<MeetingRowDto>, String> {
         preview: row.preview,
     };
     Ok(rows.into_iter().map(dto).collect())
+}
+
+#[derive(Serialize)]
+struct ExcerptPartDto {
+    text: String,
+    found: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingFoundDto {
+    id: i64,
+    title: Vec<ExcerptPartDto>,
+    started_at: u64,
+    ended_at: Option<u64>,
+    /// `notes`, `summary`, `text` or `ask`.
+    found_in: Option<&'static str>,
+    excerpt: Vec<ExcerptPartDto>,
+    start_ms: Option<u64>,
+}
+
+/// The meetings with all these words in them, however they are spelled.
+#[tauri::command(async)]
+fn meetings_find(app: State<'_, App>, typed: String) -> Result<Vec<MeetingFoundDto>, String> {
+    let parts = |parts: Vec<ExcerptPart>| parts.into_iter().map(|part| ExcerptPartDto { text: part.text, found: part.found }).collect();
+    let dto = |found: MeetingFound| MeetingFoundDto {
+        id: found.id,
+        title: parts(found.title),
+        started_at: found.started_at_ms,
+        ended_at: found.ended_at_ms,
+        found_in: found.found_in.map(FoundIn::as_str),
+        excerpt: parts(found.excerpt),
+        start_ms: found.start_ms,
+    };
+    Ok(find::find(app.store(), &typed, MEETINGS_LIMIT).map_err(describe)?.into_iter().map(dto).collect())
 }
 
 #[tauri::command(async)]
@@ -1813,6 +1848,7 @@ fn main() {
             meeting_start,
             meeting_stop,
             meetings,
+            meetings_find,
             meeting,
             meeting_set_title,
             meeting_set_notes,

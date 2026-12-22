@@ -5061,6 +5061,28 @@ input.meeting-title::placeholder {
   background: var(--accent-soft);
 }
 
+/* One under another: an excerpt is a line to read. */
+.note-list.meetings-found {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.meetings-found .note-card {
+  min-height: 0;
+}
+
+.meetings-found mark {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: var(--green-soft);
+  color: var(--ink);
+}
+
+.found-place {
+  margin-right: 6px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .meeting-summary {
   margin-top: 16px;
   user-select: text;

@@ -4,6 +4,9 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Yozma aytganlaringizni matnga aylantirish uchun mikrofonni faqat tugma bosilganda ishlatadi.</string>
+  <!-- Kotib hears the others through the computer's own sound (macOS 14.2 and later asks for it). -->
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Yozma Kotib uchrashuvda suhbatdoshlar aytganini matnga aylantirish uchun kompyuter ovozini faqat uchrashuv yozilayotganda tinglaydi.</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

@@ -550,6 +550,25 @@ mockIPC((command, args) => {
       return undefined;
     case "meetings":
       return meetingItems.map(({ turns, notes: _, summary: __, answers: ___, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
+    case "meetings_find": {
+      // The app finds every spelling; here only what is typed as it is written.
+      const wanted = String((args as { typed: string }).typed).toLowerCase();
+      const parts = (text: string) => {
+        const from = text.toLowerCase().indexOf(wanted);
+        if (from === -1) return [{ text, found: false }];
+        const to = from + wanted.length;
+        return [
+          { text: text.slice(0, from), found: false },
+          { text: text.slice(from, to), found: true },
+          { text: text.slice(to), found: false },
+        ];
+      };
+      return meetingItems.flatMap(({ id, title, startedAt, endedAt, turns }) => {
+        const turn = turns.find(({ text }) => text.toLowerCase().includes(wanted));
+        if (!turn && !title.toLowerCase().includes(wanted)) return [];
+        return [{ id, title: parts(title), startedAt, endedAt, foundIn: turn ? "text" : null, excerpt: parts((turn ?? turns[0])?.text ?? ""), startMs: turn?.startMs ?? null }];
+      });
+    }
     case "meeting":
       return meetingItems.find((item) => item.id === (args as { id: number }).id) ?? null;
     case "meeting_set_title":

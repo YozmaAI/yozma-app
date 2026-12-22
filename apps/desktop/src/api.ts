@@ -436,6 +436,24 @@ export interface MeetingRow {
   preview: string;
 }
 
+/** A run of an excerpt: a found word, or what stands between them. */
+export interface ExcerptPart {
+  text: string;
+  found: boolean;
+}
+
+export interface MeetingFound {
+  id: number;
+  title: ExcerptPart[];
+  startedAt: number;
+  endedAt: number | null;
+  /** The tab the words are on; null when only the title has them. */
+  foundIn: "notes" | "summary" | "text" | "ask" | null;
+  excerpt: ExcerptPart[];
+  /** When it was said, for what was said. */
+  startMs: number | null;
+}
+
 /** Something said, and when in the meeting. */
 export interface SummaryPoint {
   text: string;
@@ -494,6 +512,8 @@ export const meetingState = () => invoke<MeetingState>("meeting_state");
 export const meetingStart = () => invoke<number>("meeting_start");
 export const meetingStop = () => invoke<void>("meeting_stop");
 export const meetings = () => invoke<MeetingRow[]>("meetings");
+/** The meetings with all these words in them, however they are spelled. */
+export const meetingsFind = (typed: string) => invoke<MeetingFound[]>("meetings_find", { typed });
 export const meeting = (id: number) => invoke<Meeting | null>("meeting", { id });
 export const meetingSetTitle = (id: number, title: string) => invoke<void>("meeting_set_title", { id, title });
 export const meetingSetNotes = (id: number, notes: string) => invoke<void>("meeting_set_notes", { id, notes });

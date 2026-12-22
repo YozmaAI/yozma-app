@@ -6,6 +6,7 @@ mod calls;
 mod crash;
 mod deeplink;
 mod desktop;
+pub mod find;
 mod learn;
 mod logger;
 mod meetings;
@@ -30,6 +31,7 @@ use yozma_core::transforms::digit_mask;
 pub use account::{CloudLink, CredentialChoice, OPEN_HUB_LINK, text_key};
 pub use calls::CallNews;
 pub use deeplink::forward_deep_link;
+pub use find::{FoundIn, MeetingFound};
 pub use meetings::{MeetingError, MeetingNews, MeetingState, Meetings};
 pub use setup::MicTest;
 pub use yozma_audio::input_device_names;
@@ -41,6 +43,7 @@ pub use yozma_store::{LearnedWord, Meeting, MeetingRow, MeetingSide, MeetingTurn
 use yozma_stt::{
     EnvFile, GeminiFile, GeminiLive, LiveConfig, LocalKeyFile, LocalKeyTokens, MissingKey, TokenPool, find_env_file, network_runtime,
 };
+pub use yozma_text::ExcerptPart;
 use yozma_win::clipboard::wait_for_pending_restore;
 use yozma_win::gesture::GestureAction;
 pub use yozma_win::hook::Hotkey as DictationKey;
