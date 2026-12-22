@@ -241,7 +241,7 @@ let meetingItems: Meeting[] =
             { side: "them", startMs: 16_000, text: "Sinovga neça kun kerak?" },
             { side: "you", startMs: 19_000, text: "Ikki kun. Juma kuni natijani yuboraman." },
           ],
-          summary: null,
+          summary: null, answers: [],
         },
       ];
 let meetingLive: number | null = null;
@@ -252,7 +252,7 @@ if (query.get("meetings") === "long") {
     startMs: index * 9000,
     text: "Bu uzoq uçraşuvning yana bir gapi, matn ekranga siğmay qolişi uçun yozilgan.",
   }));
-  meetingItems = [{ id: 1, title: "Uzoq uçraşuv", notes: "", startedAt: now - 540_000, endedAt: null, turns, summary: null }];
+  meetingItems = [{ id: 1, title: "Uzoq uçraşuv", notes: "", startedAt: now - 540_000, endedAt: null, turns, summary: null, answers: [] }];
   meetingLive = 1;
 }
 // `?opened` has a voice message waiting, as if opened with Yozma from Telegram Desktop's folder.
@@ -540,7 +540,7 @@ mockIPC((command, args) => {
       return { available: true, recording: meetingLive, finishing: null, micProblem: null, onlyMic: false };
     case "meeting_start": {
       const id = meetingItems.length + 1;
-      meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [], summary: null }, ...meetingItems];
+      meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [], summary: null, answers: [] }, ...meetingItems];
       meetingLive = id;
       return id;
     }
@@ -549,7 +549,7 @@ mockIPC((command, args) => {
       meetingLive = null;
       return undefined;
     case "meetings":
-      return meetingItems.map(({ turns, notes: _, summary: __, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
+      return meetingItems.map(({ turns, notes: _, summary: __, answers: ___, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
     case "meeting":
       return meetingItems.find((item) => item.id === (args as { id: number }).id) ?? null;
     case "meeting_set_title":
@@ -575,6 +575,19 @@ mockIPC((command, args) => {
           meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, summary } : item));
           done(undefined);
         }, 1500),
+      );
+    }
+    case "meeting_ask": {
+      if (query.has("ask")) throw query.get("ask");
+      const { id, question } = args as { id: number; question: string };
+      const answer = question
+        ? { question, answer: "Juma kuni: sinov ikki kun davom etadi, natijani siz yuborasiz.", moments: [16_000, 19_000] }
+        : { question, answer: "- Hozir sinov muddati haqida gapirilyapti.\n- Sizdan juma kuni natijani yuboriş söraldi.\n- Dizayn tayyor.", moments: [9000, 19_000] };
+      return new Promise((done) =>
+        setTimeout(() => {
+          meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, answers: [...item.answers, answer] } : item));
+          done(undefined);
+        }, 1200),
       );
     }
     case "meeting_delete":

@@ -1,6 +1,7 @@
 import { ArrowLeft, Check, Copy, Square, Trash2 } from "lucide-react";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useAppEvent } from "./app-event";
+import { MeetingQuestions, useAsk } from "./MeetingQuestions";
 import { PageHead, Tabs } from "./PageHead";
 import {
   MEETING_SAID,
@@ -27,6 +28,7 @@ import { clock } from "./files";
 import { dayKey, formatDay, formatTimeOfDay } from "./format";
 import { LocaleContext, type MessageKey, useT } from "./i18n";
 import { blocksOf, meetingText, sideName, startProblem, stepNote, summaryProblem, withTurn } from "./meetings";
+import { useWork } from "./work";
 
 const SAVE_AFTER_MS = 600;
 
@@ -147,7 +149,7 @@ function MeetingList({ rows, onOpen }: { rows: MeetingRow[]; onOpen: (id: number
 function MeetingView({ id, state, onPlans, onBack }: { id: number; state: MeetingState | null; onPlans: () => void; onBack: () => void }) {
   const t = useT();
   const [meeting, setMeeting] = useState<Meeting | null>(null);
-  const [tab, setTab] = useState<"text" | "notes" | "summary">("text");
+  const [tab, setTab] = useState<"text" | "notes" | "summary" | "ask">("text");
   const [jump, setJump] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -160,7 +162,7 @@ function MeetingView({ id, state, onPlans, onBack }: { id: number; state: Meetin
     readMeeting(id).then(
       (found) => {
         if (!found) return onBack();
-        setMeeting((old) => (old ? { ...old, turns: found.turns, endedAt: found.endedAt, summary: found.summary, title: old.title || found.title } : found));
+        setMeeting((old) => (old ? { ...old, turns: found.turns, endedAt: found.endedAt, summary: found.summary, answers: found.answers, title: old.title || found.title } : found));
       },
       () => setProblem(true),
     );
@@ -172,10 +174,16 @@ function MeetingView({ id, state, onPlans, onBack }: { id: number; state: Meetin
     if (said.id === id) setMeeting((old) => old && { ...old, turns: withTurn(old.turns, said.turn) });
   });
 
+  const { asking, ask } = useAsk(id, readAgain);
   const saveTitle = useSaver((title) => meetingSetTitle(id, title), setProblem);
   const saveNotes = useSaver((notes) => meetingSetNotes(id, notes), setProblem);
 
   if (!meeting) return problem ? <p className="inline-problem">{t("history.actionFailed")}</p> : null;
+
+  const showInText = (startMs: number) => {
+    setJump(startMs);
+    setTab("text");
+  };
 
   const copy = async () => {
     try {
@@ -210,6 +218,17 @@ function MeetingView({ id, state, onPlans, onBack }: { id: number; state: Meetin
                 <span className="live-dot" aria-hidden="true" />
                 <Elapsed since={meeting.startedAt} />
               </span>
+              <button
+                type="button"
+                className="btn"
+                disabled={asking !== null || meeting.turns.length === 0}
+                onClick={() => {
+                  setTab("ask");
+                  void ask("");
+                }}
+              >
+                {t("kotib.missed")}
+              </button>
               <button type="button" className="btn solid" onClick={() => void meetingStop()}>
                 <Square size={12} strokeWidth={2} />
                 {t("kotib.stop")}
@@ -263,18 +282,17 @@ function MeetingView({ id, state, onPlans, onBack }: { id: number; state: Meetin
           { id: "text", label: t("kotib.text") },
           { id: "notes", label: t("kotib.notes") },
           { id: "summary", label: t("kotib.summary") },
+          { id: "ask", label: t("kotib.ask") },
         ]}
       />
+      {tab === "ask" && <MeetingQuestions meeting={meeting} live={live} onPlans={onPlans} onAnswered={readAgain} onJump={showInText} />}
       {tab === "summary" && (
         <Summary
           meeting={meeting}
           ready={!live && !finishing}
           onPlans={onPlans}
           onMade={readAgain}
-          onJump={(startMs) => {
-            setJump(startMs);
-            setTab("text");
-          }}
+          onJump={showInText}
         />
       )}
       {tab === "notes" && (
@@ -351,28 +369,17 @@ function Consent() {
   );
 }
 
-/** Which meetings are being summarised: the answer comes to the meeting, whatever page is open by then. */
-const making = new Set<number>();
-
 /** What a model made of the meeting. Only the text goes to it, and only when the person asks. */
 function Summary({ meeting, ready, onPlans, onMade, onJump }: { meeting: Meeting; ready: boolean; onPlans: () => void; onMade: () => void; onJump: (startMs: number) => void }) {
   const t = useT();
-  const [busy, setBusy] = useState(making.has(meeting.id));
-  const [problem, setProblem] = useState<MessageKey | null>(null);
-
-  const make = async () => {
-    making.add(meeting.id);
-    setBusy(true);
-    setProblem(null);
-    try {
+  const work = useWork(`summary-${meeting.id}`);
+  const busy = work.doing !== null;
+  const problem = work.problem === null ? null : summaryProblem(work.problem);
+  const make = () =>
+    work.run("summary", async () => {
       await meetingSummarize(meeting.id);
       onMade();
-    } catch (error) {
-      setProblem(summaryProblem(error));
-    }
-    making.delete(meeting.id);
-    setBusy(false);
-  };
+    });
 
   const { summary } = meeting;
   const locked = problem === "kotib.summaryPlan" || problem === "kotib.summaryQuota";

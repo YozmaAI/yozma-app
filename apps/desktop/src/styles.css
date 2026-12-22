@@ -5185,3 +5185,61 @@ input.meeting-title::placeholder {
   background: var(--button-soft);
   color: var(--ink);
 }
+
+.questions {
+  margin-top: 16px;
+}
+
+.questions article {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 20px;
+  user-select: text;
+}
+
+.question {
+  justify-self: end;
+  max-width: 80%;
+  padding: 7px 12px;
+  border-radius: 14px;
+  background: var(--chosen);
+}
+
+.answer {
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.answer-moments {
+  display: flex;
+  gap: 12px;
+}
+
+.questions .inline-problem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.question-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.question-form input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--pill);
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+}
+
+.question-note {
+  margin-top: 8px;
+  font-size: 12px;
+}

@@ -549,6 +549,7 @@ struct MeetingDto {
     ended_at: Option<u64>,
     turns: Vec<MeetingTurnDto>,
     summary: Option<serde_json::Value>,
+    answers: Vec<serde_json::Value>,
 }
 
 /// Kotib is not ready for everyone: only builds made for trying it show it.
@@ -605,6 +606,7 @@ fn meeting(app: State<'_, App>, id: i64) -> Result<Option<MeetingDto>, String> {
         started_at: meeting.started_at_ms,
         ended_at: meeting.ended_at_ms,
         turns: meeting.turns.into_iter().map(MeetingTurnDto::from).collect(),
+        answers: meeting.answers.iter().filter_map(|said| serde_json::from_str(said).ok()).collect(),
         summary: meeting.summary.and_then(|summary| serde_json::from_str(&summary).ok()),
     }))
 }
@@ -619,11 +621,23 @@ fn meeting_set_notes(app: State<'_, App>, id: i64, notes: String) -> Result<(), 
     app.store().set_meeting_notes(id, &notes).map_err(describe)
 }
 
-/// Fails with plan, quota, offline, signed_out, not_ready or failed. Written in the Hub's language.
+/// Fails with plan, quota, limit, offline, signed_out, not_ready or failed. Written in the Hub's
+/// language, and the Hub reads the meeting again.
 #[tauri::command]
-async fn meeting_summarize(app: State<'_, App>, id: i64) -> Result<(), &'static str> {
+async fn meeting_summarize(handle: AppHandle, app: State<'_, App>, id: i64) -> Result<(), &'static str> {
     let locale = app.store().settings().locale;
-    app.summarize_meeting(id, locale).await
+    app.summarize_meeting(id, locale).await?;
+    let _ = handle.emit(MEETINGS_CHANGED, ());
+    Ok(())
+}
+
+/// The same with a question, also while the meeting goes on. An empty one asks what was missed.
+#[tauri::command]
+async fn meeting_ask(handle: AppHandle, app: State<'_, App>, id: i64, question: String) -> Result<(), &'static str> {
+    let locale = app.store().settings().locale;
+    app.ask_meeting(id, &question, locale).await?;
+    let _ = handle.emit(MEETINGS_CHANGED, ());
+    Ok(())
 }
 
 /// One being recorded is stopped first.
@@ -1803,6 +1817,7 @@ fn main() {
             meeting_set_title,
             meeting_set_notes,
             meeting_summarize,
+            meeting_ask,
             meeting_delete,
             call_card::call_card,
             call_card::call_card_accept,

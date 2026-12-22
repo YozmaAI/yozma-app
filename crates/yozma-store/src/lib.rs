@@ -381,9 +381,10 @@ const MIGRATIONS: &[&str] = &[
     file_history::MIGRATION,
     meetings::MIGRATION,
     meetings::SUMMARY_MIGRATION,
+    meetings::ANSWER_MIGRATION,
 ];
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 

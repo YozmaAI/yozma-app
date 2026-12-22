@@ -355,17 +355,21 @@ impl CloudLink {
     /// The text of a meeting goes, a summary comes back. Nothing of either is kept on the way.
     pub async fn summarize_meeting(
         &self,
-        id: String,
-        seconds: u64,
-        locale: Locale,
-        notes: String,
-        turns: Vec<yozma_cloud::SummaryTurn>,
+        words: yozma_cloud::MeetingWords,
     ) -> Result<yozma_cloud::MeetingSummary, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
-        self.runtime
-            .spawn(async move { cloud.summarize_meeting(&id, seconds, locale, &notes, &turns).await })
-            .await
-            .expect("the summary request panicked")
+        self.runtime.spawn(async move { cloud.summarize_meeting(&words).await }).await.expect("the summary request panicked")
+    }
+
+    /// The same for a question about it.
+    pub async fn ask_meeting(
+        &self,
+        words: yozma_cloud::MeetingWords,
+        question: String,
+        earlier: Vec<yozma_cloud::MeetingAnswer>,
+    ) -> Result<yozma_cloud::MeetingAnswer, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.ask_meeting(&words, &question, &earlier).await }).await.expect("the question panicked")
     }
 
     /// One audio file or voice message to text, a part at a time. Blocks while the parts go: call

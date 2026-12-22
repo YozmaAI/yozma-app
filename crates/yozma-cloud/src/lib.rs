@@ -25,7 +25,7 @@ pub use donate::{Donor, SizeLimit, Wanted};
 pub use files::{FilePart, FilePartRequest, FileUsage};
 pub use library::{LibrarySync, SyncReport, sync_library};
 pub use login::{LoginProblem, Provider};
-pub use meetings::{MeetingSummary, SummaryCorrection, SummaryPoint, SummaryStep, SummaryTopic, SummaryTurn};
+pub use meetings::{MeetingAnswer, MeetingSummary, MeetingWords, SummaryCorrection, SummaryPoint, SummaryStep, SummaryTopic, SummaryTurn};
 pub use rewrite::CloudRewriter;
 pub use routes::{BackendSpeech, backend_speech as backend_routes};
 pub use speech::{CloudChunk, CloudFile, CloudSocket, CloudTokens};

@@ -44,9 +44,21 @@ pub(crate) const SUMMARY_MIGRATION: &str = r#"
     ALTER TABLE meeting_turn ADD COLUMN heard TEXT;
 "#;
 
+pub(crate) const ANSWER_MIGRATION: &str = r#"
+    -- What was asked about a meeting and answered, sealed: JSON the Hub reads.
+    CREATE TABLE meeting_answer (
+        id INTEGER PRIMARY KEY,
+        meeting_id INTEGER NOT NULL REFERENCES meeting (id) ON DELETE CASCADE,
+        said TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX meeting_answer_meeting ON meeting_answer (meeting_id, id);
+"#;
+
 const TITLE_KIND: &str = "meeting_title";
 const NOTES_KIND: &str = "meeting_notes";
 const SUMMARY_KIND: &str = "meeting_summary";
+const ANSWER_KIND: &str = "meeting_answer";
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_NOTES_CHARS: usize = 50_000;
 /// How much of a meeting its row in the list shows.
@@ -133,6 +145,8 @@ pub struct Meeting {
     pub turns: Vec<MeetingTurn>,
     /// JSON, as it was given to `save_meeting_summary`.
     pub summary: Option<String>,
+    /// JSON, as given to `add_meeting_answer`, oldest first.
+    pub answers: Vec<String>,
 }
 
 type Raw = (i64, String, String, String, i64, Option<i64>);
@@ -240,6 +254,10 @@ impl Store {
         let Some((id, uid, title, notes, started_at, ended_at)) = found else { return Ok(None) };
         let summary: Option<String> =
             connection.query_row("SELECT summary FROM meeting_summary WHERE meeting_id = ?1", params![id], |row| row.get(0)).optional()?;
+        let answers = connection
+            .prepare("SELECT said FROM meeting_answer WHERE meeting_id = ?1 ORDER BY id")?
+            .query_map(params![id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Some(Meeting {
             id,
             title: sealer.open(&title, &uid, TITLE_KIND).unwrap_or_default(),
@@ -247,9 +265,23 @@ impl Store {
             started_at_ms: ms(started_at),
             ended_at_ms: ended_at.map(ms),
             turns: turns(&connection, sealer, id, &uid, u32::MAX)?.into_iter().map(|(_, turn)| turn).collect(),
+            answers: answers.iter().filter_map(|said| sealer.open(said, &uid, ANSWER_KIND)).collect(),
             summary: summary.and_then(|summary| sealer.open(&summary, &uid, SUMMARY_KIND)),
             uid,
         }))
+    }
+
+    /// Keeps a question and its answer with the meeting.
+    pub fn add_meeting_answer(&self, id: i64, said: &str) -> Result<(), StoreError> {
+        let Some(sealer) = self.sealer.as_deref() else { return Ok(()) };
+        let connection = self.reader.lock().unwrap();
+        // Deleted while the answer was on its way.
+        let Some(uid) = uid_of(&connection, id)? else { return Ok(()) };
+        connection.execute(
+            "INSERT INTO meeting_answer (meeting_id, said, created_at) VALUES (?1, ?2, ?3)",
+            params![id, sealer.seal(said, &uid, ANSWER_KIND), now_ms() as i64],
+        )?;
+        Ok(())
     }
 
     /// Keeps a summary and puts right the words it says were misheard. What the recogniser wrote
@@ -436,6 +468,24 @@ mod tests {
 
         store.delete_meeting(id).unwrap();
         let left: i64 = connection.query_row("SELECT count(*) FROM meeting_summary", [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn answers_stay_with_the_meeting_and_go_with_it() {
+        let temp = Temp::new("answers");
+        let store = open(&temp.0);
+        let id = store.start_meeting().unwrap().unwrap();
+        for said in ["birinchi", "ikkinchi"] {
+            store.add_meeting_answer(id, said).unwrap();
+        }
+        assert_eq!(store.meeting(id).unwrap().unwrap().answers, ["birinchi", "ikkinchi"]);
+        let connection = Connection::open(&temp.0).unwrap();
+        let sealed: String = connection.query_row("SELECT said FROM meeting_answer LIMIT 1", [], |row| row.get(0)).unwrap();
+        assert!(!sealed.contains("birinchi"));
+        store.delete_meeting(id).unwrap();
+        store.add_meeting_answer(id, "kech qolgan").unwrap();
+        let left: i64 = connection.query_row("SELECT count(*) FROM meeting_answer", [], |row| row.get(0)).unwrap();
         assert_eq!(left, 0);
     }
 

@@ -1,4 +1,4 @@
-//! Kotib's summaries. The text of a meeting goes to the backend for one request, which passes it to
+//! Kotib's summaries and answers. The text of a meeting goes to the backend for one request, which passes it to
 //! a model and keeps nothing of it. The sound never leaves the computer.
 
 use crate::client::{Cloud, CloudError};
@@ -8,6 +8,8 @@ use yozma_core::Locale;
 
 /// The model reads the whole meeting first. The backend itself gives up after two minutes.
 const SUMMARY_TIMEOUT: Duration = Duration::from_secs(150);
+/// Someone waits for this in the middle of a meeting. The backend gives up after 45 seconds.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,25 +65,62 @@ pub struct MeetingSummary {
     pub corrections: Vec<SummaryCorrection>,
 }
 
+/// What goes to the backend about a meeting.
+#[derive(Debug, Clone, Serialize)]
+pub struct MeetingWords {
+    /// The meeting's own uuid: asked about again, it is not counted twice.
+    #[serde(skip)]
+    pub id: String,
+    pub seconds: u64,
+    /// The language to answer in.
+    #[serde(serialize_with = "as_code")]
+    pub locale: Locale,
+    pub notes: String,
+    pub turns: Vec<SummaryTurn>,
+}
+
+fn as_code<S: serde::Serializer>(locale: &Locale, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(locale.as_str())
+}
+
+/// A question about a meeting and its answer. An empty question is "what did I miss?".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeetingAnswer {
+    #[serde(default)]
+    pub question: String,
+    pub answer: String,
+    /// When what it rests on was said, in milliseconds from the start.
+    pub moments: Vec<u64>,
+}
+
 impl Cloud {
-    /// `id` is the meeting's own uuid: asked again for the same one, it is not counted twice.
-    pub async fn summarize_meeting(
-        &self,
-        id: &str,
-        seconds: u64,
-        locale: Locale,
-        notes: &str,
-        turns: &[SummaryTurn],
-    ) -> Result<MeetingSummary, CloudError> {
+    pub async fn summarize_meeting(&self, words: &MeetingWords) -> Result<MeetingSummary, CloudError> {
         #[derive(Deserialize)]
         struct Answer {
             summary: MeetingSummary,
         }
-        let url = self.url(&format!("/v1/kotib/meetings/{id}/summary"));
-        let body = serde_json::json!({ "seconds": seconds, "locale": locale.as_str(), "notes": notes, "turns": turns }).to_string();
-        let bytes = self
-            .authorized(|http| http.post(&url).header("content-type", "application/json").body(body.clone()).timeout(SUMMARY_TIMEOUT))
-            .await?;
+        let body = serde_json::to_string(words).expect("words are plain data");
+        let bytes = self.about_meeting(&words.id, "summary", body, SUMMARY_TIMEOUT).await?;
         crate::client::parse::<Answer>(&bytes).map(|answer| answer.summary)
+    }
+
+    /// Also in the middle of a meeting. `earlier`, oldest first, is what the question may refer to.
+    pub async fn ask_meeting(&self, words: &MeetingWords, question: &str, earlier: &[MeetingAnswer]) -> Result<MeetingAnswer, CloudError> {
+        #[derive(Serialize)]
+        struct Asked<'a> {
+            #[serde(flatten)]
+            words: &'a MeetingWords,
+            question: &'a str,
+            earlier: Vec<serde_json::Value>,
+        }
+        let earlier = earlier.iter().map(|item| serde_json::json!({ "question": item.question, "answer": item.answer })).collect();
+        let body = serde_json::to_string(&Asked { words, question, earlier }).expect("words are plain data");
+        let bytes = self.about_meeting(&words.id, "ask", body, ANSWER_TIMEOUT).await?;
+        crate::client::parse::<MeetingAnswer>(&bytes).map(|answer| MeetingAnswer { question: question.into(), ..answer })
+    }
+
+    async fn about_meeting(&self, id: &str, what: &str, body: String, timeout: Duration) -> Result<Vec<u8>, CloudError> {
+        let url = self.url(&format!("/v1/kotib/meetings/{id}/{what}"));
+        self.authorized(|http| http.post(&url).header("content-type", "application/json").body(body.clone()).timeout(timeout)).await
     }
 }

@@ -59,10 +59,18 @@ export const startProblem = (code: unknown): MessageKey => START_PROBLEMS[String
 const SUMMARY_PROBLEMS: Record<string, MessageKey> = {
   plan: "kotib.summaryPlan",
   quota: "kotib.summaryQuota",
+  limit: "kotib.askLimit",
   offline: "kotib.summaryOffline",
   signed_out: "kotib.summarySignedOut",
   not_ready: "kotib.summaryNotReady",
 };
+const ASK_PROBLEMS: Record<string, MessageKey> = {
+  ...SUMMARY_PROBLEMS,
+  plan: "kotib.askPlan",
+  signed_out: "kotib.askSignedOut",
+  not_ready: "kotib.askNoText",
+};
+export const askProblem = (code: unknown): MessageKey => ASK_PROBLEMS[String(code)] ?? "kotib.askFailed";
 export const summaryProblem = (code: unknown): MessageKey => SUMMARY_PROBLEMS[String(code)] ?? "kotib.summaryFailed";
 
 /** The whole meeting as text, for pasting somewhere. The person's own notes go first. */

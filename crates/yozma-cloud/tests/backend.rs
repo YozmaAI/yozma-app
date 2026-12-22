@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use yozma_cloud::{
-    Cloud, CloudConfig, CredentialStore, ErrorKind, LoginCheck, LoginProblem, MemoryCredentials, Provider, SummaryTurn, SyncReport,
-    UnsentEvent, UsageOutbox, flush_usage, sync_library,
+    Cloud, CloudConfig, CredentialStore, ErrorKind, LoginCheck, LoginProblem, MeetingAnswer, MeetingWords, MemoryCredentials, Provider,
+    SummaryTurn, SyncReport, UnsentEvent, UsageOutbox, flush_usage, sync_library,
 };
 use yozma_core::library::{LibraryCursor, LibraryData, LibraryItem, LibraryKind, LibraryStore, RemoteStat, StatKind, StatRow};
 use yozma_core::ports::{SttFailure, SttRequest};
@@ -590,14 +590,34 @@ async fn a_promo_code_that_cannot_be_used_says_so_and_the_login_stays() {
     assert!(credentials.load().is_some());
 }
 
+fn words() -> MeetingWords {
+    let turns = vec![SummaryTurn { side: "them", start_ms: 2_000, text: "Qachon?".into() }];
+    MeetingWords { id: "uid-1".into(), seconds: 60, locale: Locale::UzLatin, notes: "eslatma".into(), turns }
+}
+
+#[tokio::test]
+async fn a_question_goes_with_the_meeting_and_what_was_asked_before() {
+    let refresh = pair("a", "r2");
+    let (url, seen, _) = backend(vec![(200, &refresh), (200, r#"{"answer":"Juma kuni.","moments":[2000],"usage":{}}"#)]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    let earlier = [MeetingAnswer { question: String::new(), answer: "Sinov haqida.".into(), moments: vec![0] }];
+    let answer = cloud.ask_meeting(&words(), "Qachon?", &earlier).await.unwrap();
+    assert_eq!(answer, MeetingAnswer { question: "Qachon?".into(), answer: "Juma kuni.".into(), moments: vec![2_000] });
+    let requests = seen.lock().unwrap();
+    assert!(requests[1].line.starts_with("POST /v1/kotib/meetings/uid-1/ask "), "{}", requests[1].line);
+    let body = requests[1].json();
+    assert_eq!((&body["question"], &body["locale"], &body["seconds"]), (&"Qachon?".into(), &"uz-Latn".into(), &60.into()));
+    assert_eq!(body["earlier"], serde_json::json!([{ "question": "", "answer": "Sinov haqida." }]));
+    assert!(body.get("id").is_none());
+}
+
 #[tokio::test]
 async fn a_meeting_goes_as_text_and_its_summary_comes_back() {
     const SUMMARY: &str = r#"{"summary":{"title":"Sinov","tldr":"Juma kuni.","topics":[{"title":"Reja","points":[{"text":"Sinov","startMs":2000}]}],"decisions":[],"nextSteps":[{"action":"Yuborish","owner":null,"due":"juma","startMs":9000}],"openQuestions":[],"corrections":[{"turn":1,"wrong":"juna","right":"juma"}]},"usage":{}}"#;
     let refresh = pair("a", "r2");
     let (url, seen, _) = backend(vec![(200, &refresh), (200, SUMMARY)]).await;
     let (cloud, _) = client(&url, Some("r1"));
-    let turns = [SummaryTurn { side: "them", start_ms: 2_000, text: "Qachon?".into() }];
-    let summary = cloud.summarize_meeting("uid-1", 60, Locale::UzLatin, "eslatma", &turns).await.unwrap();
+    let summary = cloud.summarize_meeting(&words()).await.unwrap();
     assert_eq!(summary.next_steps[0].due.as_deref(), Some("juma"));
     assert_eq!(summary.corrections[0].right, "juma");
     // The corrections go into the transcript, not beside the summary.
@@ -614,7 +634,7 @@ async fn a_summary_the_plan_does_not_include_says_so() {
     let refresh = pair("a", "r2");
     let (url, _, _) = backend(vec![(200, &refresh), (403, r#"{"error":{"code":"PLAN_REQUIRED"}}"#)]).await;
     let (cloud, _) = client(&url, Some("r1"));
-    let error = cloud.summarize_meeting("uid-1", 60, Locale::UzLatin, "", &[]).await.unwrap_err();
+    let error = cloud.summarize_meeting(&words()).await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::PlanRequired);
 }
 

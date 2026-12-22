@@ -4,7 +4,7 @@
 //!     summary_probe <backend url> <new data dir> <person>
 
 use std::path::Path;
-use yozma_app::{App, CredentialChoice, Provider, open_store, probe_cloud_link};
+use yozma_app::{CredentialChoice, Provider, open_store, probe_cloud_link, talks};
 use yozma_core::Locale;
 use yozma_store::{MeetingSide, MeetingTurn};
 
@@ -24,9 +24,12 @@ fn main() {
     for (side, start_ms, text) in turns {
         store.add_meeting_turn(id, &MeetingTurn { side, start_ms, text: text.into() }).unwrap();
     }
-    println!("while it is on: {:?}", runtime.block_on(App::summarize(&store, &link, id, Locale::UzLatin)));
+    println!("while it is on: {:?}", runtime.block_on(talks::summarize(&store, &link, id, Locale::UzLatin)));
+    println!("what I missed:  {:?}", runtime.block_on(talks::ask(&store, &link, id, "", Locale::UzLatin)));
     store.end_meeting(id).unwrap();
-    println!("after it:       {:?}", runtime.block_on(App::summarize(&store, &link, id, Locale::UzLatin)));
+    println!("after it:       {:?}", runtime.block_on(talks::summarize(&store, &link, id, Locale::UzLatin)));
+    println!("a question:     {:?}", runtime.block_on(talks::ask(&store, &link, id, "Sinov qachon?", Locale::UzLatin)));
     let meeting = store.meeting(id).unwrap().unwrap();
+    println!("answers:        {:#?}", meeting.answers);
     println!("title:          {:?}\nsummary:        {}", meeting.title, meeting.summary.unwrap_or_default());
 }

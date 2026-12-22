@@ -451,6 +451,14 @@ export interface MeetingSummary {
   openQuestions: SummaryPoint[];
 }
 
+/** An empty question asked what was missed. */
+export interface MeetingAnswer {
+  question: string;
+  answer: string;
+  /** When what it rests on was said. */
+  moments: number[];
+}
+
 export interface Meeting {
   id: number;
   title: string;
@@ -459,6 +467,8 @@ export interface Meeting {
   endedAt: number | null;
   turns: MeetingTurn[];
   summary: MeetingSummary | null;
+  /** Oldest first. */
+  answers: MeetingAnswer[];
 }
 
 export interface MeetingState {
@@ -500,8 +510,10 @@ export const callCardClose = () => invoke<void>("call_card_close");
 /** The meeting the card asked to open, once. */
 export const takeOpenedMeeting = () => invoke<number | null>("take_opened_meeting");
 
-/** Fails with "plan", "quota", "offline", "signed_out", "not_ready" or "failed". */
+/** Fails with "plan", "quota", "limit", "offline", "signed_out", "not_ready" or "failed". */
 export const meetingSummarize = (id: number) => invoke<void>("meeting_summarize", { id });
+/** Also while the meeting goes on. An empty question asks what was missed. Fails as `meetingSummarize` does. */
+export const meetingAsk = (id: number, question: string) => invoke<void>("meeting_ask", { id, question });
 export const meetingDelete = (id: number) => invoke<void>("meeting_delete", { id });
 
 /** Said by the app when a file opened with Yozma ("Open with", a double click) is waiting. */
