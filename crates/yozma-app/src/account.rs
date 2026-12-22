@@ -356,9 +356,14 @@ impl CloudLink {
     pub async fn summarize_meeting(
         &self,
         words: yozma_cloud::MeetingWords,
+        template: String,
+        draft: bool,
     ) -> Result<yozma_cloud::MeetingSummary, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
-        self.runtime.spawn(async move { cloud.summarize_meeting(&words).await }).await.expect("the summary request panicked")
+        self.runtime
+            .spawn(async move { cloud.summarize_meeting(&words, &template, draft).await })
+            .await
+            .expect("the summary request panicked")
     }
 
     /// The same for a question about it.
@@ -366,10 +371,14 @@ impl CloudLink {
         &self,
         words: yozma_cloud::MeetingWords,
         question: String,
+        command: Option<String>,
         earlier: Vec<yozma_cloud::MeetingAnswer>,
     ) -> Result<yozma_cloud::MeetingAnswer, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
-        self.runtime.spawn(async move { cloud.ask_meeting(&words, &question, &earlier).await }).await.expect("the question panicked")
+        self.runtime
+            .spawn(async move { cloud.ask_meeting(&words, &question, command.as_deref(), &earlier).await })
+            .await
+            .expect("the question panicked")
     }
 
     /// One audio file or voice message to text, a part at a time. Blocks while the parts go: call

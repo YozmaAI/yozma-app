@@ -15,7 +15,7 @@
 //   http://localhost:1420/?invite           the invite window, as on a first visit (&trial for the Plus week)
 
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { Account, AuthState, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
+import type { Account, AuthState, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
 
 const query = new URLSearchParams(location.search);
 const now = Date.now();
@@ -63,6 +63,7 @@ const state: Settings = {
   onboarded: !query.has("setup"),
   live_text: "on",
   kotib_detect: "on",
+  kotib_summary: "off",
   speech_engine: "device",
   on_device: query.has("ondevice"),
 };
@@ -537,7 +538,7 @@ mockIPC((command, args) => {
         }, 1500),
       );
     case "meeting_state":
-      return { available: true, recording: meetingLive, finishing: null, micProblem: null, onlyMic: false };
+      return { available: true, recording: meetingLive, finishing: null, micProblem: null, onlyMic: false, summarizing: [] };
     case "meeting_start": {
       const id = meetingItems.length + 1;
       meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [], summary: null, answers: [] }, ...meetingItems];
@@ -578,9 +579,14 @@ mockIPC((command, args) => {
       return undefined;
     }
     case "meeting_summarize": {
-      // `?summary=quota` (or plan, offline, signed_out) fails that way.
+      const { id, template } = args as { id: number; template: MeetingTemplate };
+      // `?summary=draft` gets no further than the draft; `=quota` (or plan, offline, signed_out) fails that way.
+      if (query.get("summary") === "draft") {
+        const nextSteps = [{ action: "Sinov natijasini yuboriş", owner: "Siz", due: "juma kuni", startMs: 19_000 }];
+        const draft = { title: "", tldr: "Sinov ikki kun davom etadi, keyin yangi versiya çiqadi.", topics: [], decisions: [], nextSteps, openQuestions: [], template, draft: true };
+        meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, summary: draft } : item));
+      }
       if (query.has("summary")) throw query.get("summary");
-      const { id } = args as { id: number };
       const summary = {
         title: "Yangi versiya rejasi",
         tldr: "Yangi versiya juma kunigi sinov natijasidan keyin çiqadi. Dizayn tayyor.",
@@ -588,6 +594,7 @@ mockIPC((command, args) => {
         decisions: [{ text: "Sinovga ikki kun beriladi.", startMs: 19_000 }],
         nextSteps: [{ action: "Sinov natijasini yuboriş", owner: "Siz", due: "juma kuni", startMs: 19_000 }],
         openQuestions: [{ text: "Yangi versiya aynan qaysi kuni çiqadi?", startMs: 2000 }],
+        template,
       };
       return new Promise((done) =>
         setTimeout(() => {
@@ -598,8 +605,10 @@ mockIPC((command, args) => {
     }
     case "meeting_ask": {
       if (query.has("ask")) throw query.get("ask");
-      const { id, question } = args as { id: number; question: string };
-      const answer = question
+      const { id, question, command } = args as { id: number; question: string; command: MeetingCommand | null };
+      const answer: MeetingAnswer = command
+        ? { question, command, answer: "Salom! Bugungi suhbat uçun rahmat. Kelişganimizdek, sinov ikki kun davom etadi va juma kuni natijani yuboraman.\n\nSavol bölsa, yozing.", moments: [19_000] }
+        : question
         ? { question, answer: "Juma kuni: sinov ikki kun davom etadi, natijani siz yuborasiz.", moments: [16_000, 19_000] }
         : { question, answer: "- Hozir sinov muddati haqida gapirilyapti.\n- Sizdan juma kuni natijani yuboriş söraldi.\n- Dizayn tayyor.", moments: [9000, 19_000] };
       return new Promise((done) =>

@@ -40,6 +40,8 @@ export interface Settings {
   theme: "system" | "light" | "dark";
   /** Offering to write a call down when one begins. */
   kotib_detect: "on" | "off";
+  /** Every meeting is summed up as soon as it ends. */
+  kotib_summary: "on" | "off";
   /** Empty means whatever Windows has as its default. */
   mic_device: string;
   /** `vk:<code>`, `mouse:x1` or `mouse:x2`. */
@@ -460,6 +462,13 @@ export interface SummaryPoint {
   startMs: number;
 }
 
+/** Kinds of meeting: each has its own headings in a summary. */
+export const MEETING_TEMPLATES = ["general", "oneOnOne", "standUp", "sales", "interview", "lecture"] as const;
+export type MeetingTemplate = (typeof MEETING_TEMPLATES)[number];
+/** What can be written from a meeting with one press. */
+export const MEETING_COMMANDS = ["followUp", "teamUpdate", "todos", "brief", "outline"] as const;
+export type MeetingCommand = (typeof MEETING_COMMANDS)[number];
+
 export interface MeetingSummary {
   title: string;
   tldr: string;
@@ -467,11 +476,15 @@ export interface MeetingSummary {
   decisions: SummaryPoint[];
   nextSteps: { action: string; owner: string | null; due: string | null; startMs: number }[];
   openQuestions: SummaryPoint[];
+  template?: MeetingTemplate;
+  /** Only how it ended: the whole one is being written, or did not come. */
+  draft?: boolean;
 }
 
-/** An empty question asked what was missed. */
+/** Without a question and a command it was asked what was missed. */
 export interface MeetingAnswer {
   question: string;
+  command?: MeetingCommand | null;
   answer: string;
   /** When what it rests on was said. */
   moments: number[];
@@ -497,6 +510,8 @@ export interface MeetingState {
   finishing: number | null;
   micProblem: string | null;
   onlyMic: boolean;
+  /** A summary is being written for these. */
+  summarizing: number[];
 }
 
 export interface MeetingSaid {
@@ -530,10 +545,10 @@ export const callCardClose = () => invoke<void>("call_card_close");
 /** The meeting the card asked to open, once. */
 export const takeOpenedMeeting = () => invoke<number | null>("take_opened_meeting");
 
-/** Fails with "plan", "quota", "limit", "offline", "signed_out", "not_ready" or "failed". */
-export const meetingSummarize = (id: number) => invoke<void>("meeting_summarize", { id });
-/** Also while the meeting goes on. An empty question asks what was missed. Fails as `meetingSummarize` does. */
-export const meetingAsk = (id: number, question: string) => invoke<void>("meeting_ask", { id, question });
+/** `MEETINGS_CHANGED` comes when a draft can be read. Fails with "plan", "quota", "limit", "offline", "signed_out", "not_ready" or "failed". */
+export const meetingSummarize = (id: number, template: MeetingTemplate) => invoke<void>("meeting_summarize", { id, template });
+/** Also while the meeting goes on. A command takes the question's place; without either: what was missed. Fails as `meetingSummarize` does. */
+export const meetingAsk = (id: number, question: string, command: MeetingCommand | null = null) => invoke<void>("meeting_ask", { id, question, command });
 export const meetingDelete = (id: number) => invoke<void>("meeting_delete", { id });
 
 /** Said by the app when a file opened with Yozma ("Open with", a double click) is waiting. */

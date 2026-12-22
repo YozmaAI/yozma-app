@@ -10,7 +10,7 @@ description = "Connects hook, audio, speech, text, insertion, bar and storage in
 log = { version = "0.4", features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 serde_json = "1"
-tokio = { version = "1", features = ["io-util", "net", "rt"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }
 yozma-audio = { path = "../yozma-audio" }
 yozma-bar = { path = "../yozma-bar" }
 yozma-cloud = { path = "../yozma-cloud" }

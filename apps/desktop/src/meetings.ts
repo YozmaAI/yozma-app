@@ -1,4 +1,4 @@
-import type { MeetingSummary, MeetingTurn } from "./api";
+import type { MeetingCommand, MeetingSummary, MeetingTemplate, MeetingTurn } from "./api";
 import { clock } from "./files";
 import type { MessageKey, Translate } from "./i18n";
 
@@ -30,6 +30,22 @@ export function blocksOf(turns: readonly MeetingTurn[]): SpokenBlock[] {
 }
 
 export const sideName = (side: MeetingTurn["side"], t: Translate) => t(side === "you" ? "kotib.you" : "kotib.them");
+
+export const TEMPLATE_NAMES: Record<MeetingTemplate, MessageKey> = {
+  general: "kotib.kindGeneral",
+  oneOnOne: "kotib.kindOneOnOne",
+  standUp: "kotib.kindStandUp",
+  sales: "kotib.kindSales",
+  interview: "kotib.kindInterview",
+  lecture: "kotib.kindLecture",
+};
+export const COMMAND_NAMES: Record<MeetingCommand, MessageKey> = {
+  followUp: "kotib.writeFollowUp",
+  teamUpdate: "kotib.writeTeamUpdate",
+  todos: "kotib.writeTodos",
+  brief: "kotib.writeBrief",
+  outline: "kotib.writeOutline",
+};
 
 /** Who does it and by when, as far as the meeting said. */
 export const stepNote = (step: MeetingSummary["nextSteps"][number]) => [step.owner, step.due].filter((part) => part?.trim()).join(", ");

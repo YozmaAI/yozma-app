@@ -6,6 +6,7 @@ import { PageHead, Tabs } from "./PageHead";
 import {
   MEETING_SAID,
   MEETINGS_CHANGED,
+  MEETING_TEMPLATES,
   type ExcerptPart,
   type Meeting,
   type MeetingFound,
@@ -13,6 +14,7 @@ import {
   type MeetingSaid,
   type MeetingState,
   type MeetingSummary,
+  type MeetingTemplate,
   type SummaryPoint,
   copyText,
   meeting as readMeeting,
@@ -26,11 +28,12 @@ import {
   meetings as readMeetings,
   meetingsFind,
 } from "./api";
+import { Select } from "./Select";
 import { ToggleRow } from "./SettingsPage";
 import { clock } from "./files";
 import { dayKey, formatDay, formatTimeOfDay } from "./format";
 import { LocaleContext, type MessageKey, useT } from "./i18n";
-import { blocksOf, meetingText, sideName, startProblem, stepNote, summaryProblem, withTurn } from "./meetings";
+import { TEMPLATE_NAMES, blocksOf, meetingText, sideName, startProblem, stepNote, summaryProblem, withTurn } from "./meetings";
 import { useWork } from "./work";
 
 const SAVE_AFTER_MS = 600;
@@ -48,12 +51,17 @@ interface Opening {
 export function KotibPage({
   detect,
   onDetect,
+  auto,
+  onAuto,
   opened,
   onOpened,
   onPlans,
 }: {
   detect: boolean;
   onDetect: (on: boolean) => void;
+  /** Whether every meeting is summed up as it ends. */
+  auto: boolean;
+  onAuto: (on: boolean) => void;
   /** A meeting to open right away, asked for outside this page. */
   opened: number | null;
   onOpened: () => void;
@@ -170,6 +178,7 @@ export function KotibPage({
       {!found && rows && rows.length > 0 && <MeetingList rows={rows} onOpen={(id) => setOpen({ id })} />}
       <div className="group meeting-detect">
         <ToggleRow label="kotib.detect" hint="kotib.detectHint" on={detect} onChange={onDetect} />
+        <ToggleRow label="kotib.auto" hint="kotib.autoHint" on={auto} onChange={onAuto} />
       </div>
     </div>
   );
@@ -377,6 +386,7 @@ function MeetingView({ id, at, state, onPlans, onBack }: { id: number; at: Openi
         <Summary
           meeting={meeting}
           ready={!live && !finishing}
+          writing={state?.summarizing.includes(id) ?? false}
           onPlans={onPlans}
           onMade={readAgain}
           onJump={showInText}
@@ -457,14 +467,17 @@ function Consent() {
 }
 
 /** What a model made of the meeting. Only the text goes to it, and only when the person asks. */
-function Summary({ meeting, ready, onPlans, onMade, onJump }: { meeting: Meeting; ready: boolean; onPlans: () => void; onMade: () => void; onJump: (startMs: number) => void }) {
+function Summary({ meeting, ready, writing, onPlans, onMade, onJump }: { meeting: Meeting; ready: boolean; writing: boolean; onPlans: () => void; onMade: () => void; onJump: (startMs: number) => void }) {
   const t = useT();
   const work = useWork(`summary-${meeting.id}`);
-  const busy = work.doing !== null;
+  // It may also have been begun without this page, as the meeting ended.
+  const busy = work.doing !== null || writing;
+  const [template, setTemplate] = useState<MeetingTemplate | null>(null);
+  const chosen = template ?? meeting.summary?.template ?? "general";
   const problem = work.problem === null ? null : summaryProblem(work.problem);
   const make = () =>
     work.run("summary", async () => {
-      await meetingSummarize(meeting.id);
+      await meetingSummarize(meeting.id, chosen);
       onMade();
     });
 
@@ -472,6 +485,11 @@ function Summary({ meeting, ready, onPlans, onMade, onJump }: { meeting: Meeting
   const locked = problem === "kotib.summaryPlan" || problem === "kotib.summaryQuota";
   return (
     <div className="meeting-summary">
+      {summary?.draft && (
+        <p className="muted meeting-draft" role="status">
+          {t(busy ? "kotib.draft" : "kotib.draftOnly")}
+        </p>
+      )}
       {summary && <SummaryBody summary={summary} onJump={onJump} />}
       {problem && (
         <p className="inline-problem" role="alert">
@@ -479,7 +497,14 @@ function Summary({ meeting, ready, onPlans, onMade, onJump }: { meeting: Meeting
         </p>
       )}
       <div className="meeting-make">
-        <button type="button" className={summary ? "btn" : "btn solid"} disabled={busy || !ready || meeting.turns.length === 0} onClick={() => void make()}>
+        <Select aria-label={t("kotib.kind")} title={t("kotib.kind")} value={chosen} disabled={busy} onChange={(event) => setTemplate(event.target.value as MeetingTemplate)}>
+          {MEETING_TEMPLATES.map((kind) => (
+            <option key={kind} value={kind}>
+              {t(TEMPLATE_NAMES[kind])}
+            </option>
+          ))}
+        </Select>
+        <button type="button" className={summary && !summary.draft ? "btn" : "btn solid"} disabled={busy || !ready || meeting.turns.length === 0} onClick={() => void make()}>
           {t(busy ? "kotib.summaryMaking" : summary ? "kotib.summaryAgain" : "kotib.summaryMake")}
         </button>
         {locked && (

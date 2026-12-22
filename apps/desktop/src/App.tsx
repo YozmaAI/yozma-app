@@ -347,6 +347,8 @@ export function App() {
               <KotibPage
                 detect={current.kotib_detect === "on"}
                 onDetect={(on) => void choose("kotib_detect", on ? "on" : "off")}
+                auto={current.kotib_summary === "on"}
+                onAuto={(on) => void choose("kotib_summary", on ? "on" : "off")}
                 opened={openedMeeting}
                 onOpened={meetingOpened}
                 onPlans={() => setPlansOpen(true)}

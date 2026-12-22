@@ -600,14 +600,15 @@ async fn a_question_goes_with_the_meeting_and_what_was_asked_before() {
     let refresh = pair("a", "r2");
     let (url, seen, _) = backend(vec![(200, &refresh), (200, r#"{"answer":"Juma kuni.","moments":[2000],"usage":{}}"#)]).await;
     let (cloud, _) = client(&url, Some("r1"));
-    let earlier = [MeetingAnswer { question: String::new(), answer: "Sinov haqida.".into(), moments: vec![0] }];
-    let answer = cloud.ask_meeting(&words(), "Qachon?", &earlier).await.unwrap();
-    assert_eq!(answer, MeetingAnswer { question: "Qachon?".into(), answer: "Juma kuni.".into(), moments: vec![2_000] });
+    let earlier =
+        [MeetingAnswer { question: String::new(), command: Some("todos".into()), answer: "Sinov haqida.".into(), moments: vec![0] }];
+    let answer = cloud.ask_meeting(&words(), "Qachon?", None, &earlier).await.unwrap();
+    assert_eq!(answer, MeetingAnswer { question: "Qachon?".into(), command: None, answer: "Juma kuni.".into(), moments: vec![2_000] });
     let requests = seen.lock().unwrap();
     assert!(requests[1].line.starts_with("POST /v1/kotib/meetings/uid-1/ask "), "{}", requests[1].line);
     let body = requests[1].json();
     assert_eq!((&body["question"], &body["locale"], &body["seconds"]), (&"Qachon?".into(), &"uz-Latn".into(), &60.into()));
-    assert_eq!(body["earlier"], serde_json::json!([{ "question": "", "answer": "Sinov haqida." }]));
+    assert_eq!(body["earlier"], serde_json::json!([{ "question": "", "command": "todos", "answer": "Sinov haqida." }]));
     assert!(body.get("id").is_none());
 }
 
@@ -617,15 +618,18 @@ async fn a_meeting_goes_as_text_and_its_summary_comes_back() {
     let refresh = pair("a", "r2");
     let (url, seen, _) = backend(vec![(200, &refresh), (200, SUMMARY)]).await;
     let (cloud, _) = client(&url, Some("r1"));
-    let summary = cloud.summarize_meeting(&words()).await.unwrap();
+    let summary = cloud.summarize_meeting(&words(), "sales", false).await.unwrap();
     assert_eq!(summary.next_steps[0].due.as_deref(), Some("juma"));
     assert_eq!(summary.corrections[0].right, "juma");
     // The corrections go into the transcript, not beside the summary.
-    assert!(!serde_json::to_string(&summary).unwrap().contains("corrections"));
+    let kept = serde_json::to_string(&summary).unwrap();
+    assert!(!kept.contains("corrections") && !kept.contains("draft"), "{kept}");
+    assert_eq!((summary.template.as_deref(), summary.draft), (Some("sales"), false));
     let requests = seen.lock().unwrap();
     assert!(requests[1].line.starts_with("POST /v1/kotib/meetings/uid-1/summary "), "{}", requests[1].line);
     let body = requests[1].json();
     assert_eq!((&body["seconds"], &body["locale"], &body["notes"]), (&60.into(), &"uz-Latn".into(), &"eslatma".into()));
+    assert_eq!((&body["template"], &body["draft"]), (&"sales".into(), &false.into()));
     assert_eq!(body["turns"], serde_json::json!([{ "side": "them", "startMs": 2000, "text": "Qachon?" }]));
 }
 
@@ -634,7 +638,7 @@ async fn a_summary_the_plan_does_not_include_says_so() {
     let refresh = pair("a", "r2");
     let (url, _, _) = backend(vec![(200, &refresh), (403, r#"{"error":{"code":"PLAN_REQUIRED"}}"#)]).await;
     let (cloud, _) = client(&url, Some("r1"));
-    let error = cloud.summarize_meeting(&words()).await.unwrap_err();
+    let error = cloud.summarize_meeting(&words(), "general", true).await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::PlanRequired);
 }
 

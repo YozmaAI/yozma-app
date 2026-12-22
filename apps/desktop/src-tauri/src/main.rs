@@ -21,7 +21,7 @@ use updates::Updates;
 use yozma_app::{
     Account, App, AppConfig, AudioChoice, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError, FileInput, FileProgress,
     FileReadError, FoundIn, HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingFound, MeetingNews, MeetingRow, MeetingTurn,
-    OPEN_HUB_LINK, Provider, Referral, StartError, SttChoice, TurnedOn, find, forward_deep_link, opened_files,
+    OPEN_HUB_LINK, Provider, Referral, SUMMARY_SETTING, StartError, SttChoice, TurnedOn, find, forward_deep_link, opened_files,
 };
 use yozma_core::Locale;
 use yozma_core::library::NoteMeta;
@@ -78,6 +78,8 @@ struct SettingsDto {
     /// Learning a word when someone fixes a dictation in the field right after it.
     dictionary_learning: String,
     kotib_detect: String,
+    /// Whether a meeting is summed up as soon as it ends.
+    kotib_summary: String,
     theme: String,
     mic_device: String,
     hotkey: String,
@@ -527,6 +529,8 @@ struct MeetingStateDto {
     finishing: Option<i64>,
     mic_problem: Option<&'static str>,
     only_mic: bool,
+    /// A summary is being written for these.
+    summarizing: Vec<i64>,
 }
 
 #[derive(Serialize)]
@@ -566,6 +570,7 @@ fn meeting_state(app: State<'_, App>) -> MeetingStateDto {
         finishing: state.finishing,
         mic_problem: state.mic_problem.map(|code| code.as_str()),
         only_mic: state.only_mic,
+        summarizing: app.being_summarized(),
     }
 }
 
@@ -657,20 +662,45 @@ fn meeting_set_notes(app: State<'_, App>, id: i64, notes: String) -> Result<(), 
 }
 
 /// Fails with plan, quota, limit, offline, signed_out, not_ready or failed. Written in the Hub's
-/// language, and the Hub reads the meeting again.
+/// language. `template` is the kind of meeting. The Hub reads the meeting again when a draft is
+/// there, and when the whole summary is.
 #[tauri::command]
-async fn meeting_summarize(handle: AppHandle, app: State<'_, App>, id: i64) -> Result<(), &'static str> {
+async fn meeting_summarize(handle: AppHandle, app: State<'_, App>, id: i64, template: String) -> Result<(), &'static str> {
     let locale = app.store().settings().locale;
-    app.summarize_meeting(id, locale).await?;
-    let _ = handle.emit(MEETINGS_CHANGED, ());
-    Ok(())
+    let changed = || {
+        let _ = handle.emit(MEETINGS_CHANGED, ());
+    };
+    let done = app.summarize_meeting(id, &template, locale, changed).await;
+    changed();
+    done
 }
 
-/// The same with a question, also while the meeting goes on. An empty one asks what was missed.
+/// A meeting has all its text: summed up at once, if the person wants that.
+fn sum_up_finished(handle: &AppHandle, id: i64) {
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let app = handle.state::<App>();
+        let locale = app.store().settings().locale;
+        let changed = || {
+            let _ = handle.emit(MEETINGS_CHANGED, ());
+        };
+        app.summarize_finished(id, locale, changed).await;
+        changed();
+    });
+}
+
+/// The same with a question, or a command in its place, also while the meeting goes on. Without
+/// either: what was missed.
 #[tauri::command]
-async fn meeting_ask(handle: AppHandle, app: State<'_, App>, id: i64, question: String) -> Result<(), &'static str> {
+async fn meeting_ask(
+    handle: AppHandle,
+    app: State<'_, App>,
+    id: i64,
+    question: String,
+    command: Option<String>,
+) -> Result<(), &'static str> {
     let locale = app.store().settings().locale;
-    app.ask_meeting(id, &question, locale).await?;
+    app.ask_meeting(id, &question, command, locale).await?;
     let _ = handle.emit(MEETINGS_CHANGED, ());
     Ok(())
 }
@@ -1359,6 +1389,7 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         dictionary_learning: hub_setting_or(&app, yozma_store::LEARNING_SETTING, "on"),
         theme: hub_setting_or(&app, "theme", "system"),
         kotib_detect: hub_setting_or(&app, call_card::SETTING, "on"),
+        kotib_summary: hub_setting_or(&app, SUMMARY_SETTING, "off"),
         mic_device: hub_setting_or(&app, "mic_device", ""),
         hotkey: hub_setting_or(&app, "hotkey", yozma_win::hook::DEFAULT_HOTKEY),
         launch_at_login: hub_setting_or(&app, "launch_at_login", "off"),
@@ -1462,7 +1493,7 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "bar_position" => yozma_core::settings::BarPosition::parse(value).is_some(),
         "sounds" => matches!(value, "on" | "off"),
         "save_audio" => matches!(value, "on" | "off"),
-        "dictionary_learning" | call_card::SETTING => matches!(value, "on" | "off"),
+        "dictionary_learning" | call_card::SETTING | SUMMARY_SETTING => matches!(value, "on" | "off"),
         "script" => matches!(value, "latin" | "cyrillic"),
         "apostrophe" => matches!(value, "new" | "official" | "ascii"),
         "locale" => yozma_core::Locale::parse(value).is_some(),
@@ -1993,6 +2024,10 @@ fn main() {
                 let _ = match news {
                     MeetingNews::Said { id, turn } => for_hub.emit(MEETING_SAID, MeetingSaidDto { id: *id, turn: turn.clone().into() }),
                     MeetingNews::Changed => for_hub.emit(MEETINGS_CHANGED, ()),
+                    MeetingNews::Finished { id } => {
+                        sum_up_finished(&for_hub, *id);
+                        for_hub.emit(MEETINGS_CHANGED, ())
+                    }
                 };
             });
             if kotib_shown() && core.meetings().state().available {
@@ -2157,6 +2192,7 @@ mod tests {
         assert!(is_valid_setting("language_hints", "ru-RU,en-US"));
         assert!(is_valid_setting("theme", "dark"));
         assert!(is_valid_setting("kotib_detect", "off"));
+        assert!(is_valid_setting("kotib_summary", "on"));
         assert!(is_valid_setting("bar_position", "top"));
         assert!(!is_valid_setting("bar_position", "left"));
         assert!(is_valid_setting("sounds", "off"));

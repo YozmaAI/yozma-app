@@ -5150,6 +5150,27 @@ input.meeting-title::placeholder {
   margin-top: 20px;
 }
 
+.meeting-summary .inline-problem {
+  margin-top: 16px;
+}
+
+.meeting-draft {
+  margin: 0 0 10px;
+  font-size: 12px;
+}
+
+.meeting-commands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.meeting-commands .chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .meeting-detect {
   margin-top: 28px;
 }
@@ -5234,6 +5255,7 @@ input.meeting-title::placeholder {
 
 .answer-moments {
   display: flex;
+  align-items: center;
   gap: 12px;
 }
 

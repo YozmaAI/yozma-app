@@ -18,7 +18,7 @@ Kotib karnay ovozini mikrofondan [Sonora](https://github.com/dignifiedquire/sono
 
 ## Anarlog va OpenWhispr
 
-Kotib qo'ng'iroq boshlanganini va tugaganini payqashda (`crates/yozma-core/src/calls.rs`) va uchrashuvlardan qidirishda ikki ochiq loyihaning qoidalariga tayanadi. Kod Rust'da qayta yozilgan, vaqt chegaralari va mantiq o'shalardan olingan.
+Kotib qo'ng'iroq boshlanganini va tugaganini payqashda (`crates/yozma-core/src/calls.rs`) va uchrashuvlardan qidirishda ikki ochiq loyihaning qoidalariga tayanadi. Kod Rust'da qayta yozilgan, vaqt chegaralari va mantiq o'shalardan olingan. Uchrashuv turlari, tayyor buyruqlar va xulosani o'zi yozish chegarasi (`crates/yozma-app/src/talks.rs`) ham ulardan.
 
 - Boshlanishi va qidiruvda nomi mos kelganini oldinga chiqarish (`crates/yozma-app/src/find.rs`): [Anarlog](https://github.com/fastrepl/anarlog), MIT, Copyright (c) 2023-present Fastrepl, Inc.
 - Tugashi va uchrashuvlardan qidiruv (`crates/yozma-text/src/search.rs`): [OpenWhispr](https://github.com/OpenWhispr/openwhispr), MIT, Copyright (c) 2024 OpenWhispr Team

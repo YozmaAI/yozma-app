@@ -63,6 +63,12 @@ pub struct MeetingSummary {
     /// Go into the transcript, so they are not kept with the summary.
     #[serde(default, skip_serializing)]
     pub corrections: Vec<SummaryCorrection>,
+    /// The kind of meeting it was written for. Kept with it here, not said by the backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Only how it ended: the whole summary takes its place when it is written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
 }
 
 /// What goes to the backend about a meeting.
@@ -83,40 +89,68 @@ fn as_code<S: serde::Serializer>(locale: &Locale, serializer: S) -> Result<S::Ok
     serializer.serialize_str(locale.as_str())
 }
 
-/// A question about a meeting and its answer. An empty question is "what did I miss?".
+/// A question about a meeting and its answer. Without a question and a command it is "what did I miss?".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MeetingAnswer {
     #[serde(default)]
     pub question: String,
+    /// What was to be written from the meeting, by its name, in place of a question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     pub answer: String,
     /// When what it rests on was said, in milliseconds from the start.
     pub moments: Vec<u64>,
 }
 
 impl Cloud {
-    pub async fn summarize_meeting(&self, words: &MeetingWords) -> Result<MeetingSummary, CloudError> {
+    /// `template` is the kind of meeting, which decides the headings. A `draft` is only how it ended,
+    /// and comes sooner.
+    pub async fn summarize_meeting(&self, words: &MeetingWords, template: &str, draft: bool) -> Result<MeetingSummary, CloudError> {
+        #[derive(Serialize)]
+        struct Wanted<'a> {
+            #[serde(flatten)]
+            words: &'a MeetingWords,
+            template: &'a str,
+            draft: bool,
+        }
         #[derive(Deserialize)]
         struct Answer {
             summary: MeetingSummary,
         }
-        let body = serde_json::to_string(words).expect("words are plain data");
-        let bytes = self.about_meeting(&words.id, "summary", body, SUMMARY_TIMEOUT).await?;
-        crate::client::parse::<Answer>(&bytes).map(|answer| answer.summary)
+        let body = serde_json::to_string(&Wanted { words, template, draft }).expect("words are plain data");
+        let timeout = if draft { ANSWER_TIMEOUT } else { SUMMARY_TIMEOUT };
+        let bytes = self.about_meeting(&words.id, "summary", body, timeout).await?;
+        crate::client::parse::<Answer>(&bytes).map(|answer| MeetingSummary { template: Some(template.into()), draft, ..answer.summary })
     }
 
     /// Also in the middle of a meeting. `earlier`, oldest first, is what the question may refer to.
-    pub async fn ask_meeting(&self, words: &MeetingWords, question: &str, earlier: &[MeetingAnswer]) -> Result<MeetingAnswer, CloudError> {
+    /// A `command` takes the question's place.
+    pub async fn ask_meeting(
+        &self,
+        words: &MeetingWords,
+        question: &str,
+        command: Option<&str>,
+        earlier: &[MeetingAnswer],
+    ) -> Result<MeetingAnswer, CloudError> {
         #[derive(Serialize)]
         struct Asked<'a> {
             #[serde(flatten)]
             words: &'a MeetingWords,
             question: &'a str,
+            command: Option<&'a str>,
             earlier: Vec<serde_json::Value>,
         }
-        let earlier = earlier.iter().map(|item| serde_json::json!({ "question": item.question, "answer": item.answer })).collect();
-        let body = serde_json::to_string(&Asked { words, question, earlier }).expect("words are plain data");
+        let earlier = earlier
+            .iter()
+            .map(|item| serde_json::json!({ "question": item.question, "command": item.command, "answer": item.answer }))
+            .collect();
+        let body = serde_json::to_string(&Asked { words, question, command, earlier }).expect("words are plain data");
         let bytes = self.about_meeting(&words.id, "ask", body, ANSWER_TIMEOUT).await?;
-        crate::client::parse::<MeetingAnswer>(&bytes).map(|answer| MeetingAnswer { question: question.into(), ..answer })
+        crate::client::parse::<MeetingAnswer>(&bytes).map(|answer| MeetingAnswer {
+            question: question.into(),
+            command: command.map(String::from),
+            ..answer
+        })
     }
 
     async fn about_meeting(&self, id: &str, what: &str, body: String, timeout: Duration) -> Result<Vec<u8>, CloudError> {

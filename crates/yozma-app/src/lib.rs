@@ -15,9 +15,9 @@ pub mod talks;
 
 use desktop::{HubOpener, WinDesktop};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use yozma_audio::{MicChoice, MicSource, WavSource};
 use yozma_bar::Bar;
@@ -349,6 +349,30 @@ pub fn probe_cloud_link(url: &str, data_dir: &Path, credentials: CredentialChoic
 type LibraryListener = Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>>;
 
 /// Everything that runs while the app is up. Dropping it shuts down cleanly.
+/// The setting for summing up every meeting as it ends. Off until the person turns it on: the text of
+/// a meeting leaves the computer only when they want it to.
+pub const SUMMARY_SETTING: &str = "kotib_summary";
+
+/// A summary being written, until dropped.
+struct Writing<'a>(&'a Mutex<Vec<i64>>, i64);
+
+impl<'a> Writing<'a> {
+    fn begin(all: &'a Mutex<Vec<i64>>, id: i64) -> Option<Self> {
+        let mut now = all.lock().unwrap();
+        if now.contains(&id) {
+            return None;
+        }
+        now.push(id);
+        Some(Self(all, id))
+    }
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().retain(|id| *id != self.1);
+    }
+}
+
 pub struct App {
     sender: Sender<EngineEvent>,
     store: Store,
@@ -357,6 +381,8 @@ pub struct App {
     hook_control: Arc<HookControl>,
     mic_test: MicTest,
     meetings: Meetings,
+    /// The meetings a summary is being written for.
+    writing: Mutex<Vec<i64>>,
     mic_choice: MicChoice,
     open_hub: HubOpener,
     /// Told when the account brought words, snippets, notes, transforms or settings.
@@ -481,6 +507,7 @@ impl App {
             hook_control: hook.control(),
             mic_test: MicTest::new(mic_choice.clone()),
             meetings,
+            writing: Mutex::default(),
             mic_choice,
             open_hub,
             library_pulled,
@@ -509,16 +536,52 @@ impl App {
         &self.meetings
     }
 
-    /// Asks for a meeting's summary, keeps it, and puts right the words it found misheard. Fails
-    /// with plan, quota, limit, offline, signed_out, not_ready or failed.
-    pub async fn summarize_meeting(&self, id: i64, locale: yozma_core::Locale) -> Result<(), &'static str> {
-        talks::summarize(&self.store, self.signed_in()?, id, locale).await
+    /// Asks for a meeting's summary, keeps it, and puts right the words it found misheard. Whenever
+    /// there is something new to read, or the asking begins, `news` is called. Fails with plan,
+    /// quota, limit, offline, signed_out, not_ready or failed. Already being written, it is not
+    /// asked for twice.
+    pub async fn summarize_meeting(
+        &self,
+        id: i64,
+        template: &str,
+        locale: yozma_core::Locale,
+        news: impl Fn(),
+    ) -> Result<(), &'static str> {
+        let link = self.signed_in()?;
+        let Some(_writing) = Writing::begin(&self.writing, id) else { return Ok(()) };
+        news();
+        talks::summarize(&self.store, link, id, template, locale, news).await
     }
 
-    /// Asks about a meeting, which may still be going on, and keeps the answer with it. Without a
-    /// question: what was missed. Fails as `summarize_meeting` does.
-    pub async fn ask_meeting(&self, id: i64, question: &str, locale: yozma_core::Locale) -> Result<(), &'static str> {
-        talks::ask(&self.store, self.signed_in()?, id, question, locale).await
+    /// The same for a meeting that has just ended, if the person wants every one summed up. What was
+    /// said is sent only when the plan has summaries and enough was said.
+    pub async fn summarize_finished(&self, id: i64, locale: yozma_core::Locale, news: impl Fn()) {
+        if !self.store.hub_setting(SUMMARY_SETTING).is_ok_and(|value| value.as_deref() == Some("on")) {
+            return;
+        }
+        let worth = self.store.meeting(id).ok().flatten().is_some_and(|meeting| talks::worth_summing(&meeting));
+        let Some(link) = self.signed_in().ok().filter(|_| worth) else { return };
+        let allowed = link.account().await.is_ok_and(|account| account.entitlements.is_some_and(|plan| plan.features.kotib));
+        if allowed && let Err(code) = self.summarize_meeting(id, "general", locale, news).await {
+            log::info!("meeting: not summed up by itself: {code}");
+        }
+    }
+
+    /// The meetings a summary is being written for.
+    pub fn being_summarized(&self) -> Vec<i64> {
+        self.writing.lock().unwrap().clone()
+    }
+
+    /// Asks about a meeting, which may still be going on, and keeps the answer with it. A `command`
+    /// takes the question's place; without either: what was missed. Fails as `summarize_meeting` does.
+    pub async fn ask_meeting(
+        &self,
+        id: i64,
+        question: &str,
+        command: Option<String>,
+        locale: yozma_core::Locale,
+    ) -> Result<(), &'static str> {
+        talks::ask(&self.store, self.signed_in()?, id, question, command, locale).await
     }
 
     fn signed_in(&self) -> Result<&CloudLink, &'static str> {

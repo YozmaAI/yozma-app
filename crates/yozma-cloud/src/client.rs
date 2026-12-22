@@ -263,6 +263,8 @@ pub struct Features {
     pub library_sync: bool,
     #[serde(default)]
     pub early_access: bool,
+    #[serde(default)]
+    pub kotib: bool,
 }
 
 /// `None` is no limit.

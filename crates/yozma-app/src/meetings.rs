@@ -54,8 +54,12 @@ pub enum MeetingNews {
         id: i64,
         turn: MeetingTurn,
     },
-    /// One began, ended, or has all its text.
+    /// One began or ended.
     Changed,
+    /// One has all its text.
+    Finished {
+        id: i64,
+    },
 }
 
 /// What is going on now, for the Hub.
@@ -300,7 +304,7 @@ impl Shared {
             log::error!("meeting: {error}");
         }
         *self.finishing.lock().unwrap() = None;
-        self.tell(&MeetingNews::Changed);
+        self.tell(&MeetingNews::Finished { id });
     }
 }
 
