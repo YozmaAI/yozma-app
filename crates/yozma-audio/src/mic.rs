@@ -399,8 +399,15 @@ impl Prepared {
             return Err(code);
         }
         let device = pick_device(target).ok_or(ErrorCode::MicNotFound)?;
-        let name = device_name(&device).unwrap_or_default();
-        let supported = input_config(&device)?;
+        Self::open(target, &device).or_else(|code| {
+            log::info!("mic: {}, trying the device itself", code.as_str());
+            Self::open(target, &crate::exactly(device))
+        })
+    }
+
+    fn open(target: &str, device: &cpal::Device) -> Result<Self, ErrorCode> {
+        let name = device_name(device).unwrap_or_default();
+        let supported = input_config(device)?;
         let format = supported.sample_format();
         let (channels, rate) = (usize::from(supported.channels()), supported.sample_rate());
         let slot: Slot = Arc::default();
@@ -408,18 +415,18 @@ impl Prepared {
         let config: cpal::StreamConfig = supported.into();
         let (to, gone) = (slot.clone(), dead.clone());
         let stream = match format {
-            SampleFormat::I8 => build_stream::<i8>(&device, config, to, gone),
-            SampleFormat::I16 => build_stream::<i16>(&device, config, to, gone),
-            SampleFormat::I24 => build_stream::<I24>(&device, config, to, gone),
-            SampleFormat::I32 => build_stream::<i32>(&device, config, to, gone),
-            SampleFormat::I64 => build_stream::<i64>(&device, config, to, gone),
-            SampleFormat::U8 => build_stream::<u8>(&device, config, to, gone),
-            SampleFormat::U16 => build_stream::<u16>(&device, config, to, gone),
-            SampleFormat::U24 => build_stream::<U24>(&device, config, to, gone),
-            SampleFormat::U32 => build_stream::<u32>(&device, config, to, gone),
-            SampleFormat::U64 => build_stream::<u64>(&device, config, to, gone),
-            SampleFormat::F32 => build_stream::<f32>(&device, config, to, gone),
-            SampleFormat::F64 => build_stream::<f64>(&device, config, to, gone),
+            SampleFormat::I8 => build_stream::<i8>(device, config, to, gone),
+            SampleFormat::I16 => build_stream::<i16>(device, config, to, gone),
+            SampleFormat::I24 => build_stream::<I24>(device, config, to, gone),
+            SampleFormat::I32 => build_stream::<i32>(device, config, to, gone),
+            SampleFormat::I64 => build_stream::<i64>(device, config, to, gone),
+            SampleFormat::U8 => build_stream::<u8>(device, config, to, gone),
+            SampleFormat::U16 => build_stream::<u16>(device, config, to, gone),
+            SampleFormat::U24 => build_stream::<U24>(device, config, to, gone),
+            SampleFormat::U32 => build_stream::<u32>(device, config, to, gone),
+            SampleFormat::U64 => build_stream::<u64>(device, config, to, gone),
+            SampleFormat::F32 => build_stream::<f32>(device, config, to, gone),
+            SampleFormat::F64 => build_stream::<f64>(device, config, to, gone),
             other => {
                 log::warn!("mic sample format {other:?} is not handled");
                 return Err(ErrorCode::MicBusy);

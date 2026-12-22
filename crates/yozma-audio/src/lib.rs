@@ -12,6 +12,17 @@ pub use yozma_core::resample::Resampler;
 
 use yozma_core::audio::{CHUNK_SAMPLES, wipe_samples};
 
+/// The very device that is the default now, rather than "the default, whichever it is".
+///
+/// Windows opens the latter through its shared helper threads, and fails with "cannot change thread
+/// mode" whenever one of them was set up differently by something else in the process, as happens
+/// once the Hub's window has been open. A device asked for by its id is opened directly. It does
+/// not follow a change of the default, so whoever uses it has to look.
+pub(crate) fn exactly(device: cpal::Device) -> cpal::Device {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    device.id().ok().and_then(|id| cpal::default_host().device_by_id(&id)).unwrap_or(device)
+}
+
 /// Collects resampled audio into the 100 ms pieces the rest of the app works with.
 pub(crate) struct Chunker {
     pending: Vec<i16>,

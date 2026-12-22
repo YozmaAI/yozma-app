@@ -158,6 +158,8 @@ impl Drop for Timeline {
 
 struct Listening {
     _stream: cpal::Stream,
+    /// The device it listens to, to notice when another becomes the default.
+    device: Option<cpal::DeviceId>,
     /// The stream reported that it cannot go on: unplugged, or another device is the default now.
     dead: Arc<AtomicBool>,
 }
@@ -192,8 +194,20 @@ where
     )
 }
 
+fn default_id() -> Option<cpal::DeviceId> {
+    cpal::default_host().default_output_device().and_then(|device| device.id().ok())
+}
+
+impl Listening {
+    /// Whether it still hears what is being played. No default at all is no reason to stop: the
+    /// stream itself reports a device that is gone.
+    fn current(&self) -> bool {
+        !self.dead.load(Ordering::SeqCst) && default_id().is_none_or(|id| self.device.as_ref() == Some(&id))
+    }
+}
+
 fn listen(timeline: &Arc<Mutex<Timeline>>, started: Instant) -> Result<Listening, SystemSoundError> {
-    let device = cpal::default_host().default_output_device().ok_or(SystemSoundError::NoOutput)?;
+    let device = crate::exactly(cpal::default_host().default_output_device().ok_or(SystemSoundError::NoOutput)?);
     let supported = device.default_output_config()?;
     let format = supported.sample_format();
     let (channels, rate) = (usize::from(supported.channels()), supported.sample_rate());
@@ -212,7 +226,7 @@ fn listen(timeline: &Arc<Mutex<Timeline>>, started: Instant) -> Result<Listening
     }?;
     stream.play()?;
     log::info!("system sound: {rate} Hz, {channels} channels, {format:?}");
-    Ok(Listening { _stream: stream, dead })
+    Ok(Listening { _stream: stream, device: device.id().ok(), dead })
 }
 
 /// Keeps another source, the microphone, in step with a [`SystemSound`]. A device can take half a
@@ -281,12 +295,13 @@ impl SystemSound {
                 let _ = opened.send(Ok(started));
                 let mut tried = Instant::now();
                 while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(TICK) {
-                    if listening.as_ref().is_some_and(|listening| listening.dead.load(Ordering::SeqCst)) {
-                        listening = None;
-                    }
-                    if listening.is_none() && tried.elapsed() >= RETRY {
+                    if tried.elapsed() >= RETRY {
                         tried = Instant::now();
-                        listening = listen(&timeline, started).inspect_err(|error| log::info!("system sound: {error}")).ok();
+                        if !listening.as_ref().is_some_and(Listening::current) {
+                            // The old one closes first.
+                            drop(listening.take());
+                            listening = listen(&timeline, started).inspect_err(|error| log::info!("system sound: {error}")).ok();
+                        }
                     }
                     if let Ok(mut timeline) = timeline.lock() {
                         timeline.tick(started.elapsed());
@@ -414,6 +429,30 @@ mod tests {
         assert_eq!(microphone.silence_until(began + ms(3_000)), 0);
         assert_eq!(microphone.silence_until(began + ms(5_900)), 32_000);
         assert_eq!(microphone.silence_before(1_600, began + ms(6_000)), 32_000);
+    }
+
+    /// Something in the process, such as the Hub's window, set Windows' helper threads up its own
+    /// way. Opening "the default device" fails from then on; this has to work all the same.
+    #[cfg(windows)]
+    #[test]
+    fn it_opens_with_the_helper_threads_set_up_by_someone_else() {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        use windows::Win32::System::Threading::{PTP_CALLBACK_INSTANCE, TrySubmitThreadpoolCallback};
+        unsafe extern "system" fn take_over(_: PTP_CALLBACK_INSTANCE, _: *mut core::ffi::c_void) {
+            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // A build machine may have no speakers.
+        if default_id().is_none() {
+            return;
+        }
+        for _ in 0..12 {
+            unsafe { TrySubmitThreadpoolCallback(Some(take_over), None, None) }.unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        for _ in 0..3 {
+            SystemSound::start(|_| {}).expect("listening");
+        }
     }
 
     #[test]
