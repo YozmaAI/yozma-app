@@ -93,10 +93,10 @@ struct Shared {
 #[derive(Clone)]
 pub struct Meetings(Arc<Shared>);
 
+/// Audio comes with the moment it arrived: by the time it is looked at, seconds may have passed.
 enum Heard {
-    /// With the moment it arrived.
     You(Box<[i16]>, Instant),
-    Them(Box<[i16]>),
+    Them(Box<[i16]>, Instant),
     Stop,
 }
 
@@ -140,7 +140,7 @@ impl Meetings {
 
         let them = to_worker.clone();
         let system = SystemSound::start(move |chunk| {
-            let _ = them.send(Heard::Them(chunk));
+            let _ = them.send(Heard::Them(chunk, Instant::now()));
         })
         .inspect_err(|error| log::warn!("meeting: {error}"))
         .ok();
@@ -305,11 +305,11 @@ fn listen(heard: &Receiver<Heard>, began: Instant, only_mic: bool, hear: &Hear, 
                 }
                 wipe_samples(&mut chunk);
             }
-            Ok(Heard::Them(mut chunk)) => {
+            Ok(Heard::Them(mut chunk, arrived)) => {
                 ear.them(&chunk);
                 wipe_samples(&mut chunk);
                 // The others are heard even when the microphone gives nothing.
-                ear.you(&vec![0; in_step.silence_until(Instant::now())]);
+                ear.you(&vec![0; in_step.silence_until(arrived)]);
             }
             Ok(Heard::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
@@ -325,6 +325,8 @@ fn listen(heard: &Receiver<Heard>, began: Instant, only_mic: bool, hear: &Hear, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "local-stt")]
+    use std::path::PathBuf;
 
     /// A second of sound every other second, so there are pauses to cut at.
     fn beeps(seconds: usize) -> Vec<i16> {
@@ -358,16 +360,77 @@ mod tests {
         assert!(said[1].1.abs_diff(1_700) < 200, "{said:?}");
     }
 
+    /// Working a sentence out takes seconds on a slow computer, and audio waits meanwhile. That must
+    /// not look like a microphone gone quiet: the two sides would drift apart for good, and the
+    /// speakers could no longer be taken out of the microphone.
+    #[test]
+    fn a_slow_recogniser_does_not_pull_the_two_sides_apart() {
+        let (sender, heard) = channel();
+        let began = Instant::now();
+        let feeding = std::thread::spawn(move || {
+            for (index, chunk) in beeps(8).chunks(1_600).enumerate() {
+                let due = began + Duration::from_millis(100 * (index as u64 + 1));
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                sender.send(Heard::Them(vec![0; chunk.len()].into(), Instant::now())).unwrap();
+                sender.send(Heard::You(chunk.into(), Instant::now())).unwrap();
+            }
+            sender.send(Heard::Stop).unwrap();
+        });
+        let kept = Mutex::new(Vec::new());
+        let hear: Hear = Box::new(|_| {
+            std::thread::sleep(Duration::from_millis(3_500));
+            Ok(vec![(0.0, "gap".into())])
+        });
+        listen(&heard, began, false, &hear, |turn| kept.lock().unwrap().push(turn.start_ms), || {});
+        feeding.join().unwrap();
+        let starts = kept.into_inner().unwrap();
+        assert_eq!(starts.len(), 4, "{starts:?}");
+        // Spoken at 0, 2, 4 and 6 s; each piece begins a little before its first loud step.
+        for (start, said) in starts.iter().zip([0, 2_000, 4_000, 6_000]) {
+            assert!(start.abs_diff(said) < 450, "{starts:?}");
+        }
+    }
+
     #[test]
     fn the_others_are_heard_when_the_microphone_gives_nothing() {
         let said = run(
-            |sender, _| {
-                for chunk in beeps(6).chunks(1_600) {
-                    sender.send(Heard::Them(chunk.into())).unwrap();
+            |sender, began| {
+                for (index, chunk) in beeps(6).chunks(1_600).enumerate() {
+                    sender.send(Heard::Them(chunk.into(), began + Duration::from_millis(100 * (index as u64 + 1)))).unwrap();
                 }
             },
             false,
         );
         assert_eq!(said.iter().map(|(side, _)| *side).collect::<Vec<_>>(), [MeetingSide::Them; 3]);
+    }
+
+    /// A recording from `meeting_record`, heard at the pace it was made, with the real model:
+    /// `YOZMA_MEETING_DIR=... YOZMA_TINYASR_DIR=... cargo test --release -p yozma-app --features local-stt
+    /// --lib a_recording -- --ignored --nocapture`
+    #[cfg(feature = "local-stt")]
+    #[test]
+    #[ignore = "needs a recording and the speech model, and takes as long as the recording"]
+    fn a_recording_as_if_it_were_live() {
+        let dir = PathBuf::from(std::env::var_os("YOZMA_MEETING_DIR").expect("YOZMA_MEETING_DIR"));
+        let read = |name: &str| yozma_audio::decode_wav(&std::fs::read(dir.join(name)).unwrap()).unwrap();
+        let (you, them) = (read("siz.wav"), read("ular.wav"));
+        let (sender, heard) = channel();
+        let began = Instant::now();
+        let feeding = std::thread::spawn(move || {
+            for (index, (you, them)) in you.into_iter().zip(them).enumerate() {
+                let due = began + Duration::from_millis(100 * (index as u64 + 1));
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                sender.send(Heard::Them(them, Instant::now())).unwrap();
+                sender.send(Heard::You(you, Instant::now())).unwrap();
+            }
+            sender.send(Heard::Stop).unwrap();
+        });
+        let hear = crate::hear_with(crate::device_speech().expect("the model"), vec!["uz-UZ".into()]);
+        let keep = |turn: MeetingTurn| {
+            let late = began.elapsed().as_secs_f64() - turn.start_ms as f64 / 1_000.0;
+            println!("[{:6.1}] {:4} (+{late:.1} s) {}", turn.start_ms as f64 / 1_000.0, turn.side.as_str(), turn.text);
+        };
+        listen(&heard, began, false, &hear, keep, || {});
+        feeding.join().unwrap();
     }
 }
