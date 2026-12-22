@@ -2,9 +2,11 @@
 //! to disk; the WAV source exists so a whole dictation can be exercised without speaking.
 
 mod mic;
+mod system;
 mod wav;
 
 pub use mic::{MicChoice, MicSource, input_device_names, privacy_block};
+pub use system::{SystemSound, SystemSoundError};
 pub use wav::{WavError, WavSource, decode_wav};
 pub use yozma_core::resample::Resampler;
 
