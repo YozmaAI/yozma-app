@@ -9,12 +9,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use yozma_audio::meeting::{Ear, Side, Speech};
 use yozma_audio::{InStep, MicChoice, MicSource, SystemSound};
 use yozma_core::ErrorCode;
 use yozma_core::audio::wipe_samples;
-use yozma_core::meeting::{Ear, Side};
 use yozma_core::ports::{AudioCapture, AudioEvent, AudioSource, SessionStore};
-use yozma_core::sentences::Piece;
+use yozma_core::sentences::Said;
 use yozma_store::{MeetingSide, MeetingTurn, Store};
 
 /// One left on by mistake ends by itself.
@@ -68,8 +68,10 @@ pub struct MeetingState {
 }
 
 type Listener = Box<dyn Fn(&MeetingNews) + Send + Sync>;
-/// Speech to text: what was said, and where in the audio, in seconds.
-pub(crate) type Hear = Box<dyn Fn(&[f32]) -> Result<Vec<(f32, String)>, String> + Send>;
+/// Speech to text. With spans, in seconds, only what was said within them.
+pub(crate) type Hear = Box<dyn Fn(&[f32], Option<&[(f32, f32)]>) -> Result<Vec<Said>, String> + Send>;
+/// The two versions of the microphone place a word a little differently.
+const WORD_MARGIN: f32 = 0.4;
 
 struct Recording {
     id: i64,
@@ -275,16 +277,16 @@ impl Shared {
 fn listen(heard: &Receiver<Heard>, began: Instant, only_mic: bool, hear: &Hear, keep: impl Fn(MeetingTurn), too_long: impl Fn()) {
     let (mut ear, mut in_step) = (Ear::default(), InStep::with(began));
     let told = AtomicBool::new(false);
-    let work_out = |pieces: Vec<(Side, Piece)>| {
-        for (side, mut piece) in pieces {
-            let side = match side {
+    let work_out = |pieces: Vec<Speech>| {
+        for mut piece in pieces {
+            let side = match piece.side {
                 Side::You => MeetingSide::You,
                 Side::Them => MeetingSide::Them,
             };
             let start = piece.start / SAMPLES_PER_MS;
-            match hear(&piece.audio) {
+            match words_of(&piece, hear) {
                 Ok(said) => {
-                    for (at, text) in said {
+                    for Said { start: at, text, .. } in said {
                         keep(MeetingTurn { side, start_ms: (start + (at * 1_000.0) as usize) as u64, text });
                     }
                 }
@@ -292,6 +294,7 @@ fn listen(heard: &Receiver<Heard>, began: Instant, only_mic: bool, hear: &Hear, 
                 Err(error) => log::error!("meeting: a sentence was not heard: {error}"),
             }
             piece.audio.fill(0.0);
+            piece.sure.iter_mut().flatten().for_each(|sample| *sample = 0.0);
         }
     };
     loop {
@@ -320,6 +323,23 @@ fn listen(heard: &Receiver<Heard>, began: Instant, only_mic: bool, hear: &Hear, 
         }
     }
     work_out(ear.finish());
+    let (late, removed) = ear.echo();
+    log::info!("meeting: the speakers' echo came {late} ms late, {removed:.0} dB of it taken out");
+}
+
+/// While the speakers play, what is left of them in the microphone can still sound like words. So
+/// the person's words are first looked for where nothing but the person is left. None there, and
+/// it was the speakers; else those moments are read again from the version that spares the voice.
+fn words_of(piece: &Speech, hear: &Hear) -> Result<Vec<Said>, String> {
+    let Some(sure) = &piece.sure else { return hear(&piece.audio, None) };
+    let surely = hear(sure, None)?;
+    let spans: Vec<(f32, f32)> =
+        surely.iter().flat_map(|said| &said.words).map(|&(from, to)| (from - WORD_MARGIN, to + WORD_MARGIN)).collect();
+    if spans.is_empty() {
+        return Ok(Vec::new());
+    }
+    let read = hear(&piece.audio, Some(&spans))?;
+    Ok(if read.is_empty() { surely } else { read })
 }
 
 #[cfg(test)]
@@ -333,6 +353,32 @@ mod tests {
         (0..seconds * 16_000).map(|index| if index / 16_000 % 2 == 0 { ((index as f32 * 0.3).sin() * 6_000.0) as i16 } else { 0 }).collect()
     }
 
+    fn gap() -> Said {
+        Said { start: 0.0, text: "gap".into(), words: vec![(0.0, 0.5)] }
+    }
+
+    #[test]
+    fn what_only_the_speakers_said_is_not_put_in_the_persons_mouth() {
+        let piece = |sure: Option<Vec<f32>>| Speech { side: Side::You, start: 0, audio: vec![0.5; 16], sure };
+        // Stands in for the model: the gentle version has the speakers' words in it as well.
+        let hear: Hear = Box::new(|audio, within| {
+            let said = |start: f32, text: &str| Said { start, text: text.into(), words: vec![(start, start + 0.5)] };
+            Ok(match (audio[0], within) {
+                (0.0, _) => vec![],
+                (0.1, _) => vec![said(3.0, "buzuq gap")],
+                (_, None) => vec![said(1.0, "ularniki"), said(3.0, "meniki")],
+                (_, Some(spans)) => vec![said(1.0, "ularniki"), said(3.0, "meniki")]
+                    .into_iter()
+                    .filter(|said| spans.iter().any(|span| span.0 <= said.start && said.start <= span.1))
+                    .collect(),
+            })
+        });
+        let texts = |piece: Speech| words_of(&piece, &hear).unwrap().into_iter().map(|said| said.text).collect::<Vec<_>>();
+        assert_eq!(texts(piece(Some(vec![0.0; 16]))), Vec::<String>::new());
+        assert_eq!(texts(piece(Some(vec![0.1; 16]))), ["meniki"]);
+        assert_eq!(texts(piece(None)), ["ularniki", "meniki"]);
+    }
+
     fn run(send: impl FnOnce(&Sender<Heard>, Instant), only_mic: bool) -> Vec<(MeetingSide, u64)> {
         let (sender, heard) = channel();
         // As if it had been going on for long enough for all of it to have arrived.
@@ -340,7 +386,7 @@ mod tests {
         send(&sender, began);
         sender.send(Heard::Stop).unwrap();
         let kept = Mutex::new(Vec::new());
-        let hear: Hear = Box::new(|_| Ok(vec![(0.0, "gap".into())]));
+        let hear: Hear = Box::new(|_, _| Ok(vec![gap()]));
         listen(&heard, began, only_mic, &hear, |turn| kept.lock().unwrap().push((turn.side, turn.start_ms)), || {});
         kept.into_inner().unwrap()
     }
@@ -357,7 +403,8 @@ mod tests {
             true,
         );
         assert_eq!(said.iter().map(|(side, _)| *side).collect::<Vec<_>>(), [MeetingSide::You; 3]);
-        assert!(said[1].1.abs_diff(1_700) < 200, "{said:?}");
+        // The second beep is at 2 s, and a piece opens a little before what it holds.
+        assert!((1_600..=2_000).contains(&said[1].1), "{said:?}");
     }
 
     /// Working a sentence out takes seconds on a slow computer, and audio waits meanwhile. That must
@@ -377,9 +424,9 @@ mod tests {
             sender.send(Heard::Stop).unwrap();
         });
         let kept = Mutex::new(Vec::new());
-        let hear: Hear = Box::new(|_| {
+        let hear: Hear = Box::new(|_, _| {
             std::thread::sleep(Duration::from_millis(3_500));
-            Ok(vec![(0.0, "gap".into())])
+            Ok(vec![gap()])
         });
         listen(&heard, began, false, &hear, |turn| kept.lock().unwrap().push(turn.start_ms), || {});
         feeding.join().unwrap();

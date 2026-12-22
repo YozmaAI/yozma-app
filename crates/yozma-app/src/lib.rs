@@ -242,7 +242,7 @@ fn device_speech() -> Option<Device> {
 fn hear_with(device: Device, language_hints: Vec<String>) -> meetings::Hear {
     let request = yozma_core::ports::SttRequest { language_hints, ..Default::default() };
     let voice = yozma_local::Voice::of(&request).unwrap_or(yozma_local::Voice::Uzbek);
-    Box::new(move |audio| device.hear(voice, audio))
+    Box::new(move |audio, within| device.hear(voice, audio, within))
 }
 
 #[cfg(not(feature = "local-stt"))]

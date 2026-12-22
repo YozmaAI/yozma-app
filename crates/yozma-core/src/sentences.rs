@@ -30,6 +30,15 @@ const ABOVE_NOISE: f32 = 2.5;
 /// that much has been heard, everything above `SOFTEST` counts as speech, so nothing is missed.
 const NOISE_STEPS: usize = 50;
 
+/// What a piece turned out to say. Times are seconds from the start of its audio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    pub start: f32,
+    pub text: String,
+    /// When each word began and ended.
+    pub words: Vec<(f32, f32)>,
+}
+
 /// A stretch of speech, and where in the meeting it began.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Piece {
@@ -68,6 +77,11 @@ impl Sentences {
         self.held.extend_from_slice(&rest);
         let all = self.held.len();
         self.give(all, self.levels.len())
+    }
+
+    /// Everything before this sample is given out or left behind.
+    pub fn held_from(&self) -> usize {
+        self.start
     }
 
     fn step(&mut self, step: &[f32]) -> Option<Piece> {

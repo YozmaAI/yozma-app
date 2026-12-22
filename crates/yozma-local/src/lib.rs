@@ -20,6 +20,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use yozma_core::errors::ErrorCode;
 use yozma_core::ports::{SttEvent, SttEvents, SttFailure, SttProvider, SttRequest, SttSession};
+use yozma_core::sentences::Said;
 
 pub mod tee;
 
@@ -188,13 +189,22 @@ impl TinyAsr {
             .ok();
     }
 
-    /// A finished stretch of speech, in one careful pass: what was said, and when it began, in
-    /// seconds from its start. Loads the model if need be. Takes about a tenth of the audio's length.
-    pub fn hear(&self, voice: Voice, audio: &[f32]) -> Result<Vec<(f32, String)>, String> {
+    /// A finished stretch of speech, in one careful pass. Loads the model if need be. Takes about a
+    /// tenth of the audio's length. With `within`, only words said in one of those spans (seconds)
+    /// are given back: the audio may hold others that are not wanted.
+    pub fn hear(&self, voice: Voice, audio: &[f32], within: Option<&[(f32, f32)]>) -> Result<Vec<Said>, String> {
         let models = models(&self.models[voice.index()], &self.source, voice).as_ref().map_err(Clone::clone)?;
+        let wanted = |word: &tinyasr::Word| {
+            let middle = (word.start + word.end) / 2.0;
+            within.is_none_or(|spans| spans.iter().any(|&(from, to)| (from..=to).contains(&middle)))
+        };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             tinyasr::Transcription::new(models, audio, voice.languages(), tinyasr::DEFAULT_BEAM)
-                .filter_map(|words| Some((words.first()?.start, text_of(&words, voice))))
+                .filter_map(|mut words| {
+                    words.retain(wanted);
+                    let start = words.first()?.start;
+                    Some(Said { start, words: words.iter().map(|word| (word.start, word.end)).collect(), text: text_of(&words, voice) })
+                })
                 .collect()
         }))
         .map_err(|_| "tinyasr stopped on an internal error".into())

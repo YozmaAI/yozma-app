@@ -1,6 +1,8 @@
 //! Where audio comes from. Both sources hand the engine 16 kHz mono chunks and write nothing
 //! to disk; the WAV source exists so a whole dictation can be exercised without speaking.
 
+pub mod echo;
+pub mod meeting;
 mod mic;
 mod system;
 mod wav;

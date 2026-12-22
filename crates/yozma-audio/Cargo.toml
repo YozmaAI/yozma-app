@@ -9,6 +9,8 @@ description = "Audio sources: the microphone, what the computer plays, and WAV f
 [dependencies]
 cpal = "0.18"
 log = "0.4"
+# WebRTC's echo canceller, for Kotib without headphones (BSD-3-Clause, see NOTICE.md).
+sonora-aec3 = "0.3"
 yozma-core = { path = "../yozma-core" }
 
 [target.'cfg(windows)'.dependencies.windows]
