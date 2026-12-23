@@ -603,6 +603,13 @@ impl App {
         }
     }
 
+    /// Everything Kotib keeps on this computer for whoever is signed in. One being recorded ends.
+    pub fn forget_meetings(&self) -> Result<(), yozma_store::StoreError> {
+        self.meetings.stop();
+        self.store.delete_meetings()?;
+        self.calendars.remove_all()
+    }
+
     /// Asks for a name for a meeting that has none and keeps it. Fails as `summarize_meeting` does.
     pub async fn name_meeting(&self, id: i64, locale: yozma_core::Locale, news: impl Fn()) -> Result<(), &'static str> {
         let link = self.signed_in()?;

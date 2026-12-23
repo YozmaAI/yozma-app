@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 use yozma_calendar::Event;
-use yozma_store::{CalendarLink, Store, now_ms};
+use yozma_store::{CalendarLink, Store, StoreError, now_ms};
 
 pub const MOST_LINKS: usize = 5;
 /// The setting for being reminded of a meeting. On unless turned off.
@@ -212,6 +212,15 @@ impl Calendars {
             log::error!("calendar: {error}");
         }
         self.0.read.lock().unwrap().remove(&id);
+    }
+
+    /// All of them, and what was read from them.
+    pub fn remove_all(&self) -> Result<(), StoreError> {
+        for link in self.0.store.calendar_links()? {
+            self.0.store.delete_calendar_link(link.id)?;
+            self.0.read.lock().unwrap().remove(&link.id);
+        }
+        Ok(())
     }
 
     /// Where to join this meeting.

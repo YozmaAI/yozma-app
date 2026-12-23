@@ -5982,3 +5982,27 @@ button.meeting-who:hover {
     animation: none !important;
   }
 }
+
+.with-meetings {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 10px;
+  cursor: pointer;
+}
+
+.with-meetings input {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  accent-color: var(--green);
+}
+
+.with-meetings small {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.45;
+}

@@ -451,6 +451,12 @@ impl Store {
         connection.execute(&format!("DELETE FROM meeting AS s WHERE s.id = ?1 AND {OF_CURRENT_ACCOUNT}"), params![id])?;
         Ok(())
     }
+
+    /// All of them, with what was made of them.
+    pub fn delete_meetings(&self) -> Result<(), StoreError> {
+        self.reader.lock().unwrap().execute(&format!("DELETE FROM meeting AS s WHERE {OF_CURRENT_ACCOUNT}"), [])?;
+        Ok(())
+    }
 }
 
 /// Only of the account signed in, so nothing is written into another's meeting.
@@ -672,7 +678,29 @@ mod tests {
         assert!(store.meetings(10).unwrap().is_empty());
         assert_eq!(store.meeting(of_a).unwrap(), None);
         store.delete_meeting(of_a).unwrap();
+        store.delete_meetings().unwrap();
         sign_in(&temp.0, "a");
         assert_eq!(store.meetings(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn all_meetings_go_with_everything_in_them() {
+        let temp = Temp::new("all");
+        let store = open(&temp.0);
+        for _ in 0..2 {
+            let id = store.start_meeting().unwrap().unwrap();
+            store
+                .add_meeting_turn(id, &MeetingTurn { side: MeetingSide::Them, start_ms: 0, text: "maxfiy".into(), person: Some(1) })
+                .unwrap();
+            store.name_meeting_person(id, 1, "Zarina").unwrap();
+            store.save_meeting_summary(id, "{}", &[]).unwrap();
+            store.add_meeting_answer(id, "{}").unwrap();
+        }
+        store.delete_meetings().unwrap();
+        let connection = store.reader.lock().unwrap();
+        for table in ["meeting", "meeting_turn", "meeting_person", "meeting_summary", "meeting_answer"] {
+            let left: i64 = connection.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)).unwrap();
+            assert_eq!(left, 0, "{table}");
+        }
     }
 }

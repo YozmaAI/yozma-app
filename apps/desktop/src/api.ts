@@ -349,7 +349,8 @@ export const payForPlan = (plan: "plus" | "pro", provider: PaymentProvider) => i
 export const cancelSubscription = () => invoke<void>("cancel_subscription");
 export const checkLogin = () => invoke<LoginCheck>("check_login");
 export const signOut = () => invoke<void>("sign_out");
-export const deleteAccount = () => invoke<void>("delete_account");
+/** With `meetings`, what Kotib keeps on this computer goes too. Fails with "meetings" when only that did not. */
+export const deleteAccount = (meetings: boolean) => invoke<void>("delete_account", { meetings });
 export const micTestStart = () => invoke<void>("mic_test_start");
 export const micTestStop = () => invoke<void>("mic_test_stop");
 export const micLevel = () => invoke<MicLevel>("mic_level");

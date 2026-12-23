@@ -610,8 +610,16 @@ mockIPC((command, args) => {
       if (query.get("login") === "restricted") return { status: "verified", account: { ...profile, allowed: false } } satisfies LoginCheck;
       return { status: "verified", account: profile } satisfies LoginCheck;
     case "sign_out":
+      signedIn = false;
+      return undefined;
     case "delete_account":
       signedIn = false;
+      if ((args as { meetings: boolean }).meetings) {
+        // `?forget=fail` keeps them.
+        if (query.get("forget") === "fail") throw "meetings";
+        meetingItems = [];
+        calendars = [];
+      }
       return undefined;
     case "mic_level":
       return { level: 0.25 + 0.25 * Math.sin(Date.now() / 160), failure: query.get("micfail") } satisfies MicLevel;

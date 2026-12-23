@@ -1127,10 +1127,22 @@ async fn sign_out(app: State<'_, App>) -> Result<(), String> {
     Ok(())
 }
 
+/// With `meetings`, those kept on this computer go too, once the account is gone. Fails with
+/// "meetings" when only they could not be deleted.
 #[tauri::command]
-async fn delete_account(app: State<'_, App>) -> Result<(), String> {
+async fn delete_account(handle: AppHandle, app: State<'_, App>, meetings: bool) -> Result<(), String> {
     app.forget_last_text();
-    cloud(&app)?.delete_account().await.map_err(describe)
+    cloud(&app)?.delete_account().await.map_err(describe)?;
+    if !meetings {
+        return Ok(());
+    }
+    let forgotten = app.forget_meetings();
+    let _ = handle.emit(MEETINGS_CHANGED, ());
+    let _ = handle.emit(CALENDAR_CHANGED, ());
+    forgotten.map_err(|error| {
+        log::error!("meetings: not deleted with the account: {error}");
+        "meetings".into()
+    })
 }
 
 #[tauri::command]
