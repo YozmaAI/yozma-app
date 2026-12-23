@@ -9,7 +9,7 @@ export const PLAN_PRICE_SOM = { plus: 59_000, pro: 129_000 } as const;
 export const PLAN_DAYS = 30;
 export const PLAN_MAX_DICTATION_MINUTES = { free: 5, plus: 20, pro: 60, custom: 60 } as const;
 /** The version of the Terms and Privacy pages. Each acceptance is recorded against it. */
-export const LEGAL_VERSION = "2026-12-21";
+export const LEGAL_VERSION = "2026-12-23";
 /** The version of what the voice donation dialog says. Each yes and no is recorded against it. */
 export const VOICE_CONSENT_VERSION = "2026-11-07";
 /** Where people write to us, shown on the site and in the Hub. */
