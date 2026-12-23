@@ -6,6 +6,16 @@ Sayt: [yozma.app](https://yozma.app)
 
 Bu repozitoriyada faqat ilovaning kodi bor. Server qismi bu yerda emas.
 
+## In English
+
+Yozma is voice typing for Uzbek, Russian and English. Hold a key in any app, speak, and the text appears at the cursor, in Latin or Cyrillic letters. Speech is turned into text on the computer itself; an account is needed, and optional paid plans add a cloud model and other extras.
+
+- **Download:** [yozma.app](https://yozma.app/en/download/) or [Releases](https://github.com/YozmaAI/yozma-app/releases). Windows 10/11, macOS 11+ on Apple Silicon, Android 8+.
+- **Uninstall on Windows:** Settings, Apps, Installed apps, Yozma, Uninstall.
+- **Privacy policy:** [yozma.app/en/privacy](https://yozma.app/en/privacy/)
+- **Code signing policy:** [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
+- **License:** GNU GPL v3.0 or later. This repository holds the apps; the server is not part of it.
+
 ## Tuzilishi
 
 | Papka | Vazifasi |
@@ -62,6 +72,10 @@ pnpm -r run test
 - Oddiy diktant qurilmaning o'zida matnga aylanadi. Server zaxira, bulut modeli, fayllar va qayta aylantirish uchun, ovozni saqlamaydi (alohida rozilik bilan ovoz berish bundan mustasno).
 - Diktant ovozi va matni tarix bilan birga qurilmada, shifrlangan holda saqlanadi. Muddatini foydalanuvchi tanlaydi.
 - Parol maydoniga matn hech qachon kiritilmaydi.
+
+## Code signing policy
+
+Windows o'rnatuvchisi qanday yig'ilishi va imzolanishi, kim ruxsat berishi: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 
 ## Litsenziya
 
