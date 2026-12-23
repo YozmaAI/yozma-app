@@ -470,8 +470,11 @@ class MainActivity : ComponentActivity(), Actions {
     }
 
     override fun stopBubble() {
-        startService(Intent(this, BubbleService::class.java).setAction(BubbleService.ACTION_STOP))
+        // Off also when it never came on, its permissions refused: then there is no service to tell.
+        Prefs(this).wanted = false
+        if (BubbleService.instance != null) startService(Intent(this, BubbleService::class.java).setAction(BubbleService.ACTION_STOP))
         state.bubbleOn = false
+        state.tick++
     }
 
     override fun finishSetup() {

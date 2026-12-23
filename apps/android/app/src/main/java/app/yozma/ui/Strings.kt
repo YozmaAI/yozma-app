@@ -414,6 +414,7 @@ private val TEXTS: Map<String, Array<String>> = mapOf(
     "card.signin.title" to arrayOf("Kiriş kerak", "Нужно войти", "Sign in needed"),
     "card.mic.title" to arrayOf("Sizni eşitmayapmiz", "Мы вас не слышим", "We can't hear you"),
     "card.mic.body" to arrayOf("Yozma işlaşi uçun mikrofonga ruxsat bering.", "Разрешите микрофон, чтобы Yozma работал.", "Allow the microphone so Yozma can work."),
+    "card.button.refuse" to arrayOf("Tugma kerak emas", "Кнопка не нужна", "I don't need the button"),
     "card.overlay.title" to arrayOf("Yozma tugmasini yoqing", "Включите кнопку Yozma", "Turn on the Yozma button"),
     "card.overlay.body" to arrayOf(
         "Istalgan ilovada işlaşi uçun «Boşqa ilovalar ustida körsatiş» ga ruxsat bering.",
@@ -445,11 +446,11 @@ private val TEXTS: Map<String, Array<String>> = mapOf(
         "Yozma shows in a notification that it is running.",
     ),
     "stats.words" to arrayOf("{0} söz", "{0} слов", "{0} words"),
-    "stats.wordsBody" to arrayOf("şu telefonda aytildi", "сказано на этом телефоне", "said on this phone"),
+    "stats.wordsBody" to arrayOf("jami aytildi", "сказано всего", "said in all"),
     "stats.phoneNoLimit" to arrayOf(
-        "şu telefonda aytildi, söz limiti yöq",
-        "сказано на этом телефоне, без лимита слов",
-        "said on this phone, with no word limit",
+        "jami aytildi, söz limiti yöq",
+        "сказано всего, без лимита слов",
+        "said in all, with no word limit",
     ),
     "stats.phoneReady" to arrayOf(
         "Söz limiti yöq: nutqni telefonning özi yozadi.",

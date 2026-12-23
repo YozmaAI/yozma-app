@@ -74,6 +74,8 @@ private data class Card(
     val action: String?,
     /** Without this the button cannot work; shown first, on cream. */
     val blocking: Boolean,
+    /** For something one can do without: the way to say so, after which the card stays away. */
+    val onRefuse: (() -> Unit)? = null,
     val onAction: () -> Unit = {},
 )
 
@@ -98,14 +100,14 @@ private fun problems(context: Context, state: AppState, actions: Actions): List<
     if (button) {
         if (!Permissions.overlay(context)) {
             add(
-                Card(t("card.overlay.title"), t("card.overlay.body"), t("common.toSettings"), true) {
+                Card(t("card.overlay.title"), t("card.overlay.body"), t("common.toSettings"), true, onRefuse = actions::stopBubble) {
                     actions.openOverlaySettings()
                 },
             )
         }
         if (!Permissions.accessibility(context)) {
             add(
-                Card(t("card.a11y.title"), t("card.a11y.body"), t("card.a11y.action"), true) {
+                Card(t("card.a11y.title"), t("card.a11y.body"), t("card.a11y.action"), true, onRefuse = actions::stopBubble) {
                     actions.goTo(Step.DISCLOSURE)
                 },
             )
@@ -565,6 +567,13 @@ private fun ProblemCard(card: Card) {
         card.action?.let {
             Spacer(Modifier.height(16.dp))
             PrimaryButton(it, onClick = card.onAction)
+        }
+        card.onRefuse?.let {
+            Text(
+                t("card.button.refuse"),
+                style = Yozma.Label.copy(color = Yozma.Muted, fontSize = 15.sp),
+                modifier = Modifier.align(Alignment.CenterHorizontally).clickable(onClick = it).padding(horizontal = 12.dp, vertical = 10.dp),
+            )
         }
     }
 }
