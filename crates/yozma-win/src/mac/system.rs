@@ -45,6 +45,19 @@ pub fn ask_for_keys() {
     log::info!("keys: asked macOS for Accessibility, allowed: {}", ask_for_accessibility());
 }
 
+/// Opens this app again once it has quit, which the caller does next. macOS may tell a running app of a
+/// new permission late; one just opened always knows. Through `open`, so that macOS sees Yozma itself
+/// asking and not a shell. False when this is no app bundle.
+pub fn open_again_after_quit() -> bool {
+    let Some(bundle) = std::env::current_exe().ok().and_then(|exe| exe.ancestors().nth(3).map(Path::to_path_buf)) else { return false };
+    if bundle.extension().is_none_or(|extension| extension != "app") {
+        return false;
+    }
+    let wait_and_open = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; open "$2" --args --hub"#;
+    let opened = Command::new("/bin/sh").args(["-c", wait_and_open, "sh"]).arg(std::process::id().to_string()).arg(&bundle).spawn();
+    opened.inspect_err(|error| log::warn!("could not open Yozma again: {error}")).is_ok()
+}
+
 /// Opened from the disk image, or from Downloads, where macOS runs a copy from a hidden place that
 /// changes every time: permissions and updates do not hold there.
 pub fn is_misplaced() -> bool {
