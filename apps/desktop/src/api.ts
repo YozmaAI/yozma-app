@@ -354,6 +354,18 @@ export const shortcutCaptureStop = () => invoke<void>("shortcut_capture_stop");
 /** The key pressed since capturing began, as the keyboard hook numbers it. */
 export const shortcutCaptureTake = () => invoke<number | null>("shortcut_capture_take");
 /** On a Mac: whether macOS leaves Fn alone. Elsewhere always true. */
+/** What a Mac allows Yozma. Elsewhere there is nothing to allow, and nobody asks. */
+export interface SystemAccess {
+  /** To hear the dictation key and type the text. */
+  keys: boolean;
+  mic: "not_asked" | "blocked" | "given";
+  /** Run from the disk image or from Downloads, where a Mac forgets what it allowed. */
+  misplaced: boolean;
+}
+export const systemAccess = () => invoke<SystemAccess>("system_access");
+/** The Mac shows its own question. */
+export const askForKeys = () => invoke<void>("ask_for_keys");
+export const openKeysSettings = () => invoke<void>("open_keys_settings");
 export const fnKeyFree = () => invoke<boolean>("fn_key_free");
 export const openKeyboardSettings = () => invoke<void>("open_keyboard_settings");
 

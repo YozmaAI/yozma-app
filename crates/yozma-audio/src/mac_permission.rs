@@ -2,6 +2,7 @@
 //! permission the microphone opens as usual and gives nothing but zeros. So the permission is
 //! looked at first, and asked for before the first microphone is opened.
 
+use crate::MicPermission;
 use block2::RcBlock;
 use objc2::runtime::Bool;
 use objc2::{class, msg_send};
@@ -17,20 +18,12 @@ unsafe extern "C" {
 /// The person may first have to find the question behind other windows.
 const LONGEST_ANSWER: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Permission {
-    NotAsked,
-    /// Refused, or not allowed on this Mac at all.
-    Blocked,
-    Given,
-}
-
-pub fn permission() -> Permission {
+pub fn permission() -> MicPermission {
     let status: isize = unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: AVMediaTypeAudio] };
     match status {
-        0 => Permission::NotAsked,
-        3 => Permission::Given,
-        _ => Permission::Blocked,
+        0 => MicPermission::NotAsked,
+        3 => MicPermission::Given,
+        _ => MicPermission::Blocked,
     }
 }
 
@@ -41,6 +34,6 @@ pub fn ask() {
         let _ = answered.send(given.as_bool());
     });
     let _: () = unsafe { msg_send![class!(AVCaptureDevice), requestAccessForMediaType: AVMediaTypeAudio, completionHandler: &*handler] };
-    let given = answer.recv_timeout(LONGEST_ANSWER);
-    log::info!("mic: asked macOS for the microphone: {given:?}");
+    log::info!("mic: asked macOS for the microphone");
+    log::info!("mic: macOS answered: {:?}", answer.recv_timeout(LONGEST_ANSWER));
 }

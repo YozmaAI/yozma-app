@@ -60,8 +60,25 @@ pub fn privacy_block() -> Option<ErrorCode> {
 /// looked at: nothing that happens later tells it from a broken microphone.
 #[cfg(target_os = "macos")]
 pub fn privacy_block() -> Option<ErrorCode> {
-    use crate::mac_permission::{Permission, permission};
-    (permission() != Permission::Given).then_some(ErrorCode::MicDeniedGlobal)
+    (mic_permission() != MicPermission::Given).then_some(ErrorCode::MicDeniedGlobal)
+}
+
+/// What the system says about Yozma and the microphone, for a window that explains it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicPermission {
+    /// The question was never shown, or is on the screen now.
+    NotAsked,
+    /// Refused, or not allowed on this computer at all.
+    Blocked,
+    Given,
+}
+
+/// Only a Mac asks. Windows has a switch, which `privacy_block` reads.
+pub fn mic_permission() -> MicPermission {
+    #[cfg(target_os = "macos")]
+    return crate::mac_permission::permission();
+    #[cfg(not(target_os = "macos"))]
+    MicPermission::Given
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -73,7 +90,7 @@ pub fn privacy_block() -> Option<ErrorCode> {
 /// microphone test in the setup: then it is clear what it is for. Waits for the answer.
 fn ask_if_never_asked() {
     #[cfg(target_os = "macos")]
-    if crate::mac_permission::permission() == crate::mac_permission::Permission::NotAsked {
+    if mic_permission() == MicPermission::NotAsked {
         crate::mac_permission::ask();
     }
 }

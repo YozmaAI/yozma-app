@@ -6,6 +6,8 @@ import { withEmphasis, withKeycap } from "./Keycap";
 import { MicDialog } from "./MicDialog";
 import { Select } from "./Select";
 import { FnHint, ShortcutDialog } from "./ShortcutDialog";
+import { IS_MAC } from "./shortcut";
+import { AccessNotice, KeysAccess, useSystemAccess } from "./SystemAccess";
 import { WindowButtons } from "./WindowButtons";
 import {
   type AuthState,
@@ -210,6 +212,8 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
           {problem}
         </p>
       )}
+
+      <AccessNotice only="misplaced" />
 
       {step === "signIn" && (
         <SignInStep
@@ -545,6 +549,9 @@ function MicStep({ nav, current, onChoose, heard, onHeard, onNext }: MicStepProp
   const [level, setLevel] = useState(0);
   const [failure, setFailure] = useState<string | null>(null);
   const [choosing, setChoosing] = useState(false);
+  const mic = useSystemAccess()?.mic;
+  // Allowed in the system's settings after a no: the test starts anew.
+  const blocked = mic === "blocked";
 
   useEffect(() => {
     // The picker runs a meter of its own, and the microphone is only opened once.
@@ -561,7 +568,7 @@ function MicStep({ nav, current, onChoose, heard, onHeard, onNext }: MicStepProp
       clearInterval(timer);
       void micTestStop();
     };
-  }, [onHeard, choosing]);
+  }, [onHeard, choosing, blocked]);
 
   const problem = micProblem(failure);
 
@@ -574,7 +581,7 @@ function MicStep({ nav, current, onChoose, heard, onHeard, onNext }: MicStepProp
         <section className="float-card">
           {problem ? (
             <div className="problem" role="alert">
-              <p>{t(problem === "missing" ? "setup.micMissing" : problem === "busy" ? "setup.micBusy" : "setup.micDenied")}</p>
+              <p>{t(problem === "missing" ? "setup.micMissing" : problem === "busy" ? "setup.micBusy" : IS_MAC ? "mac.micBlocked" : "setup.micDenied")}</p>
               {(problem === "denied" || problem === "other") && (
                 <button type="button" className="btn" onClick={() => void openMicSettings()}>
                   {t("setup.micOpenSettings")}
@@ -583,7 +590,7 @@ function MicStep({ nav, current, onChoose, heard, onHeard, onNext }: MicStepProp
             </div>
           ) : (
             <>
-              <h2>{t("setup.micQuestion")}</h2>
+              <h2>{t(mic === "not_asked" ? "mac.micAsking" : "setup.micQuestion")}</h2>
               <div className="well" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(level * 100)}>
                 <Bars level={level} />
               </div>
@@ -637,10 +644,12 @@ function KeyStep({ nav, current, onChoose, onPressed, onLetGo, onNext }: KeyStep
   const [broken, setBroken] = useState(false);
   const [changing, setChanging] = useState(false);
   const label = shortcutLabel(current.hotkey);
+  const unheard = useSystemAccess()?.keys === false;
 
   useEffect(() => {
     // While the dialog is open the key is being chosen, not tried.
-    if (changing) return;
+    if (changing || unheard) return;
+    setWaited(false);
     keyTestStart().catch(() => setBroken(true));
     const timer = setInterval(() => {
       keyState()
@@ -656,7 +665,7 @@ function KeyStep({ nav, current, onChoose, onPressed, onLetGo, onNext }: KeyStep
       clearTimeout(help);
       keyTestStop().catch(() => {});
     };
-  }, [changing, current.hotkey]);
+  }, [changing, unheard, current.hotkey]);
 
   useEffect(() => {
     if (presses === 0) return;
@@ -679,6 +688,9 @@ function KeyStep({ nav, current, onChoose, onPressed, onLetGo, onNext }: KeyStep
         {nav}
         <h1>{t("setup.keyTitle")}</h1>
         <p className="lead">{withKeycap(t("setup.keyBody"), "plain", label)}</p>
+        {unheard ? (
+          <KeysAccess hotkey={current.hotkey} />
+        ) : (
         <section className="float-card wide">
           <h2>{t("setup.keyQuestion")}</h2>
           <div className="well key-well">
@@ -698,13 +710,14 @@ function KeyStep({ nav, current, onChoose, onPressed, onLetGo, onNext }: KeyStep
             </button>
           </div>
         </section>
+        )}
         {broken ? (
           <p className="problem under-card" role="alert">
             {t("setup.keyProblem")}
           </p>
         ) : (
           <p className={pressed ? "under-card good" : "under-card"} role="status">
-            {pressed ? t("setup.keyHeld") : waited ? t("setup.keyHelp") : " "}
+            {pressed ? t("setup.keyHeld") : waited && !unheard ? t(IS_MAC ? "mac.keyHelp" : "setup.keyHelp") : " "}
           </p>
         )}
         <FnHint hotkey={current.hotkey} className="under-card" />

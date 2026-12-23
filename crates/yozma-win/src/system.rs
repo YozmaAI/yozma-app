@@ -16,6 +16,20 @@ pub const MIC_SETTINGS: &str = "ms-settings:privacy-microphone";
 pub const SOUND_SETTINGS: &str = "ms-settings:sound";
 pub const KEYBOARD_SETTINGS: &str = "ms-settings:typing";
 
+/// Only a Mac asks before an app may hear and send keys.
+pub const KEYS_SETTINGS: &str = KEYBOARD_SETTINGS;
+
+pub fn keys_allowed() -> bool {
+    true
+}
+
+pub fn ask_for_keys() {}
+
+/// Only a Mac app can be run from the image it came in.
+pub fn is_misplaced() -> bool {
+    false
+}
+
 /// Only a Mac has a key that does something of its own when let go.
 pub fn fn_key_is_free() -> bool {
     true

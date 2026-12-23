@@ -6,7 +6,7 @@ mod mac_permission;
 mod mic;
 mod wav;
 
-pub use mic::{MicChoice, MicSource, input_device_names, privacy_block};
+pub use mic::{MicChoice, MicPermission, MicSource, input_device_names, mic_permission, privacy_block};
 pub use wav::{WavError, WavSource, decode_wav};
 pub use yozma_core::resample::Resampler;
 
