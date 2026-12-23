@@ -202,9 +202,9 @@ private val TEXTS: Map<String, Array<String>> = mapOf(
     ),
     "a11y.privacyTitle" to arrayOf("Maxfiylik", "Конфиденциальность", "Privacy"),
     "a11y.privacy" to arrayOf(
-        "Ovoz faqat matnga aylantiriş uçun yuboriladi, Yozma uni saqlamaydi. Diktovkalaringiz tarixi faqat şu telefonda, şifrlangan holda turadi.",
-        "Голос отправляется только для превращения в текст, Yozma его не хранит. История диктовок хранится только на этом телефоне, в зашифрованном виде.",
-        "Your voice is sent only to be turned into text; Yozma does not keep it. Your dictation history stays on this phone only, encrypted.",
+        "Oddiy diktovka telefonning özida matnga aylanadi. Zaxira, bulut modeli, fayllar va faqat inglizça diktovka uçun ovoz serverga boradi, ovoz berişni yoqmagan bölsangiz, u yerda saqlanmaydi. Diktovkalaringiz tarixi, ovozi bilan birga, şu telefonda şifrlangan holda turadi.",
+        "Обычная диктовка превращается в текст на самом телефоне. Как запасной вариант, для облачной модели, файлов и диктовки только на английском голос уходит на сервер и не хранится там, если вы не включили передачу голоса. История диктовок вместе с голосом хранится на этом телефоне в зашифрованном виде.",
+        "Regular dictation becomes text on the phone itself. Your voice goes to the server as a backup, for the cloud model, for files and for English-only dictation, and is not kept there unless you turned on giving your voice. Your dictation history, with its audio, stays on this phone, encrypted.",
     ),
     "a11y.agree" to arrayOf("Roziman", "Согласен", "I agree"),
     "guide.title" to arrayOf("Yozmaga matn yozişga ruxsat bering", "Разрешите Yozma вставлять текст", "Let Yozma type for you"),
@@ -269,9 +269,9 @@ private val TEXTS: Map<String, Array<String>> = mapOf(
     "keyboard.choose" to arrayOf("Klaviaturani tanlaş", "Выбрать клавиатуру", "Choose the keyboard"),
     "keyboard.privacyTitle" to arrayOf("Nimani eşitadi", "Что она слышит", "What it hears"),
     "keyboard.privacy" to arrayOf(
-        "Faqat mikrofonni bosganingizda yoki probelni bosib turganingizda tinglaydi. Klaviaturada terganlaringiz saqlanmaydi va heç qayerga yuborilmaydi. Parol maydonlarida mikrofon işlamaydi.",
-        "Слушает, только когда вы нажали микрофон или держите пробел. Набранное на клавиатуре не сохраняется и никуда не отправляется. В полях пароля микрофон не работает.",
-        "It listens only after you tap the microphone or while you hold the space bar. What you type on it is never kept or sent anywhere. The microphone stays off in password fields.",
+        "Faqat mikrofonni bosganingizda yoki probelni bosib turganingizda tinglaydi. Söz takliflari uçun terilgan ayrim sözlar şu telefonda saqlanadi, bu röyxat heç qayerga yuborilmaydi. Parol maydonlarida sözlar eslab qolinmaydi, mikrofon ham işlamaydi.",
+        "Слушает, только когда вы нажали микрофон или держите пробел. Чтобы подсказывать слова, отдельные набранные слова хранятся на этом телефоне, этот список никуда не отправляется. В полях пароля слова не запоминаются и микрофон не работает.",
+        "It listens only after you tap the microphone or while you hold the space bar. To suggest words, single words you type are kept on this phone, and that list is never sent anywhere. In password fields no words are remembered and the microphone stays off.",
     ),
     "keyboard.advanced" to arrayOf("Uning örniga suzuvçi tugma", "Вместо неё: плавающая кнопка", "Use the floating button instead"),
     "keyboard.advancedHint" to arrayOf(
@@ -690,9 +690,9 @@ private val TEXTS: Map<String, Array<String>> = mapOf(
     "retention.month" to arrayOf("30 kun", "30 дней", "30 days"),
     "retention.forever" to arrayOf("Doim", "Всегда", "Always"),
     "settings.local" to arrayOf(
-        "Tarix faqat şu telefonda, şifrlangan holda turadi.",
-        "История хранится только на этом телефоне, в зашифрованном виде.",
-        "History stays on this phone only, encrypted.",
+        "Tarix, ovozi bilan birga, şu telefonda şifrlangan holda turadi. Boşqa qurilmalaringizga matni faqat tarix sinxronini yoqsangiz boradi.",
+        "История вместе с голосом хранится на этом телефоне в зашифрованном виде. На другие ваши устройства текст уходит, только если включить синхронизацию истории.",
+        "The history, with its audio, stays on this phone, encrypted. Its text goes to your other devices only if you turn on history sync.",
     ),
     "settings.clear" to arrayOf("Tarixni tozalaş", "Очистить историю", "Clear history"),
     "settings.help" to arrayOf("Yordam", "Помощь", "Help"),
