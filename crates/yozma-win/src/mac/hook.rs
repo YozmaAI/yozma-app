@@ -38,8 +38,8 @@ pub const DEFAULT_HOTKEY: &str = "vk:63";
 
 const TICK: Duration = Duration::from_millis(15);
 const IDLE_WAIT: Duration = Duration::from_millis(250);
-const PERMISSION_RETRY: Duration = Duration::from_millis(400);
-const PERMISSION_LOOK: Duration = Duration::from_secs(1);
+const PERMISSION_LOOK: Duration = Duration::from_millis(500);
+const LATE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
@@ -497,26 +497,26 @@ fn run(control: Arc<HookControl>, on_event: OnEvent) {
             swallowed_key: None,
         });
     });
+    let asker = Arc::new(Asker::default());
+    let for_thread = (control.clone(), asker.clone());
+    let started = std::thread::Builder::new().name("yozma-permission".into()).spawn(move || keep_asking(&for_thread.0, &for_thread.1));
+    if let Err(error) = started {
+        log::error!("no thread to ask for the keyboard: {error}");
+    }
     let mut tap: Option<Tap> = None;
-    let mut looked: Option<Instant> = None;
-    let mut allowed = false;
+    let mut last = Instant::now();
     while !control.stop.load(Ordering::SeqCst) {
-        let every = if tap.is_some() { PERMISSION_LOOK } else { PERMISSION_RETRY };
-        if looked.is_none_or(|at| at.elapsed() >= every) {
-            looked = Some(Instant::now());
-            // Only a yes that turned into a no: a late answer is not a refusal.
-            let now = is_accessible();
-            if tap.as_ref().is_some_and(|tap| (allowed && !now) || !tap.is_alive()) {
-                log::warn!("the keyboard tap is let go, Accessibility allowed: {now}");
-                tap = None;
-                release();
-            }
-            allowed = now;
-            if tap.is_none() {
-                tap = Tap::new();
-                if tap.is_some() {
-                    log::info!("keyboard tap installed");
-                }
+        if tap.as_ref().is_some_and(|tap| asker.lost.load(Ordering::SeqCst) || !tap.is_alive()) {
+            log::warn!("the keyboard tap is let go");
+            tap = None;
+            release();
+            asker.wanted.store(true, Ordering::SeqCst);
+        }
+        if tap.is_none() {
+            let port = asker.port.swap(std::ptr::null_mut(), Ordering::SeqCst);
+            if !port.is_null() {
+                tap = Some(Tap::listen(port));
+                log::info!("keyboard tap installed");
             }
         }
         let heard = tap.is_some() && HEARD.load(Ordering::SeqCst);
@@ -538,6 +538,47 @@ fn run(control: Arc<HookControl>, on_event: OnEvent) {
                 deliver(state, action);
             }
         });
+        // A key let go meanwhile was noticed late.
+        if last.elapsed() > LATE {
+            log::warn!("the keyboard was not looked at for {} ms", last.elapsed().as_millis());
+        }
+        last = Instant::now();
+    }
+}
+
+/// Asks macOS for a tap, on a thread of its own: while a question about another permission is on the
+/// screen macOS answers nothing, and whoever asks waits. The key must be looked at all the while.
+struct Asker {
+    /// The next tap to come is for the hook's thread to take.
+    wanted: AtomicBool,
+    port: AtomicPtr<c_void>,
+    lost: AtomicBool,
+}
+
+impl Default for Asker {
+    fn default() -> Self {
+        Self { wanted: AtomicBool::new(true), port: AtomicPtr::default(), lost: AtomicBool::new(false) }
+    }
+}
+
+fn keep_asking(control: &HookControl, asker: &Asker) {
+    let mut allowed = false;
+    while !control.stop.load(Ordering::SeqCst) {
+        let now = is_accessible();
+        if asker.wanted.load(Ordering::SeqCst) {
+            let port = Tap::create();
+            if !port.is_null() {
+                asker.lost.store(false, Ordering::SeqCst);
+                asker.wanted.store(false, Ordering::SeqCst);
+                asker.port.store(port, Ordering::SeqCst);
+            }
+        } else if allowed && !now {
+            // Only a yes that turned into a no: a late answer is not a refusal.
+            log::warn!("Accessibility was taken away");
+            asker.lost.store(true, Ordering::SeqCst);
+        }
+        allowed = now;
+        std::thread::sleep(PERMISSION_LOOK);
     }
 }
 
@@ -587,9 +628,9 @@ struct Tap {
 
 impl Tap {
     /// Tried whatever macOS says of the permission: its answer can lag behind what was just allowed.
-    fn new() -> Option<Self> {
+    fn create() -> CFMachPortRef {
         let mask = (1_u64 << K_CG_EVENT_KEY_DOWN) | (1_u64 << K_CG_EVENT_KEY_UP) | (1_u64 << K_CG_EVENT_FLAGS_CHANGED);
-        let port = unsafe {
+        unsafe {
             CGEventTapCreate(
                 K_CG_SESSION_EVENT_TAP,
                 K_CG_HEAD_INSERT_EVENT_TAP,
@@ -598,10 +639,11 @@ impl Tap {
                 tap_callback,
                 std::ptr::null_mut(),
             )
-        };
-        if port.is_null() {
-            return None;
         }
+    }
+
+    /// Its events come to this thread from now on.
+    fn listen(port: CFMachPortRef) -> Self {
         HEARD.store(false, Ordering::SeqCst);
         TAP.store(port, Ordering::SeqCst);
         let source = unsafe { CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) };
@@ -609,7 +651,7 @@ impl Tap {
             CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
             CGEventTapEnable(port, true);
         }
-        Some(Self { port, source })
+        Self { port, source }
     }
 
     /// macOS turns a tap off now and then, after sleep for one. Turned on again if it will have it.
