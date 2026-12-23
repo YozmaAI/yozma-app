@@ -42,6 +42,8 @@ export interface Settings {
   kotib_detect: "on" | "off";
   /** Every meeting is summed up as soon as it ends. */
   kotib_summary: "on" | "off";
+  /** Whether a meeting without a name gets one as it ends. */
+  kotib_title: "on" | "off";
   /** A card a minute before a meeting in a connected calendar begins. */
   kotib_remind: "on" | "off";
   /** Empty means whatever Windows has as its default. */
@@ -526,6 +528,8 @@ export interface MeetingState {
   onlyMic: boolean;
   /** A summary is being written for these. */
   summarizing: number[];
+  /** And a name for these. */
+  naming: number[];
 }
 
 export interface MeetingSaid {
@@ -570,6 +574,8 @@ export const takeOpenedMeeting = () => invoke<number | null>("take_opened_meetin
 
 /** `MEETINGS_CHANGED` comes when a draft can be read. Fails with "plan", "quota", "limit", "offline", "signed_out", "not_ready" or "failed". */
 export const meetingSummarize = (id: number, template: MeetingTemplate) => invoke<void>("meeting_summarize", { id, template });
+/** For a meeting without a name. Fails as `meetingSummarize` does. */
+export const meetingName = (id: number) => invoke<void>("meeting_name", { id });
 /** Also while the meeting goes on. A command takes the question's place; without either: what was missed. Fails as `meetingSummarize` does. */
 export const meetingAsk = (id: number, question: string, command: MeetingCommand | null = null) => invoke<void>("meeting_ask", { id, question, command });
 export const meetingDelete = (id: number) => invoke<void>("meeting_delete", { id });

@@ -17,6 +17,7 @@
 //   http://localhost:1420/?card=call&soon   the card before a meeting (&nolink without a link; &title for a call that has a name)
 //   http://localhost:1420/?invite           the invite window, as on a first visit (&trial for the Plus week)
 
+import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { withMerged, withName } from "./meetings";
 import type { Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
@@ -68,6 +69,7 @@ const state: Settings = {
   live_text: "on",
   kotib_detect: "on",
   kotib_summary: "off",
+  kotib_title: "on",
   kotib_remind: "on",
   speech_engine: "device",
   on_device: query.has("ondevice"),
@@ -311,6 +313,35 @@ const calendarEvents = [
   inCalendar("6", "Oylik hisobot", halfHour + 98 * HOUR, 60, true),
 ];
 let meetingLive: number | null = null;
+let meetingSumming: number[] = [];
+let meetingNaming: number[] = [];
+const meetingsNews = () => void emit("meetings-changed");
+const later = (ms: number) => new Promise((done) => setTimeout(done, ms));
+/** While one is recorded somebody says something every few seconds. */
+const TALK = [
+  ["them", "Assalomu alaykum, hammaga. Bugun yangi versiyani qaçon çiqarişni kelişib olamiz."],
+  ["you", "Vaalaykum assalom. Menimça, dizayn tayyor, faqat sinov qoldi."],
+  ["them", "Sinovga neça kun kerak böladi?"],
+  ["them", "Juma kuni mijozga körsatişimiz kerak edi."],
+  ["you", "Ikki kun yetadi. Payşanba kuni natijani yuboraman."],
+] as const;
+setInterval(() => {
+  const item = meetingItems.find(({ id }) => id === meetingLive);
+  if (!item || query.get("meetings") === "long") return;
+  const [side, text] = TALK[item.turns.length % TALK.length] ?? TALK[0];
+  const turn = { side, text, startMs: Date.now() - item.startedAt };
+  meetingItems = meetingItems.map((one) => (one.id === item.id ? { ...one, turns: [...one.turns, turn] } : one));
+  void emit("meeting-said", { id: item.id, turn });
+}, 2500);
+/** `?naming=fail` finds none. */
+async function nameMeeting(id: number) {
+  meetingNaming = [id];
+  meetingsNews();
+  await later(2200);
+  meetingNaming = [];
+  if (query.get("naming") !== "fail") meetingItems = meetingItems.map((item) => (item.id === id && item.title === "" ? { ...item, title: "Yangi versiyani çiqariş sanasi" } : item));
+  meetingsNews();
+}
 // `?meetings=long` is in the middle of a long one.
 if (query.get("meetings") === "long") {
   const turns = Array.from({ length: 60 }, (_, index) => ({
@@ -605,7 +636,7 @@ mockIPC((command, args) => {
         }, 1500),
       );
     case "meeting_state":
-      return { available: true, recording: meetingLive, finishing: null, micProblem: null, onlyMic: false, summarizing: [] };
+      return { available: true, recording: meetingLive, finishing: null, micProblem: null, onlyMic: false, summarizing: meetingSumming, naming: meetingNaming };
     case "meeting_start": {
       const id = meetingItems.length + 1;
       meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [], people: [], guests: [], summary: null, answers: [] }, ...meetingItems];
@@ -614,8 +645,13 @@ mockIPC((command, args) => {
     }
     case "meeting_stop":
       meetingItems = meetingItems.map((item) => (item.id === meetingLive ? { ...item, endedAt: Date.now() } : item));
+      if (meetingLive !== null) void nameMeeting(meetingLive);
       meetingLive = null;
+      meetingsNews();
       return undefined;
+    case "meeting_name":
+      if (query.get("naming") === "fail") throw "failed";
+      return nameMeeting((args as { id: number }).id);
     case "meetings":
       return meetingItems.map(({ turns, notes: _, summary: __, answers: ___, people: ____, guests: _____, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
     case "meetings_find": {
@@ -667,18 +703,29 @@ mockIPC((command, args) => {
       const summary = {
         title: "Yangi versiya rejasi",
         tldr: "Yangi versiya juma kunigi sinov natijasidan keyin çiqadi. Dizayn tayyor.",
-        topics: [{ title: "Yangi versiya", points: [{ text: "Dizayn tayyor, faqat sinov qolgan.", startMs: 9000 }] }],
+        topics: [
+          { title: "Yangi versiya", points: [{ text: "Dizayn tayyor, faqat sinov qolgan.", startMs: 9000 }, { text: "Mijozga avval qisqa taqdimot körsatiladi, keyin sinov havolasi beriladi.", startMs: 12_000 }] },
+          { title: "Sinov", points: [{ text: "Sinovda ön kişi qatnaşadi, natijalar bitta jadvalga yiğiladi.", startMs: 16_000 }] },
+        ],
         decisions: [{ text: "Sinovga ikki kun beriladi.", startMs: 19_000 }],
         nextSteps: [{ action: "Sinov natijasini yuboriş", owner: "Siz", due: "juma kuni", startMs: 19_000 }],
         openQuestions: [{ text: "Yangi versiya aynan qaysi kuni çiqadi?", startMs: 2000 }],
         template,
       };
-      return new Promise((done) =>
-        setTimeout(() => {
-          meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, summary } : item));
-          done(undefined);
-        }, 1500),
-      );
+      const had = meetingItems.find((item) => item.id === id)?.summary;
+      const keep = (kept: Meeting["summary"]) => {
+        meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, summary: kept } : item));
+        meetingsNews();
+      };
+      return (async () => {
+        meetingSumming = [id];
+        meetingsNews();
+        await later(2500);
+        if (!had) keep({ ...summary, topics: [], decisions: [], openQuestions: [], draft: true });
+        await later(3500);
+        meetingSumming = [];
+        keep(summary);
+      })();
     }
     case "meeting_ask": {
       if (query.has("ask")) throw query.get("ask");
@@ -692,7 +739,7 @@ mockIPC((command, args) => {
         setTimeout(() => {
           meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, answers: [...item.answers, answer] } : item));
           done(undefined);
-        }, 1200),
+        }, 2200),
       );
     }
     case "calendar_state":
@@ -768,4 +815,4 @@ mockIPC((command, args) => {
     default:
       throw new Error(`no stand-in for ${command}`);
   }
-});
+}, { shouldMockEvents: true });

@@ -4959,8 +4959,8 @@ input[type="text"] {
   top: 0;
   z-index: 2;
   margin: -27px -30px 0;
-  padding: 20px 30px 10px;
-  background: var(--page);
+  padding: 18px 30px 10px;
+  background: linear-gradient(var(--page) 78%, transparent);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4977,12 +4977,14 @@ input[type="text"] {
 
 input.meeting-title[type="text"] {
   width: 100%;
-  margin: 14px 0 10px;
+  margin: 16px 0 0;
   padding: 0;
   border: 0;
   background: none;
   color: var(--ink);
-  font: 600 22px/1.3 var(--font-display);
+  font: 500 30px/1.25 var(--font-display);
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
   outline: none;
   user-select: text;
 }
@@ -5005,6 +5007,139 @@ input.meeting-title[type="text"] {
 
 input.meeting-title::placeholder {
   color: var(--ink-faint);
+  opacity: 1;
+}
+
+/* A name is being thought of: light runs over the words that stand in its place. */
+input.meeting-title.naming::placeholder,
+.meeting-row-title.naming {
+  background: linear-gradient(100deg, var(--ink-faint) 38%, var(--ink) 50%, var(--ink-faint) 62%) 0 0 / 300% 100%;
+  background-clip: text;
+  color: transparent;
+  animation: light-run 1.8s linear infinite;
+}
+
+input.meeting-title.came {
+  animation: word-in 900ms var(--ease) backwards;
+}
+
+.meeting-back {
+  margin-left: -2px;
+  color: var(--ink-soft);
+}
+
+/* As tall as the window, so that the questions stand at its bottom under a short text too. */
+.meeting-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  box-sizing: border-box;
+  padding-bottom: 0;
+}
+
+.meeting-page > * {
+  flex: none;
+}
+
+.meeting-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  min-height: 26px;
+  margin-top: 6px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.meeting-facts > * + *::before {
+  content: none;
+}
+
+.meeting-facts .meeting-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.faces {
+  display: inline-flex;
+  align-items: center;
+}
+
+.faces > span {
+  margin-left: 6px;
+}
+
+.face {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--page);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--who) 26%, var(--page));
+  color: color-mix(in srgb, var(--who) var(--who-share), var(--ink));
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.face + .face {
+  margin-left: -6px;
+}
+
+/* The parts of one meeting are like the parts of a page, not buttons. */
+.meeting-page .tabs {
+  margin-top: 18px;
+}
+
+.meeting-page .tabs-list {
+  gap: 20px;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.meeting-page .tab,
+.meeting-page .tab.chosen {
+  position: relative;
+  height: 32px;
+  padding: 0 0 6px;
+  border-radius: 0;
+  background: none;
+  font-weight: 500;
+}
+
+.meeting-page .tab.chosen {
+  color: var(--ink);
+}
+
+.meeting-page .tab.chosen::after {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--lit);
+  content: "";
+  animation: grow-in 260ms var(--ease) backwards;
+}
+
+.meeting-empty {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 44px 24px;
+  color: var(--ink-soft);
+  text-align: center;
+}
+
+.meeting-empty p {
+  max-width: 340px;
+  line-height: 1.5;
 }
 
 .meeting-consent {
@@ -5013,7 +5148,7 @@ input.meeting-title::placeholder {
   align-items: center;
   justify-content: space-between;
   gap: 10px 16px;
-  margin-bottom: 14px;
+  margin-top: 14px;
   padding: 12px 14px;
   border-radius: var(--card-r);
   background: var(--accent-soft);
@@ -5026,26 +5161,61 @@ input.meeting-title::placeholder {
 }
 
 .meeting-notes {
+  flex: 1 0 320px;
   min-height: 320px;
-  margin-top: 14px;
+  margin: 16px 0 14px;
 }
 
 .meeting-text {
   display: grid;
   gap: 16px;
-  margin-top: 16px;
+  margin: 18px 0 20px;
   user-select: text;
 }
 
+/* What each said stands on a colour of their own, faint enough to read on. */
 .meeting-turn {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr);
-  align-items: baseline;
+  gap: 5px;
+  justify-items: start;
 }
 
 .meeting-turn p {
-  margin: 2px 0 0;
+  max-width: min(100%, 60ch);
+  margin: 0;
+  padding: 9px 13px;
+  border-radius: 4px 14px 14px;
+  background: color-mix(in srgb, var(--who, var(--ink-faint)) 11%, var(--page));
   line-height: 1.55;
+  overflow-wrap: anywhere;
+  transition: background 300ms ease, box-shadow 300ms ease;
+}
+
+.meeting-turn.you p {
+  background: var(--accent-soft);
+}
+
+.meeting-by {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.meeting-by time {
+  color: var(--ink-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.meeting-hearing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 18px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
 }
 
 .meeting-who {
@@ -5125,11 +5295,8 @@ button.meeting-who:hover {
   min-height: 24px;
 }
 
-.meeting-turn.found {
-  margin: -8px -10px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--accent-soft);
+.meeting-turn.found p {
+  box-shadow: 0 0 0 2px var(--lit);
 }
 
 /* One under another: an excerpt is a line to read. */
@@ -5155,24 +5322,32 @@ button.meeting-who:hover {
 }
 
 .meeting-summary {
-  margin-top: 16px;
+  margin: 18px 0 20px;
   user-select: text;
+}
+
+.summary-body {
+  transition: opacity 400ms ease;
+}
+
+/* What will be replaced when the writing is done. */
+.summary-body.fading {
+  opacity: 0.55;
 }
 
 .meeting-tldr {
   margin: 0;
-  font-size: 15px;
-  line-height: 1.55;
+  font-size: 16px;
+  line-height: 1.6;
 }
 
 .meeting-summary section {
-  margin-top: 20px;
+  margin-top: 24px;
 }
 
 .meeting-summary h2 {
   margin: 0 0 6px;
-  font-size: 13px;
-  font-weight: 600;
+  font: 600 16px/1.35 var(--font-display);
 }
 
 .meeting-summary ul {
@@ -5182,17 +5357,69 @@ button.meeting-who:hover {
 }
 
 .meeting-summary li {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 16px;
   align-items: baseline;
-  padding: 7px 0;
-  border-top: 1px solid var(--line);
-  line-height: 1.5;
+  padding: 5px 0 5px 20px;
+  line-height: 1.55;
+}
+
+.meeting-summary li::before {
+  position: absolute;
+  top: 14px;
+  left: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink-faint);
+  content: "";
+}
+
+.meeting-summary .decided li::before {
+  background: var(--lit);
+}
+
+.meeting-summary .steps li::before {
+  background: var(--clay);
 }
 
 .meeting-summary li small {
   display: block;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.meeting-summary h2.comes,
+.meeting-summary li.comes {
+  animation: line-in 500ms var(--ease) var(--at, 0ms) backwards;
+}
+
+.writing-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 20px;
+  padding: 14px 16px;
+  border-radius: var(--card-r);
+  background:
+    linear-gradient(100deg, transparent 35%, color-mix(in srgb, var(--lit) 16%, transparent) 50%, transparent 65%) 0 0 / 300% 100%,
+    var(--sunken);
+  animation: light-run 2.4s linear infinite;
+}
+
+.writing-card > div {
+  display: grid;
+  gap: 2px;
+}
+
+.writing-card strong {
+  font-weight: 600;
+  animation: line-in 400ms var(--ease) backwards;
+}
+
+.writing-card small {
   color: var(--ink-soft);
   font-size: 12px;
 }
@@ -5230,11 +5457,17 @@ button.meeting-who:hover {
   font-size: 12px;
 }
 
+.meeting-make .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .meeting-commands {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
+  gap: 6px;
+  padding: 4px 16px 0;
 }
 
 .meeting-commands .chip:disabled {
@@ -5242,8 +5475,145 @@ button.meeting-who:hover {
   cursor: default;
 }
 
-.meeting-detect {
-  margin-top: 28px;
+.meeting-settings {
+  margin-top: 18px;
+  animation: line-in 300ms var(--ease) backwards;
+}
+
+.calendar-invite {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  margin-top: 18px;
+  padding: 12px 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--card-r);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 200ms ease, background 200ms ease;
+}
+
+.calendar-invite:hover {
+  border-color: var(--lit);
+  background: var(--accent-soft);
+}
+
+.calendar-invite svg {
+  flex: none;
+  color: var(--ink-soft);
+}
+
+.calendar-invite span {
+  display: grid;
+  gap: 2px;
+}
+
+.calendar-invite strong {
+  font-weight: 600;
+}
+
+.calendar-invite small {
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* The meetings of a day under its name, a line for each. */
+.meeting-day {
+  margin-top: 24px;
+}
+
+.meeting-day h2 {
+  margin: 0 0 6px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.meeting-day ul {
+  margin: 0 -12px;
+  padding: 0;
+  list-style: none;
+}
+
+.meeting-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 170ms ease;
+}
+
+.meeting-row:hover {
+  background: var(--sunken);
+}
+
+.meeting-tile {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.meeting-row-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.meeting-row-title,
+.meeting-row-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meeting-row-title {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.meeting-row-title.untitled {
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+.meeting-row-title.naming {
+  color: transparent;
+}
+
+.meeting-row-preview {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+.meeting-row-when {
+  display: grid;
+  gap: 2px;
+  justify-items: end;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.meeting-row-when span + span {
+  color: var(--ink-faint);
 }
 
 /* From the calendar: when, what and with whom, a meeting to a line. */
@@ -5387,28 +5757,72 @@ button.meeting-who:hover {
   color: var(--ink);
 }
 
+/* What to ask about a meeting: always at the bottom of its page, the answers open above it. */
+.ask-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  margin: auto -8px 0;
+  padding: 10px 0 16px;
+  background: linear-gradient(transparent, var(--page) 18px);
+}
+
+.ask-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: min(58vh, 480px);
+  margin-bottom: 8px;
+  padding: 10px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+  animation: sheet-in 260ms var(--ease) backwards;
+}
+
+.ask-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px 6px 16px;
+}
+
+.ask-head h2 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .questions {
-  margin-top: 16px;
+  min-height: 0;
+  padding: 4px 16px 8px;
+  overflow-y: auto;
 }
 
 .questions article {
   display: grid;
   gap: 8px;
-  margin-bottom: 20px;
+  margin-bottom: 18px;
   user-select: text;
 }
 
 .question {
   justify-self: end;
   max-width: 80%;
-  padding: 7px 12px;
-  border-radius: 14px;
+  padding: 7px 13px;
+  border-radius: 14px 14px 4px;
   background: var(--chosen);
 }
 
 .answer {
-  line-height: 1.55;
+  line-height: 1.6;
   white-space: pre-wrap;
+}
+
+.answer.thinking {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink-soft);
 }
 
 .answer-moments {
@@ -5425,23 +5839,146 @@ button.meeting-who:hover {
 
 .question-form {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
-}
-
-.question-form input {
-  flex: 1;
-  min-width: 0;
-  height: 32px;
-  padding: 0 12px;
+  padding: 5px 6px 5px 4px;
   border: 1px solid var(--line-strong);
   border-radius: var(--pill);
   background: var(--card);
+  box-shadow: var(--shadow-card);
+  transition: border-color 200ms ease;
+}
+
+.question-form:focus-within {
+  border-color: var(--lit);
+}
+
+.question-form input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
   color: var(--ink);
   font: inherit;
+  outline: none;
+}
+
+.ask-send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--green);
+  color: var(--on-green);
+  cursor: pointer;
+  transition: opacity 200ms ease, transform 150ms var(--ease);
+}
+
+.ask-send:active {
+  transform: scale(0.92);
+}
+
+.ask-send:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .question-note {
-  margin-top: 8px;
-  font-size: 12px;
+  margin: 8px 16px 0;
+  font-size: 11.5px;
+}
+
+/* ---- What has only just come -------------------------------------------------------------------- */
+
+/* A word clears up out of a blur. Nothing moves, so lines do not jump while they are read. */
+@keyframes word-in {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+  }
+}
+
+@keyframes line-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes light-run {
+  from {
+    background-position: 100% 0, 0 0;
+  }
+
+  to {
+    background-position: 0 0, 0 0;
+  }
+}
+
+@keyframes wave {
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.word {
+  animation: word-in 520ms ease-out var(--at, 0ms) backwards;
+}
+
+.waves {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+}
+
+.waves i {
+  width: 3px;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--lit);
+  transform: scaleY(0.28);
+  animation: wave 1s ease-in-out infinite;
+}
+
+.waves i:nth-child(2) {
+  animation-delay: 140ms;
+}
+
+.waves i:nth-child(3) {
+  animation-delay: 280ms;
+}
+
+.waves i:nth-child(4) {
+  animation-delay: 420ms;
+}
+
+.skeleton {
+  display: grid;
+  gap: 12px;
+}
+
+.skeleton i {
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(100deg, var(--sunken) 38%, var(--line-strong) 50%, var(--sunken) 62%) 0 0 / 300% 100%;
+  animation: light-run 1.8s linear var(--at, 0ms) infinite;
+}
+
+/* Without motion the bars stand still instead of flickering. */
+@media (prefers-reduced-motion: reduce) {
+  .waves i,
+  .skeleton i,
+  .writing-card,
+  .meeting-title.naming::placeholder,
+  .meeting-row-title.naming {
+    animation: none !important;
+  }
 }

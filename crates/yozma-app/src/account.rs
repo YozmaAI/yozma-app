@@ -368,6 +368,12 @@ impl CloudLink {
             .expect("the summary request panicked")
     }
 
+    /// The same for a name.
+    pub async fn title_meeting(&self, words: yozma_cloud::MeetingWords) -> Result<String, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.title_meeting(&words).await }).await.expect("the request for a name panicked")
+    }
+
     /// The same for a question about it.
     pub async fn ask_meeting(
         &self,

@@ -1,15 +1,16 @@
-import { Check, Copy } from "lucide-react";
+import { ArrowUp, Check, Copy, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { MEETING_COMMANDS, type Meeting, type MeetingAnswer, type MeetingCommand, copyText, meetingAsk } from "./api";
 import { clock } from "./files";
 import { useT } from "./i18n";
-import { COMMAND_NAMES, askProblem } from "./meetings";
+import { COMMAND_NAMES, answerKey, askProblem } from "./meetings";
+import { Reveal, type Seen, Waves, useFresh } from "./Reveal";
 import { useWork } from "./work";
 
 type Asked = Pick<MeetingAnswer, "question" | "command">;
 
 /** Asks and keeps: the answer is in the meeting by the time it is over. A command takes the question's place; without either: what was missed. */
-export function useAsk(id: number, onAnswered: () => void) {
+function useAsk(id: number, onAnswered: () => void) {
   const { doing, problem, run } = useWork(`ask-${id}`);
   const ask = (question: string, command: MeetingCommand | null = null) =>
     run(JSON.stringify({ question, command }), async () => {
@@ -19,99 +20,159 @@ export function useAsk(id: number, onAnswered: () => void) {
   return { asking: doing === null ? null : (JSON.parse(doing) as Asked), problem, ask };
 }
 
-/** Questions about one meeting and their answers, also while it goes on. */
-export function MeetingQuestions({ meeting, live, onPlans, onAnswered, onJump }: { meeting: Meeting; live: boolean; onPlans: () => void; onAnswered: () => void; onJump: (startMs: number) => void }) {
+/**
+ * Questions about one meeting and their answers, also while it goes on. The field is always at the
+ * bottom of the page; what was asked opens above it.
+ */
+export function MeetingQuestions({
+  meeting,
+  live,
+  open,
+  onOpen,
+  seen,
+  onPlans,
+  onAnswered,
+  onJump,
+}: {
+  meeting: Meeting;
+  live: boolean;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  seen: Seen;
+  onPlans: () => void;
+  onAnswered: () => void;
+  onJump: (startMs: number) => void;
+}) {
   const t = useT();
   const { asking, problem, ask } = useAsk(meeting.id, onAnswered);
   const [question, setQuestion] = useState("");
-  const end = useRef<HTMLFormElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
   const count = meeting.answers.length;
-  // The newest is at the bottom, by the field.
+  // The newest is at the bottom, by the field. An answer is read from its beginning.
   useEffect(() => {
-    // Newer browsers answer with a promise, which an effect must not return.
-    void end.current?.scrollIntoView({ block: "nearest" });
-  }, [count, asking === null]);
+    if (!open || !list.current) return;
+    if (asking !== null) list.current.scrollTop = list.current.scrollHeight;
+    else list.current.querySelector("article:last-of-type")?.scrollIntoView({ block: "nearest" });
+  }, [open, count, asking === null]);
+  if (meeting.turns.length === 0) return null;
 
-  const ready = meeting.turns.length > 0 && asking === null;
-  const send = () => {
-    const text = question.trim();
-    if (!ready || text === "") return;
-    setQuestion("");
-    void ask(text);
+  const ready = asking === null;
+  const send = (text: string, command: MeetingCommand | null = null) => {
+    if (!ready) return;
+    onOpen(true);
+    void ask(text, command);
   };
-  const said = ({ question, command }: Asked) => <p className="question">{command ? t(COMMAND_NAMES[command]) : question || t("kotib.missed")}</p>;
+  const close = () => {
+    onOpen(false);
+    field.current?.blur();
+  };
   const key = problem === null ? null : askProblem(problem);
+  const wanted = question.trim();
   return (
-    <div className="questions">
-      {count === 0 && asking === null && <p className="empty">{t(meeting.turns.length === 0 ? "kotib.askNoText" : "kotib.askEmpty")}</p>}
-      {meeting.answers.map((item, index) => (
-        <article key={index}>
-          {said(item)}
-          <p className="answer">{item.answer}</p>
-          <div className="answer-moments">
-              <CopyAnswer text={item.answer} />
-              {item.moments.map((startMs) => (
-                <button key={startMs} type="button" className="meeting-at" title={t("kotib.showInText")} onClick={() => onJump(startMs)}>
-                  {clock(Math.floor(startMs / 1000))}
+    <div className="ask-dock" onKeyDown={(event) => event.key === "Escape" && close()}>
+      {open && (
+        <div className="ask-panel">
+          <div className="ask-head">
+            <h2>{t("kotib.ask")}</h2>
+            <button type="button" className="icon-btn" aria-label={t("kotib.askClose")} title={t("kotib.askClose")} onClick={close}>
+              <X size={14} strokeWidth={1.6} />
+            </button>
+          </div>
+          <div className="questions" ref={list}>
+            {count === 0 && asking === null && <p className="muted">{t("kotib.askEmpty")}</p>}
+            {meeting.answers.map((item, index) => (
+              <Answer key={index} item={item} mark={answerKey(index)} seen={seen} onJump={onJump} />
+            ))}
+            {asking !== null && (
+              <article>
+                <Question {...asked(asking)} />
+                <p className="answer thinking" role="status">
+                  <Waves />
+                  {t("kotib.asking")}
+                </p>
+              </article>
+            )}
+            {key && (
+              <p className="inline-problem" role="alert">
+                {t(key)}
+                {(key === "kotib.askPlan" || key === "kotib.summaryQuota") && (
+                  <button type="button" className="btn soft" onClick={onPlans}>
+                    {t("kotib.plans")}
+                  </button>
+                )}
+              </p>
+            )}
+          </div>
+          {!live && (
+            <div className="meeting-commands" role="group" aria-label={t("kotib.commands")}>
+              {MEETING_COMMANDS.map((command) => (
+                <button key={command} type="button" className="chip" disabled={!ready} onClick={() => send("", command)}>
+                  {t(COMMAND_NAMES[command])}
                 </button>
               ))}
-          </div>
-        </article>
-      ))}
-      {asking !== null && (
-        <article>
-          {said(asking)}
-          <p className="answer muted" role="status">
-            {t("kotib.asking")}
-          </p>
-        </article>
-      )}
-      {key && (
-        <p className="inline-problem" role="alert">
-          {t(key)}
-          {(key === "kotib.askPlan" || key === "kotib.summaryQuota") && (
-            <button type="button" className="btn soft" onClick={onPlans}>
-              {t("kotib.plans")}
-            </button>
+            </div>
           )}
-        </p>
-      )}
-      {!live && (
-        <div className="meeting-commands" role="group" aria-label={t("kotib.commands")}>
-          {MEETING_COMMANDS.map((command) => (
-            <button key={command} type="button" className="chip" disabled={!ready} onClick={() => void ask("", command)}>
-              {t(COMMAND_NAMES[command])}
-            </button>
-          ))}
+          <p className="muted question-note">{t("kotib.askNote")}</p>
         </div>
       )}
       <form
         className="question-form"
-        ref={end}
         onSubmit={(event) => {
           event.preventDefault();
-          send();
+          if (!ready || wanted === "") return;
+          setQuestion("");
+          send(wanted);
         }}
       >
         <input
           type="text"
+          ref={field}
           value={question}
           maxLength={1000}
           placeholder={t("kotib.askHint")}
           aria-label={t("kotib.askHint")}
+          onFocus={() => onOpen(true)}
           onChange={(event) => setQuestion(event.target.value)}
         />
-        {live && (
-          <button type="button" className="btn" disabled={!ready} onClick={() => void ask("")}>
+        {live && wanted === "" && (
+          <button type="button" className="chip" disabled={!ready} onClick={() => send("")}>
             {t("kotib.missed")}
           </button>
         )}
-        <button type="submit" className="btn solid" disabled={!ready || question.trim() === ""}>
-          {t("kotib.askSend")}
+        <button type="submit" className="ask-send" aria-label={t("kotib.askSend")} title={t("kotib.askSend")} disabled={!ready || wanted === ""}>
+          <ArrowUp size={15} strokeWidth={2} />
         </button>
       </form>
-      <p className="muted question-note">{t("kotib.askNote")}</p>
     </div>
+  );
+}
+
+const asked = ({ question, command }: Asked): Asked => ({ question, command });
+
+function Question({ question, command }: Asked) {
+  const t = useT();
+  return <p className="question">{command ? t(COMMAND_NAMES[command]) : question || t("kotib.missed")}</p>;
+}
+
+function Answer({ item, mark, seen, onJump }: { item: MeetingAnswer; mark: string; seen: Seen; onJump: (startMs: number) => void }) {
+  const t = useT();
+  const fresh = useFresh(seen, mark);
+  return (
+    <article>
+      <Question {...asked(item)} />
+      <p className="answer">
+        <Reveal text={item.answer} fresh={fresh} />
+      </p>
+      <div className="answer-moments">
+        <CopyAnswer text={item.answer} />
+        {item.moments.map((startMs) => (
+          <button key={startMs} type="button" className="meeting-at" title={t("kotib.showInText")} onClick={() => onJump(startMs)}>
+            {clock(Math.floor(startMs / 1000))}
+          </button>
+        ))}
+      </div>
+    </article>
   );
 }
 

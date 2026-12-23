@@ -19,6 +19,7 @@ describe("blocksOf", () => {
     const blocks = blocksOf([said("you", 0, "Salom."), said("you", 3000, "Eshityapsizmi?"), said("them", 5000, "Ha."), said("them", 70_000, "Boshladik.")]);
     expect(blocks.map((block) => block.text)).toEqual(["Salom. Eshityapsizmi?", "Ha.", "Boshladik."]);
     expect(blocks[2]?.startMs).toBe(70_000);
+    expect(blocks[0]?.said.map((turn) => turn.startMs), "each sentence is there to come by itself").toEqual([0, 3000]);
   });
 
   it("starts anew when another of the others speaks, or it is not known who", () => {

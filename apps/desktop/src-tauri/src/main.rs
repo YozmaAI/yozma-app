@@ -21,8 +21,8 @@ use updates::Updates;
 use yozma_app::{
     Account, App, AppConfig, AudioChoice, CalendarNews, CalendarProblem, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError,
     FileInput, FileProgress, FileReadError, FoundIn, HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingFound, MeetingNews,
-    MeetingRow, MeetingTurn, OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError, SttChoice, TurnedOn, find,
-    forward_deep_link, opened_files,
+    MeetingRow, MeetingTurn, OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError, SttChoice, TITLE_SETTING,
+    TurnedOn, find, forward_deep_link, opened_files,
 };
 use yozma_core::Locale;
 use yozma_core::library::NoteMeta;
@@ -83,6 +83,8 @@ struct SettingsDto {
     kotib_remind: String,
     /// Whether a meeting is summed up as soon as it ends.
     kotib_summary: String,
+    /// Whether a meeting without a name gets one as it ends.
+    kotib_title: String,
     theme: String,
     mic_device: String,
     hotkey: String,
@@ -537,6 +539,8 @@ struct MeetingStateDto {
     only_mic: bool,
     /// A summary is being written for these.
     summarizing: Vec<i64>,
+    /// And a name for these.
+    naming: Vec<i64>,
 }
 
 #[derive(Serialize)]
@@ -587,6 +591,7 @@ fn meeting_state(app: State<'_, App>) -> MeetingStateDto {
         mic_problem: state.mic_problem.map(|code| code.as_str()),
         only_mic: state.only_mic,
         summarizing: app.being_summarized(),
+        naming: app.being_named(),
     }
 }
 
@@ -787,7 +792,19 @@ async fn meeting_summarize(handle: AppHandle, app: State<'_, App>, id: i64, temp
     done
 }
 
-/// A meeting has all its text: summed up at once, if the person wants that.
+/// Fails as `meeting_summarize` does. For a meeting without a name; one it has is left alone.
+#[tauri::command]
+async fn meeting_name(handle: AppHandle, app: State<'_, App>, id: i64) -> Result<(), &'static str> {
+    let locale = app.store().settings().locale;
+    let changed = || {
+        let _ = handle.emit(MEETINGS_CHANGED, ());
+    };
+    let done = app.name_meeting(id, locale, changed).await;
+    changed();
+    done
+}
+
+/// A meeting has all its text: summed up at once, if the person wants that, and named.
 fn sum_up_finished(handle: &AppHandle, id: i64) {
     let handle = handle.clone();
     tauri::async_runtime::spawn(async move {
@@ -796,7 +813,9 @@ fn sum_up_finished(handle: &AppHandle, id: i64) {
         let changed = || {
             let _ = handle.emit(MEETINGS_CHANGED, ());
         };
+        // A summary brings a name with it.
         app.summarize_finished(id, locale, changed).await;
+        app.name_finished(id, locale, changed).await;
         changed();
     });
 }
@@ -1502,6 +1521,7 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         theme: hub_setting_or(&app, "theme", "system"),
         kotib_detect: hub_setting_or(&app, call_card::SETTING, "on"),
         kotib_summary: hub_setting_or(&app, SUMMARY_SETTING, "off"),
+        kotib_title: hub_setting_or(&app, TITLE_SETTING, "on"),
         kotib_remind: hub_setting_or(&app, REMIND_SETTING, "on"),
         mic_device: hub_setting_or(&app, "mic_device", ""),
         hotkey: hub_setting_or(&app, "hotkey", yozma_win::hook::DEFAULT_HOTKEY),
@@ -1606,7 +1626,7 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "bar_position" => yozma_core::settings::BarPosition::parse(value).is_some(),
         "sounds" => matches!(value, "on" | "off"),
         "save_audio" => matches!(value, "on" | "off"),
-        "dictionary_learning" | call_card::SETTING | SUMMARY_SETTING | REMIND_SETTING => matches!(value, "on" | "off"),
+        "dictionary_learning" | call_card::SETTING | SUMMARY_SETTING | TITLE_SETTING | REMIND_SETTING => matches!(value, "on" | "off"),
         "script" => matches!(value, "latin" | "cyrillic"),
         "apostrophe" => matches!(value, "new" | "official" | "ascii"),
         "locale" => yozma_core::Locale::parse(value).is_some(),
@@ -2015,6 +2035,7 @@ fn main() {
             calendar_remove,
             calendar_join,
             meeting_summarize,
+            meeting_name,
             meeting_ask,
             meeting_delete,
             call_card::call_card,
@@ -2331,6 +2352,7 @@ mod tests {
         assert!(is_valid_setting("theme", "dark"));
         assert!(is_valid_setting("kotib_detect", "off"));
         assert!(is_valid_setting("kotib_summary", "on"));
+        assert!(is_valid_setting("kotib_title", "off"));
         assert!(is_valid_setting("kotib_remind", "off"));
         assert!(is_valid_setting("bar_position", "top"));
         assert!(!is_valid_setting("bar_position", "left"));

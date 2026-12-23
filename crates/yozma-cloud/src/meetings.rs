@@ -134,6 +134,17 @@ impl Cloud {
         crate::client::parse::<Answer>(&bytes).map(|answer| MeetingSummary { template: Some(template.into()), draft, ..answer.summary })
     }
 
+    /// A few words for what it was about. Not taken off the plan's meetings, so it needs few words itself.
+    pub async fn title_meeting(&self, words: &MeetingWords) -> Result<String, CloudError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            title: String,
+        }
+        let body = serde_json::to_string(words).expect("words are plain data");
+        let bytes = self.about_meeting(&words.id, "title", body, ANSWER_TIMEOUT).await?;
+        crate::client::parse::<Answer>(&bytes).map(|answer| answer.title)
+    }
+
     /// Also in the middle of a meeting. `earlier`, oldest first, is what the question may refer to.
     /// A `command` takes the question's place.
     pub async fn ask_meeting(

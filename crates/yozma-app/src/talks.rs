@@ -18,6 +18,9 @@ const MAX_NAME_CHARS: usize = 60;
 /// Less than this said is not worth a summary nobody asked for. Anarlog's limits.
 const MIN_WORDS: usize = 5;
 const MIN_CHARS: usize = 160;
+/// Of a long meeting a name needs how it began and how it ended. The backend takes 16 000.
+const NAME_FROM_START: usize = 8_000;
+const NAME_FROM_END: usize = 4_000;
 
 fn unkept(error: StoreError) -> &'static str {
     log::error!("meeting: {error}");
@@ -109,11 +112,59 @@ fn kept(meeting: &Meeting) -> Option<MeetingSummary> {
     serde_json::from_str(meeting.summary.as_deref()?).ok()
 }
 
-/// Whether a summary may be asked for without the person asking: enough was said, and there is none.
-pub fn worth_summing(meeting: &Meeting) -> bool {
+/// Whether enough was said for a model to be asked without the person asking.
+fn enough_said(meeting: &Meeting) -> bool {
     let said = |count: fn(&str) -> usize| meeting.turns.iter().map(|turn| count(&turn.text)).sum::<usize>();
     let (words, chars) = (said(|text| text.split_whitespace().count()), said(|text| text.chars().count()));
-    meeting.ended_at_ms.is_some() && meeting.summary.is_none() && words >= MIN_WORDS && chars >= MIN_CHARS
+    meeting.ended_at_ms.is_some() && words >= MIN_WORDS && chars >= MIN_CHARS
+}
+
+/// Whether to sum the meeting up without being asked.
+pub fn worth_summing(meeting: &Meeting) -> bool {
+    meeting.summary.is_none() && enough_said(meeting)
+}
+
+/// Whether to name it without being asked. A name from the calendar or typed by the person stays.
+pub fn worth_naming(meeting: &Meeting) -> bool {
+    meeting.title.is_empty() && enough_said(meeting)
+}
+
+/// How it began and how it ended, whole sentences, when all of it is longer than the two.
+fn both_ends(mut turns: Vec<SummaryTurn>) -> Vec<SummaryTurn> {
+    let fitting = |turns: &mut dyn Iterator<Item = &SummaryTurn>, mut room: usize| {
+        turns
+            .take_while(|turn| {
+                let left = room.checked_sub(turn.text.encode_utf16().count());
+                room = left.unwrap_or(0);
+                left.is_some()
+            })
+            .count()
+    };
+    let first = fitting(&mut turns.iter(), NAME_FROM_START);
+    let last = fitting(&mut turns[first..].iter().rev(), NAME_FROM_END);
+    turns.drain(first..turns.len() - last);
+    turns
+}
+
+/// Keeps a model's name for the meeting unless it got one while that was thought of.
+fn keep_name(store: &Store, id: i64, title: &str) -> Result<(), &'static str> {
+    if store.meeting(id).map_err(unkept)?.is_some_and(|meeting| meeting.title.is_empty()) {
+        store.set_meeting_title(id, title).map_err(unkept)?;
+    }
+    Ok(())
+}
+
+/// Asks for a name and keeps it.
+pub async fn name(store: &Store, link: &CloudLink, id: i64, locale: Locale) -> Result<(), &'static str> {
+    let meeting = with_words(store, id)?;
+    let ended = meeting.ended_at_ms.ok_or("not_ready")?;
+    let whole = words(&meeting, ended, locale);
+    let part = MeetingWords { notes: String::new(), turns: both_ends(whole.turns), ..whole };
+    if part.turns.is_empty() {
+        return Err("not_ready");
+    }
+    let title = link.title_meeting(part).await.map_err(refused)?;
+    keep_name(store, id, &shown(&title, locale, store.settings().apostrophe))
 }
 
 /// Asks for the summary and, while there is none to read, for a draft of it as well: `drafted` is
@@ -143,6 +194,7 @@ pub async fn summarize(
                     Ok(draft) => {
                         let draft = shown_summary(draft, locale, style);
                         store.save_meeting_summary(id, &serde_json::to_string(&draft).expect("a summary is plain data"), &[]).map_err(unkept)?;
+                        keep_name(store, id, &draft.title)?;
                         drafted();
                     }
                     Err(error) => log::info!("meeting: no draft: {error}"),
@@ -156,10 +208,7 @@ pub async fn summarize(
     let json = serde_json::to_string(&summary).expect("a summary is plain data");
     let done = store.save_meeting_summary(id, &json, &fixes).map_err(unkept)?;
     log::info!("meeting summary: kept, {done} of {} corrections made", fixes.len());
-    if meeting.title.is_empty() {
-        store.set_meeting_title(id, &summary.title).map_err(unkept)?;
-    }
-    Ok(())
+    keep_name(store, id, &summary.title)
 }
 
 /// A `command`, by its name, takes the question's place. Without either: what was missed.
@@ -249,5 +298,19 @@ mod tests {
         assert!(!worth_summing(&meeting(&[&"a".repeat(400)])));
         assert!(!worth_summing(&Meeting { ended_at_ms: None, ..meeting(&[long, long, long]) }));
         assert!(!worth_summing(&Meeting { summary: Some("{}".into()), ..meeting(&[long, long, long]) }));
+        assert!(worth_naming(&Meeting { summary: Some("{}".into()), ..meeting(&[long, long, long]) }));
+        assert!(!worth_naming(&Meeting { title: "Reja".into(), ..meeting(&[long, long, long]) }));
+    }
+
+    #[test]
+    fn a_name_is_asked_for_with_how_the_meeting_began_and_ended() {
+        let short = words(&meeting(&["bir", "ikki"]), 60_000, Locale::UzLatin).turns;
+        assert_eq!(both_ends(short.clone()), short);
+        let said: Vec<String> = (0..60).map(|n| format!("{n:02}{}", "a".repeat(498))).collect();
+        let said: Vec<&str> = said.iter().map(String::as_str).collect();
+        let kept = both_ends(words(&meeting(&said), 60_000, Locale::English).turns);
+        let numbers: Vec<&str> = kept.iter().map(|turn| &turn.text[..2]).collect();
+        assert_eq!((numbers.len(), numbers[0], numbers[15], numbers[16], numbers[23]), (24, "00", "15", "52", "59"));
+        assert!(both_ends(words(&meeting(&[&"a".repeat(9_000)]), 60_000, Locale::English).turns).is_empty());
     }
 }

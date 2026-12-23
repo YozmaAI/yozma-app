@@ -374,7 +374,10 @@ type LibraryListener = Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>
 /// a meeting leaves the computer only when they want it to.
 pub const SUMMARY_SETTING: &str = "kotib_summary";
 
-/// A summary being written, until dropped.
+/// Whether a meeting without a name gets one as it ends. On unless turned off.
+pub const TITLE_SETTING: &str = "kotib_title";
+
+/// A summary or a name being written, until dropped.
 struct Writing<'a>(&'a Mutex<Vec<i64>>, i64);
 
 impl<'a> Writing<'a> {
@@ -405,6 +408,8 @@ pub struct App {
     calendars: Calendars,
     /// The meetings a summary is being written for.
     writing: Mutex<Vec<i64>>,
+    /// The meetings a name is being thought of for.
+    naming: Mutex<Vec<i64>>,
     mic_choice: MicChoice,
     open_hub: HubOpener,
     /// Told when the account brought words, snippets, notes, transforms or settings.
@@ -532,6 +537,7 @@ impl App {
             meetings,
             calendars,
             writing: Mutex::default(),
+            naming: Mutex::default(),
             mic_choice,
             open_hub,
             library_pulled,
@@ -589,11 +595,45 @@ impl App {
             return;
         }
         let worth = self.store.meeting(id).ok().flatten().is_some_and(|meeting| talks::worth_summing(&meeting));
-        let Some(link) = self.signed_in().ok().filter(|_| worth) else { return };
-        let allowed = link.account().await.is_ok_and(|account| account.entitlements.is_some_and(|plan| plan.features.kotib));
-        if allowed && let Err(code) = self.summarize_meeting(id, "general", locale, news).await {
+        if worth
+            && self.has_kotib().await
+            && let Err(code) = self.summarize_meeting(id, "general", locale, news).await
+        {
             log::info!("meeting: not summed up by itself: {code}");
         }
+    }
+
+    /// Asks for a name for a meeting that has none and keeps it. Fails as `summarize_meeting` does.
+    pub async fn name_meeting(&self, id: i64, locale: yozma_core::Locale, news: impl Fn()) -> Result<(), &'static str> {
+        let link = self.signed_in()?;
+        let Some(_naming) = Writing::begin(&self.naming, id) else { return Ok(()) };
+        news();
+        talks::name(&self.store, link, id, locale).await
+    }
+
+    /// The same for a meeting that has just ended, unless the person turned that off.
+    pub async fn name_finished(&self, id: i64, locale: yozma_core::Locale, news: impl Fn()) {
+        if self.store.hub_setting(TITLE_SETTING).is_ok_and(|value| value.as_deref() == Some("off")) {
+            return;
+        }
+        let worth = self.store.meeting(id).ok().flatten().is_some_and(|meeting| talks::worth_naming(&meeting));
+        if worth
+            && self.has_kotib().await
+            && let Err(code) = self.name_meeting(id, locale, news).await
+        {
+            log::info!("meeting: not named by itself: {code}");
+        }
+    }
+
+    /// Whether the plan of whoever is signed in has summaries. Asked before any text is sent unasked.
+    async fn has_kotib(&self) -> bool {
+        let Ok(link) = self.signed_in() else { return false };
+        link.account().await.is_ok_and(|account| account.entitlements.is_some_and(|plan| plan.features.kotib))
+    }
+
+    /// The meetings a name is being thought of for.
+    pub fn being_named(&self) -> Vec<i64> {
+        self.naming.lock().unwrap().clone()
     }
 
     /// The meetings a summary is being written for.

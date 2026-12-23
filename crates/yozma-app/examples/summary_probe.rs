@@ -30,6 +30,9 @@ fn main() {
     println!("while it is on: {:?}", runtime.block_on(talks::summarize(&store, &link, id, "general", Locale::UzLatin, drafted)));
     println!("what I missed:  {:?}", runtime.block_on(talks::ask(&store, &link, id, "", None, Locale::UzLatin)));
     store.end_meeting(id).unwrap();
+    store.set_meeting_title(id, "").unwrap();
+    println!("a name:         {:?}", runtime.block_on(talks::name(&store, &link, id, Locale::UzLatin)));
+    println!("                {:?}", store.meeting(id).unwrap().unwrap().title);
     println!("after it:       {:?}", runtime.block_on(talks::summarize(&store, &link, id, "sales", Locale::UzLatin, drafted)));
     println!(
         "a question:     {:?}",

@@ -349,6 +349,8 @@ export function App() {
                 onDetect={(on) => void choose("kotib_detect", on ? "on" : "off")}
                 auto={current.kotib_summary === "on"}
                 onAuto={(on) => void choose("kotib_summary", on ? "on" : "off")}
+                naming={current.kotib_title === "on"}
+                onNaming={(on) => void choose("kotib_title", on ? "on" : "off")}
                 remind={current.kotib_remind === "on"}
                 onRemind={(on) => void choose("kotib_remind", on ? "on" : "off")}
                 opened={openedMeeting}

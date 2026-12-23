@@ -9,6 +9,8 @@ export interface SpokenBlock {
   person: number | null;
   startMs: number;
   text: string;
+  /** The sentences of it, each as it came. */
+  said: MeetingTurn[];
 }
 
 /** After this long a quiet, the same speaker's words start anew, with their own time. */
@@ -26,8 +28,10 @@ export function blocksOf(turns: readonly MeetingTurn[]): SpokenBlock[] {
   for (const turn of turns) {
     const last = blocks[blocks.length - 1];
     const person = turn.person ?? null;
-    if (last && last.side === turn.side && last.person === person && turn.startMs - last.startMs < NEW_BLOCK_MS) last.text += ` ${turn.text}`;
-    else blocks.push({ side: turn.side, person, startMs: turn.startMs, text: turn.text });
+    if (last && last.side === turn.side && last.person === person && turn.startMs - last.startMs < NEW_BLOCK_MS) {
+      last.text += ` ${turn.text}`;
+      last.said.push(turn);
+    } else blocks.push({ side: turn.side, person, startMs: turn.startMs, text: turn.text, said: [turn] });
   }
   return blocks;
 }
@@ -131,6 +135,9 @@ export const COMMAND_NAMES: Record<MeetingCommand, MessageKey> = {
   outline: "kotib.writeOutline",
 };
 
+/** Tells one answer of a meeting from the others: they only ever get more. */
+export const answerKey = (index: number) => `answer-${index}`;
+
 /** Who does it and by when, as far as the meeting said. */
 export const stepNote = (step: MeetingSummary["nextSteps"][number]) => [step.owner, step.due].filter((part) => part?.trim()).join(", ");
 
@@ -170,6 +177,14 @@ const ASK_PROBLEMS: Record<string, MessageKey> = {
   signed_out: "kotib.askSignedOut",
   not_ready: "kotib.askNoText",
 };
+const NAME_PROBLEMS: Record<string, MessageKey> = {
+  plan: "kotib.namePlan",
+  limit: "kotib.askLimit",
+  offline: "kotib.summaryOffline",
+  signed_out: "kotib.nameSignedOut",
+  not_ready: "kotib.askNoText",
+};
+export const nameProblem = (code: unknown): MessageKey => NAME_PROBLEMS[String(code)] ?? "kotib.nameFailed";
 export const askProblem = (code: unknown): MessageKey => ASK_PROBLEMS[String(code)] ?? "kotib.askFailed";
 export const summaryProblem = (code: unknown): MessageKey => SUMMARY_PROBLEMS[String(code)] ?? "kotib.summaryFailed";
 

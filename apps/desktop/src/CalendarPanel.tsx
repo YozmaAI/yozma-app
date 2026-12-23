@@ -160,7 +160,7 @@ function LinkRow({ link, onRemoved }: { link: CalendarLink; onRemoved: () => voi
 const GOOGLE_STEPS = ["calendar.google1", "calendar.google2", "calendar.google3", "calendar.google4"] as const;
 
 /** Where to find the link, and a field for it. The link opens the whole calendar, so nothing but the app gets it. */
-function ConnectDialog({ onAdded, onClose }: { onAdded: () => void; onClose: () => void }) {
+export function ConnectDialog({ onAdded, onClose }: { onAdded: () => void; onClose: () => void }) {
   const t = useT();
   const [link, setLink] = useState("");
   const [busy, setBusy] = useState(false);
