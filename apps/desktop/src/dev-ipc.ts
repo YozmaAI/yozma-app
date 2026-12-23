@@ -13,11 +13,13 @@
 //   http://localhost:1420/?page=dictionary&words   with some of one's own words
 //   http://localhost:1420/?page=dictionary&words&dictfull&waiting   full, with learned words waiting for room
 //   http://localhost:1420/?page=kotib&people=3&meeting=1   a meeting with the others told apart by voice
+//   http://localhost:1420/?page=kotib&calendar=2   two calendars with their meetings (=5 for as many as can be)
+//   http://localhost:1420/?card=call&soon   the card before a meeting (&nolink without a link; &title for a call that has a name)
 //   http://localhost:1420/?invite           the invite window, as on a first visit (&trial for the Plus week)
 
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { withMerged, withName } from "./meetings";
-import type { Account, AuthState, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
+import type { Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
 
 const query = new URLSearchParams(location.search);
 const now = Date.now();
@@ -66,6 +68,7 @@ const state: Settings = {
   live_text: "on",
   kotib_detect: "on",
   kotib_summary: "off",
+  kotib_remind: "on",
   speech_engine: "device",
   on_device: query.has("ondevice"),
 };
@@ -244,7 +247,7 @@ let meetingItems: Meeting[] =
             { side: "them", startMs: 16_000, text: "Sinovga neça kun kerak?" },
             { side: "you", startMs: 19_000, text: "Ikki kun. Juma kuni natijani yuboraman." },
           ],
-          people: [], summary: null, answers: [],
+          people: [], guests: [], summary: null, answers: [],
         },
       ];
 // `?people=3` has that many others told apart, the first of them named; `&meeting=1` opens it.
@@ -274,10 +277,39 @@ if (others > 0) {
       endedAt: now - 3 * 3600 * 1000 + 1_200_000,
       turns: [...turns, own, unknown].sort((one, other) => one.startMs - other.startMs),
       people: [{ person: 1, name: "Zarina" }],
+      guests: ["Zarina", "Aziz Karimov", "Dilnoza Raşidova", "Şerzod"],
       summary: null, answers: [],
     },
   ];
 }
+// `?calendar=2` has two connected; without it none is, and one can be. A link with "bad", "offline",
+// "gone" or "page" in it fails that way.
+const HOUR = 3_600_000;
+const calendarHosts = ["calendar.google.com", "outlook.live.com", "calendar.yandex.ru"];
+const calendarNames = ["Iş", "", "Oila", "Dars", "Loyiha"];
+let calendars: CalendarLink[] = Array.from({ length: Number(query.get("calendar")) || 0 }, (_, index) => ({
+  id: index + 1,
+  name: calendarNames[index] ?? "",
+  host: calendarHosts[index % calendarHosts.length] ?? "",
+  problem: index === 1 ? "gone" : null,
+}));
+const inCalendar = (id: string, title: string, startAt: number, minutes: number, canJoin: boolean, guests: string[] = []): CalendarEvent => ({
+  id,
+  title,
+  startAt,
+  endAt: startAt + minutes * 60_000,
+  canJoin,
+  guests,
+});
+const halfHour = Math.floor(now / (HOUR / 2)) * (HOUR / 2);
+const calendarEvents = [
+  inCalendar("1", "Jamoa yiğilişi", halfHour, 45, true, ["Zarina", "Aziz", "Dilnoza", "Şerzod", "Malika"]),
+  inCalendar("2", "", halfHour + 2 * HOUR, 30, false),
+  inCalendar("3", "Yangi versiya: dizayn, sinov va çiqariş kunini mijoz bilan birga kelişib oliş", halfHour + 24 * HOUR, 60, true, ["Aziz Karimov", "Dilnoza Raşidova"]),
+  inCalendar("4", "Zarina bilan suhbat", halfHour + 27 * HOUR, 30, true, ["Zarina"]),
+  inCalendar("5", "Konferensiya", halfHour + 72 * HOUR, 26 * 60, false, ["Aziz", "Malika", "Olim"]),
+  inCalendar("6", "Oylik hisobot", halfHour + 98 * HOUR, 60, true),
+];
 let meetingLive: number | null = null;
 // `?meetings=long` is in the middle of a long one.
 if (query.get("meetings") === "long") {
@@ -286,7 +318,7 @@ if (query.get("meetings") === "long") {
     startMs: index * 9000,
     text: "Bu uzoq uçraşuvning yana bir gapi, matn ekranga siğmay qolişi uçun yozilgan.",
   }));
-  meetingItems = [{ id: 1, title: "Uzoq uçraşuv", notes: "", startedAt: now - 540_000, endedAt: null, turns, people: [], summary: null, answers: [] }];
+  meetingItems = [{ id: 1, title: "Uzoq uçraşuv", notes: "", startedAt: now - 540_000, endedAt: null, turns, people: [], guests: [], summary: null, answers: [] }];
   meetingLive = 1;
 }
 // `?opened` has a voice message waiting, as if opened with Yozma from Telegram Desktop's folder.
@@ -449,7 +481,9 @@ mockIPC((command, args) => {
       };
     }
     case "call_card":
-      return query.get("card") === "call" ? { kind: query.has("over") ? "over" : "began", app: query.has("over") ? null : "Google Chrome" } : null;
+      if (query.get("card") !== "call") return null;
+      if (query.has("soon")) return { kind: "soon", app: null, title: query.get("title") ?? "Jamoa yiğilişi", canJoin: !query.has("nolink") };
+      return { kind: query.has("over") ? "over" : "began", app: query.has("over") ? null : "Google Chrome", title: query.get("title") || null, canJoin: false };
     case "call_card_accept":
       if (query.has("fail")) throw query.get("fail");
       return undefined;
@@ -574,7 +608,7 @@ mockIPC((command, args) => {
       return { available: true, recording: meetingLive, finishing: null, micProblem: null, onlyMic: false, summarizing: [] };
     case "meeting_start": {
       const id = meetingItems.length + 1;
-      meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [], people: [], summary: null, answers: [] }, ...meetingItems];
+      meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [], people: [], guests: [], summary: null, answers: [] }, ...meetingItems];
       meetingLive = id;
       return id;
     }
@@ -583,7 +617,7 @@ mockIPC((command, args) => {
       meetingLive = null;
       return undefined;
     case "meetings":
-      return meetingItems.map(({ turns, notes: _, summary: __, answers: ___, people: ____, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
+      return meetingItems.map(({ turns, notes: _, summary: __, answers: ___, people: ____, guests: _____, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
     case "meetings_find": {
       // The app finds every spelling; here only what is typed as it is written.
       const wanted = String((args as { typed: string }).typed).toLowerCase();
@@ -661,6 +695,26 @@ mockIPC((command, args) => {
         }, 1200),
       );
     }
+    case "calendar_state":
+      return { links: calendars, events: calendars.length > 0 ? calendarEvents : [], reading: false };
+    case "calendar_add": {
+      const { link } = args as { link: string };
+      const fails = { bad: "bad_link", offline: "offline", gone: "gone", page: "not_calendar" };
+      const failed = Object.entries(fails).find(([word]) => link.includes(word))?.[1];
+      return new Promise((done, fail) =>
+        setTimeout(() => {
+          if (failed) return fail(failed);
+          calendars = [...calendars, { id: Math.max(0, ...calendars.map((one) => one.id)) + 1, name: "Yangi kalendar", host: "calendar.google.com", problem: null }];
+          done(undefined);
+        }, 1200),
+      );
+    }
+    case "calendar_remove":
+      calendars = calendars.filter((one) => one.id !== (args as { id: number }).id);
+      return undefined;
+    case "calendar_join":
+      if (query.has("fail")) throw query.get("fail");
+      return undefined;
     case "meeting_delete":
       meetingItems = meetingItems.filter((item) => item.id !== (args as { id: number }).id);
       return undefined;

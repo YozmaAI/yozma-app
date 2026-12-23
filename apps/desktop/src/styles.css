@@ -5246,6 +5246,90 @@ button.meeting-who:hover {
   margin-top: 28px;
 }
 
+/* From the calendar: when, what and with whom, a meeting to a line. */
+.upcoming {
+  margin-top: 18px;
+}
+
+.upcoming-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.upcoming-head h2 {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.upcoming .group {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.upcoming .group-row {
+  min-height: 50px;
+  padding: 9px 0;
+}
+
+.upcoming-when {
+  display: flex;
+  flex: 0 0 138px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-row .upcoming-when {
+  margin-top: 0;
+}
+
+.upcoming-what {
+  flex: 1;
+  min-width: 0;
+}
+
+.upcoming-what h3,
+.upcoming-what p,
+.calendar-link h3 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calendar-link {
+  min-width: 0;
+}
+
+.group-row .calendar-link .inline-problem {
+  color: var(--danger);
+}
+
+.calendar-dialog h3 {
+  margin-top: 14px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.calendar-dialog ol {
+  margin: 4px 0 0;
+  padding-left: 20px;
+  line-height: 1.5;
+}
+
+.calendar-dialog h3 + p {
+  margin-top: 4px;
+  line-height: 1.5;
+}
+
+.calendar-dialog .inline-problem {
+  margin-top: 8px;
+}
+
 .call-card {
   display: flex;
   align-items: center;
@@ -5265,7 +5349,10 @@ button.meeting-who:hover {
 }
 
 .call-card strong {
+  overflow: hidden;
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .call-card p {

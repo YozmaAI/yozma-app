@@ -5,6 +5,7 @@
 //! and its text being inserted, and a disk flush must not be felt there.
 
 mod audio_files;
+mod calendars;
 mod file_history;
 mod history_sync;
 mod learning;
@@ -13,6 +14,7 @@ mod meetings;
 pub mod reminders;
 mod seal;
 
+pub use calendars::CalendarLink;
 pub use file_history::FileTranscriptRow;
 pub use learning::{LEARNING_SETTING, LearnedWord, Observed};
 pub use meetings::{Meeting, MeetingFix, MeetingPerson, MeetingRow, MeetingSide, MeetingTurn};
@@ -383,6 +385,7 @@ const MIGRATIONS: &[&str] = &[
     meetings::SUMMARY_MIGRATION,
     meetings::ANSWER_MIGRATION,
     meetings::PEOPLE_MIGRATION,
+    calendars::MIGRATION,
 ];
 
 pub fn now_ms() -> u64 {

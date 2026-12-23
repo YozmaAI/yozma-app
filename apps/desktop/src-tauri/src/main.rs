@@ -19,9 +19,10 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWin
 use tauri_plugin_notification::NotificationExt;
 use updates::Updates;
 use yozma_app::{
-    Account, App, AppConfig, AudioChoice, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError, FileInput, FileProgress,
-    FileReadError, FoundIn, HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingFound, MeetingNews, MeetingRow, MeetingTurn,
-    OPEN_HUB_LINK, Provider, Referral, SUMMARY_SETTING, StartError, SttChoice, TurnedOn, find, forward_deep_link, opened_files,
+    Account, App, AppConfig, AudioChoice, CalendarNews, CalendarProblem, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError,
+    FileInput, FileProgress, FileReadError, FoundIn, HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingFound, MeetingNews,
+    MeetingRow, MeetingTurn, OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError, SttChoice, TurnedOn, find,
+    forward_deep_link, opened_files,
 };
 use yozma_core::Locale;
 use yozma_core::library::NoteMeta;
@@ -78,6 +79,8 @@ struct SettingsDto {
     /// Learning a word when someone fixes a dictation in the field right after it.
     dictionary_learning: String,
     kotib_detect: String,
+    /// Whether a meeting in the calendar is reminded of.
+    kotib_remind: String,
     /// Whether a meeting is summed up as soon as it ends.
     kotib_summary: String,
     theme: String,
@@ -499,6 +502,7 @@ const MEETINGS_LIMIT: u32 = 500;
 /// Said to the Hub with each sentence of the meeting under way, and when one begins or ends.
 const MEETING_SAID: &str = "meeting-said";
 const MEETINGS_CHANGED: &str = "meetings-changed";
+const CALENDAR_CHANGED: &str = "calendar-changed";
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -562,6 +566,8 @@ struct MeetingDto {
     turns: Vec<MeetingTurnDto>,
     /// Those who were given a name.
     people: Vec<MeetingPersonDto>,
+    /// Names of those the calendar says were invited.
+    guests: Vec<String>,
     summary: Option<serde_json::Value>,
     answers: Vec<serde_json::Value>,
 }
@@ -657,6 +663,7 @@ fn meeting(app: State<'_, App>, id: i64) -> Result<Option<MeetingDto>, String> {
         ended_at: meeting.ended_at_ms,
         turns: meeting.turns.into_iter().map(MeetingTurnDto::from).collect(),
         people: meeting.people.into_iter().map(|one| MeetingPersonDto { person: one.person, name: one.name }).collect(),
+        guests: meeting.guests.and_then(|guests| serde_json::from_str(&guests).ok()).unwrap_or_default(),
         answers: meeting.answers.iter().filter_map(|said| serde_json::from_str(said).ok()).collect(),
         summary: meeting.summary.and_then(|summary| serde_json::from_str(&summary).ok()),
     }))
@@ -670,6 +677,84 @@ fn meeting_set_title(app: State<'_, App>, id: i64, title: String) -> Result<(), 
 #[tauri::command]
 fn meeting_set_notes(app: State<'_, App>, id: i64, notes: String) -> Result<(), String> {
     app.store().set_meeting_notes(id, &notes).map_err(describe)
+}
+
+#[derive(Serialize)]
+struct CalendarLinkDto {
+    id: i64,
+    name: String,
+    host: String,
+    /// `offline`, `gone` or `not_calendar`.
+    problem: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CalendarEventDto {
+    id: String,
+    title: String,
+    start_at: u64,
+    end_at: u64,
+    can_join: bool,
+    guests: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct CalendarStateDto {
+    links: Vec<CalendarLinkDto>,
+    events: Vec<CalendarEventDto>,
+    reading: bool,
+}
+
+/// The calendars Kotib reads, and the meetings of the week ahead in them.
+#[tauri::command(async)]
+fn calendar_state(app: State<'_, App>) -> CalendarStateDto {
+    let state = app.calendars().state();
+    let link = |row: yozma_app::CalendarRow| CalendarLinkDto {
+        id: row.id,
+        name: row.name,
+        host: row.host,
+        problem: row.problem.map(CalendarProblem::as_str),
+    };
+    CalendarStateDto {
+        links: state.links.into_iter().map(link).collect(),
+        events: state
+            .events
+            .into_iter()
+            .filter(|event| event.meeting)
+            .map(|event| CalendarEventDto {
+                can_join: event.join_url.is_some(),
+                id: event.id,
+                title: event.title,
+                start_at: event.start_ms,
+                end_at: event.end_ms,
+                guests: event.guests,
+            })
+            .collect(),
+        reading: state.reading,
+    }
+}
+
+/// Fails with bad_link, offline, gone, not_calendar, full, known or failed.
+#[tauri::command]
+async fn calendar_add(handle: AppHandle, app: State<'_, App>, link: String) -> Result<(), &'static str> {
+    app.calendars().add(&link).await.map_err(CalendarProblem::as_str)?;
+    let _ = handle.emit(CALENDAR_CHANGED, ());
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn calendar_remove(handle: AppHandle, app: State<'_, App>, id: i64) {
+    app.calendars().remove(id);
+    let _ = handle.emit(CALENDAR_CHANGED, ());
+}
+
+/// Opens the link of a meeting in the calendar, by its id there: the page never gives an address.
+#[tauri::command(async)]
+fn calendar_join(app: State<'_, App>, id: String) {
+    if let Some(url) = app.calendars().join_url(&id) {
+        yozma_win::system::open_uri(&url);
+    }
 }
 
 /// Names one of the others in everything they said. An empty name takes the name away.
@@ -1417,6 +1502,7 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         theme: hub_setting_or(&app, "theme", "system"),
         kotib_detect: hub_setting_or(&app, call_card::SETTING, "on"),
         kotib_summary: hub_setting_or(&app, SUMMARY_SETTING, "off"),
+        kotib_remind: hub_setting_or(&app, REMIND_SETTING, "on"),
         mic_device: hub_setting_or(&app, "mic_device", ""),
         hotkey: hub_setting_or(&app, "hotkey", yozma_win::hook::DEFAULT_HOTKEY),
         launch_at_login: hub_setting_or(&app, "launch_at_login", "off"),
@@ -1520,7 +1606,7 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "bar_position" => yozma_core::settings::BarPosition::parse(value).is_some(),
         "sounds" => matches!(value, "on" | "off"),
         "save_audio" => matches!(value, "on" | "off"),
-        "dictionary_learning" | call_card::SETTING | SUMMARY_SETTING => matches!(value, "on" | "off"),
+        "dictionary_learning" | call_card::SETTING | SUMMARY_SETTING | REMIND_SETTING => matches!(value, "on" | "off"),
         "script" => matches!(value, "latin" | "cyrillic"),
         "apostrophe" => matches!(value, "new" | "official" | "ascii"),
         "locale" => yozma_core::Locale::parse(value).is_some(),
@@ -1912,6 +1998,10 @@ fn main() {
             meeting_set_notes,
             meeting_person_name,
             meeting_people_merge,
+            calendar_state,
+            calendar_add,
+            calendar_remove,
+            calendar_join,
             meeting_summarize,
             meeting_ask,
             meeting_delete,
@@ -2062,6 +2152,13 @@ fn main() {
             if kotib_shown() && core.meetings().state().available {
                 let for_card = app.handle().clone();
                 core.meetings().watch_calls(move |news| call_card::tell(&for_card, news));
+                let for_card = app.handle().clone();
+                core.calendars().watch(move |news| {
+                    if news == CalendarNews::Changed {
+                        let _ = for_card.emit(CALENDAR_CHANGED, ());
+                    }
+                    call_card::tell_of_meeting(&for_card, news);
+                });
             }
             // A fix taught the dictionary a word: the Hub says so, with Undo, if it is open.
             let for_hub = app.handle().clone();
@@ -2222,6 +2319,7 @@ mod tests {
         assert!(is_valid_setting("theme", "dark"));
         assert!(is_valid_setting("kotib_detect", "off"));
         assert!(is_valid_setting("kotib_summary", "on"));
+        assert!(is_valid_setting("kotib_remind", "off"));
         assert!(is_valid_setting("bar_position", "top"));
         assert!(!is_valid_setting("bar_position", "left"));
         assert!(is_valid_setting("sounds", "off"));

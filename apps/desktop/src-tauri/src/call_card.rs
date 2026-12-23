@@ -1,11 +1,11 @@
-//! A small card in the corner of the screen: a call has begun, shall Kotib write it down, or it is
-//! over and written down. It never takes the keyboard from the call.
+//! A small card in the corner of the screen: a meeting is about to begin, a call has begun, shall
+//! Kotib write it down, or it is over and written down. It never takes the keyboard from the call.
 
 use crate::{MeetingToOpen, open_hub};
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder};
-use yozma_app::{App, CallNews, MeetingError};
+use yozma_app::{App, CalendarNews, CallNews, MeetingError};
 
 const LABEL: &str = "call";
 const SIZE: LogicalSize<f64> = LogicalSize { width: 372.0, height: 72.0 };
@@ -15,8 +15,20 @@ pub const SETTING: &str = "kotib_detect";
 
 #[derive(Debug, Clone)]
 enum Card {
-    Began { app: String },
-    Over { meeting: i64 },
+    /// `title` is what the calendar calls it, if it knows.
+    Began {
+        app: String,
+        title: Option<String>,
+    },
+    Over {
+        meeting: i64,
+    },
+    /// A meeting of the calendar, by its id there.
+    Soon {
+        event: String,
+        title: String,
+        can_join: bool,
+    },
 }
 
 #[derive(Default)]
@@ -25,9 +37,11 @@ pub struct CallCard(Mutex<Option<Card>>);
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallCardDto {
-    /// `began` or `over`.
+    /// `began`, `over` or `soon`.
     kind: &'static str,
     app: Option<String>,
+    title: Option<String>,
+    can_join: bool,
 }
 
 /// On the watching thread.
@@ -39,7 +53,8 @@ pub fn tell(handle: &AppHandle, news: CallNews) {
             if core.store().hub_setting(SETTING).ok().flatten().as_deref() == Some("off") {
                 return;
             }
-            Card::Began { app: app.name }
+            let title = core.calendars().now().map(|event| event.title).filter(|title| !title.is_empty());
+            Card::Began { app: app.name, title }
         }
         CallNews::Over(meeting) => Card::Over { meeting },
         CallNews::Gone => {
@@ -50,7 +65,30 @@ pub fn tell(handle: &AppHandle, news: CallNews) {
             return;
         }
     };
-    *shown.0.lock().unwrap() = Some(card);
+    put(handle, card);
+}
+
+/// On the calendar's thread.
+pub fn tell_of_meeting(handle: &AppHandle, news: CalendarNews) {
+    let shown = handle.state::<CallCard>();
+    match news {
+        CalendarNews::Soon(event) => {
+            // A call that has begun is asked about first: it may be this very meeting.
+            if shown.0.lock().unwrap().as_ref().is_none_or(|card| matches!(card, Card::Soon { .. })) {
+                put(handle, Card::Soon { can_join: event.join_url.is_some(), event: event.id, title: event.title });
+            }
+        }
+        CalendarNews::Passed => {
+            if matches!(*shown.0.lock().unwrap(), Some(Card::Soon { .. })) {
+                hide(handle);
+            }
+        }
+        CalendarNews::Changed => {}
+    }
+}
+
+fn put(handle: &AppHandle, card: Card) {
+    *handle.state::<CallCard>().0.lock().unwrap() = Some(card);
     let for_main = handle.clone();
     let _ = handle.run_on_main_thread(move || show(&for_main));
 }
@@ -105,18 +143,27 @@ fn hide(handle: &AppHandle) {
 #[tauri::command]
 pub fn call_card(card: State<'_, CallCard>) -> Option<CallCardDto> {
     card.0.lock().unwrap().as_ref().map(|card| match card {
-        Card::Began { app } => CallCardDto { kind: "began", app: Some(app.clone()) },
-        Card::Over { .. } => CallCardDto { kind: "over", app: None },
+        Card::Began { app, title } => CallCardDto { kind: "began", app: Some(app.clone()), title: title.clone(), can_join: false },
+        Card::Over { .. } => CallCardDto { kind: "over", app: None, title: None, can_join: false },
+        Card::Soon { title, can_join, .. } => CallCardDto { kind: "soon", app: None, title: Some(title.clone()), can_join: *can_join },
     })
 }
 
-/// Records the call, or opens what was written down. Fails as `meeting_start` does.
+/// Records the call, opens what was written down, or opens the meeting's link. Fails as
+/// `meeting_start` does.
 #[tauri::command(async)]
 pub fn call_card_accept(handle: AppHandle, app: State<'_, App>, card: State<'_, CallCard>) -> Result<(), &'static str> {
     let said = card.0.lock().unwrap().clone();
     let id = match said {
         Some(Card::Began { .. }) => app.meetings().start().map_err(MeetingError::as_str)?,
         Some(Card::Over { meeting }) => meeting,
+        Some(Card::Soon { event, .. }) => {
+            if let Some(url) = app.calendars().join_url(&event) {
+                yozma_win::system::open_uri(&url);
+            }
+            hide(&handle);
+            return Ok(());
+        }
         None => return Ok(()),
     };
     handle.state::<MeetingToOpen>().0.set(id);

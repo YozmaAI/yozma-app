@@ -2,6 +2,7 @@
 //! runner both start this, so everything here can be exercised without a WebView.
 
 mod account;
+mod calendar;
 mod calls;
 mod crash;
 mod deeplink;
@@ -31,6 +32,7 @@ use yozma_core::ports::{AudioSource, Notice, PlanLimits, Rewriter, SessionStore,
 use yozma_core::transforms::digit_mask;
 
 pub use account::{CloudLink, CredentialChoice, OPEN_HUB_LINK, text_key};
+pub use calendar::{CalendarNews, CalendarProblem, CalendarRow, CalendarState, Calendars, REMIND_SETTING};
 pub use calls::CallNews;
 pub use deeplink::forward_deep_link;
 pub use find::{FoundIn, MeetingFound};
@@ -400,6 +402,7 @@ pub struct App {
     hook_control: Arc<HookControl>,
     mic_test: MicTest,
     meetings: Meetings,
+    calendars: Calendars,
     /// The meetings a summary is being written for.
     writing: Mutex<Vec<i64>>,
     mic_choice: MicChoice,
@@ -517,7 +520,8 @@ impl App {
             std::thread::Builder::new().name("yozma-engine".into()).spawn(move || engine.run()).expect("spawning the engine thread");
 
         log::info!("started");
-        let meetings = Meetings::new(device, store.clone(), mic_choice.clone());
+        let calendars = Calendars::new(store.clone(), runtime.handle().clone());
+        let meetings = Meetings::new(device, store.clone(), mic_choice.clone(), calendars.clone());
         Ok(Self {
             sender,
             store,
@@ -526,6 +530,7 @@ impl App {
             hook_control: hook.control(),
             mic_test: MicTest::new(mic_choice.clone()),
             meetings,
+            calendars,
             writing: Mutex::default(),
             mic_choice,
             open_hub,
@@ -553,6 +558,11 @@ impl App {
     /// Kotib, the meeting notetaker.
     pub fn meetings(&self) -> &Meetings {
         &self.meetings
+    }
+
+    /// The calendars Kotib reads.
+    pub fn calendars(&self) -> &Calendars {
+        &self.calendars
     }
 
     /// Asks for a meeting's summary, keeps it, and puts right the words it found misheard. Whenever

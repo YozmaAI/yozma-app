@@ -42,6 +42,8 @@ export interface Settings {
   kotib_detect: "on" | "off";
   /** Every meeting is summed up as soon as it ends. */
   kotib_summary: "on" | "off";
+  /** A card a minute before a meeting in a connected calendar begins. */
+  kotib_remind: "on" | "off";
   /** Empty means whatever Windows has as its default. */
   mic_device: string;
   /** `vk:<code>`, `mouse:x1` or `mouse:x2`. */
@@ -507,6 +509,8 @@ export interface Meeting {
   turns: MeetingTurn[];
   /** Only those who were given a name. */
   people: MeetingPerson[];
+  /** Names of those invited, from the calendar. */
+  guests: string[];
   summary: MeetingSummary | null;
   /** Oldest first. */
   answers: MeetingAnswer[];
@@ -548,12 +552,17 @@ export const meetingPersonName = (id: number, person: number, name: string) => i
 export const meetingPeopleMerge = (id: number, from: number, into: number) => invoke<void>("meeting_people_merge", { id, from, into });
 /** What the small card in the corner of the screen says. */
 export interface CallCard {
-  kind: "began" | "over";
+  /** `soon` comes a minute before a meeting in the calendar. */
+  kind: "began" | "over" | "soon";
   /** The app the call is in. */
   app: string | null;
+  /** The meeting's name in the calendar. */
+  title: string | null;
+  /** The calendar has a link to the meeting. */
+  canJoin: boolean;
 }
 export const callCard = () => invoke<CallCard | null>("call_card");
-/** Fails as `meetingStart` does. */
+/** Fails as `meetingStart` does. For what is `soon`, opens its link. */
 export const callCardAccept = () => invoke<void>("call_card_accept");
 export const callCardClose = () => invoke<void>("call_card_close");
 /** The meeting the card asked to open, once. */
@@ -564,6 +573,42 @@ export const meetingSummarize = (id: number, template: MeetingTemplate) => invok
 /** Also while the meeting goes on. A command takes the question's place; without either: what was missed. Fails as `meetingSummarize` does. */
 export const meetingAsk = (id: number, question: string, command: MeetingCommand | null = null) => invoke<void>("meeting_ask", { id, question, command });
 export const meetingDelete = (id: number) => invoke<void>("meeting_delete", { id });
+
+/** A calendar connected by its secret link. The link itself never comes back from the app. */
+export interface CalendarLink {
+  id: number;
+  name: string;
+  host: string;
+  problem: null | "offline" | "gone" | "not_calendar";
+}
+
+export interface CalendarEvent {
+  id: string;
+  /** Empty when the calendar has none. */
+  title: string;
+  startAt: number;
+  endAt: number;
+  canJoin: boolean;
+  guests: string[];
+}
+
+export interface CalendarState {
+  links: CalendarLink[];
+  /** From those going on now to the end of the seventh day, the soonest first. */
+  events: CalendarEvent[];
+  reading: boolean;
+}
+
+export const CALENDAR_CHANGED = "calendar-changed";
+/** How many calendars can be connected at once. */
+export const MAX_CALENDARS = 5;
+
+export const calendarState = () => invoke<CalendarState>("calendar_state");
+/** Fails with "bad_link", "offline", "gone", "not_calendar", "full", "known" or "failed". */
+export const calendarAdd = (link: string) => invoke<void>("calendar_add", { link });
+export const calendarRemove = (id: number) => invoke<void>("calendar_remove", { id });
+/** Opens the meeting's link in the browser. */
+export const calendarJoin = (id: string) => invoke<void>("calendar_join", { id });
 
 /** Said by the app when a file opened with Yozma ("Open with", a double click) is waiting. */
 export const FILE_OPENED = "file-opened";

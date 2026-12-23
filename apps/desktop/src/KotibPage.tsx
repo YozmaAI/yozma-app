@@ -1,6 +1,7 @@
 import { ArrowLeft, Check, Copy, Search, Square, Trash2 } from "lucide-react";
 import { type FocusEvent, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useAppEvent } from "./app-event";
+import { CalendarRows, UpcomingMeetings, useCalendar } from "./CalendarPanel";
 import { MeetingQuestions, useAsk } from "./MeetingQuestions";
 import { PageHead, Tabs } from "./PageHead";
 import {
@@ -35,7 +36,7 @@ import { ToggleRow } from "./SettingsPage";
 import { clock } from "./files";
 import { dayKey, formatDay, formatTimeOfDay } from "./format";
 import { LocaleContext, type MessageKey, useT } from "./i18n";
-import { TEMPLATE_NAMES, blocksOf, givenName, meetingText, numbersOf, speakerNames, startProblem, stepNote, summaryProblem, withMerged, withName, withTurn } from "./meetings";
+import { TEMPLATE_NAMES, blocksOf, freeGuests, givenName, meetingText, numbersOf, speakerNames, startProblem, stepNote, summaryProblem, withMerged, withName, withTurn } from "./meetings";
 import { useWork } from "./work";
 
 const SAVE_AFTER_MS = 600;
@@ -55,6 +56,8 @@ export function KotibPage({
   onDetect,
   auto,
   onAuto,
+  remind,
+  onRemind,
   opened,
   onOpened,
   onPlans,
@@ -64,6 +67,9 @@ export function KotibPage({
   /** Whether every meeting is summed up as it ends. */
   auto: boolean;
   onAuto: (on: boolean) => void;
+  /** Whether a card comes up a minute before a meeting in the calendar. */
+  remind: boolean;
+  onRemind: (on: boolean) => void;
   /** A meeting to open right away, asked for outside this page. */
   opened: number | null;
   onOpened: () => void;
@@ -78,6 +84,7 @@ export function KotibPage({
   const [found, setFound] = useState<MeetingFound[] | null>(null);
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<MessageKey | null>(null);
+  const { calendar, read: readCalendar } = useCalendar();
 
   const read = useCallback(() => {
     void meetingState().then(setState, () => undefined);
@@ -174,6 +181,7 @@ export function KotibPage({
           {t(problem)}
         </p>
       )}
+      {!found && calendar && <UpcomingMeetings events={calendar.events} onProblem={setProblem} />}
       {rows?.length === 0 && <p className="empty">{t("kotib.empty")}</p>}
       {found?.length === 0 && <p className="empty">{t("history.noMatch")}</p>}
       {found && found.length > 0 && <FoundList found={found} onOpen={setOpen} />}
@@ -181,6 +189,7 @@ export function KotibPage({
       <div className="group meeting-detect">
         <ToggleRow label="kotib.detect" hint="kotib.detectHint" on={detect} onChange={onDetect} />
         <ToggleRow label="kotib.auto" hint="kotib.autoHint" on={auto} onChange={onAuto} />
+        {calendar && <CalendarRows calendar={calendar} onChanged={readCalendar} remind={remind} onRemind={onRemind} />}
       </div>
     </div>
   );
@@ -260,7 +269,7 @@ function MeetingView({ id, at, state, onPlans, onBack }: { id: number; at: Openi
     readMeeting(id).then(
       (found) => {
         if (!found) return onBack();
-        setMeeting((old) => (old ? { ...old, turns: found.turns, people: found.people, endedAt: found.endedAt, summary: found.summary, answers: found.answers, title: old.title || found.title } : found));
+        setMeeting((old) => (old ? { ...old, turns: found.turns, people: found.people, guests: found.guests, endedAt: found.endedAt, summary: found.summary, answers: found.answers, title: old.title || found.title } : found));
       },
       () => setProblem(true),
     );
@@ -662,6 +671,7 @@ function Transcript({
                 name={givenName(meeting.people, block.person)}
                 placeholder={speakerNames({ turns: meeting.turns, people: [] }, t)(block)}
                 others={numbers.filter((other) => other !== block.person).map((person) => ({ person, name: nameOf({ side: "them", person }) }))}
+                guests={freeGuests(meeting)}
                 onRename={onRename}
                 onMerge={onMerge}
                 onClose={(refocus) => close(block.startMs, refocus)}
@@ -691,6 +701,7 @@ function PersonEditor({
   name,
   placeholder,
   others,
+  guests,
   onRename,
   onMerge,
   onClose,
@@ -699,6 +710,8 @@ function PersonEditor({
   name: string;
   placeholder: string;
   others: { person: number; name: string }[];
+  /** Those invited whose name nobody has yet. */
+  guests: string[];
   onRename: (person: number, name: string) => void;
   onMerge: (from: number, into: number, name: string) => void;
   onClose: (refocus: boolean) => void;
@@ -733,6 +746,26 @@ function PersonEditor({
         onFocus={(event) => event.target.select()}
         onChange={(event) => setTyped(event.target.value)}
       />
+      {guests.length > 0 && (
+        <div className="person-same" role="group" aria-label={t("kotib.guests")}>
+          <span className="muted">{t("kotib.guests")}</span>
+          {guests.map((guest) => (
+            <button
+              key={guest}
+              type="button"
+              className="chip"
+              // As with the chips below, the field keeps the focus.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                onRename(person, guest.trim().replace(/\s+/g, " "));
+                onClose(true);
+              }}
+            >
+              {guest}
+            </button>
+          ))}
+        </div>
+      )}
       {others.length > 0 && (
         <div className="person-same" role="group" aria-label={t("kotib.samePerson")}>
           <span className="muted">{t("kotib.samePerson")}</span>

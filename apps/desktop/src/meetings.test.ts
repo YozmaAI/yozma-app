@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeetingTurn } from "./api";
 import { translator } from "./i18n";
-import { blocksOf, meetingText, speakerNames, summaryProblem, summaryText, withMerged, withName, withTurn } from "./meetings";
+import { blocksOf, connectProblem, eventWhen, freeGuests, goingOn, guestsShort, meetingText, speakerNames, summaryProblem, summaryText, withMerged, withName, withTurn } from "./meetings";
 
 const said = (side: MeetingTurn["side"], startMs: number, text: string, person?: number): MeetingTurn => ({ side, startMs, text, person });
 
@@ -97,6 +97,55 @@ describe("summaryText", () => {
     expect(summaryText({ ...summary, nextSteps }, translator("en"))).toBe(
       "We start on Monday.\n\nDecisions\n- Start on Monday\n\nNext steps\n- Send the design (Dilnoza, Friday)\n- Call the client",
     );
+  });
+});
+
+describe("freeGuests", () => {
+  it("leaves out those already named, however typed, and says nobody twice", () => {
+    const guests = ["Zarina", "Aziz  Karimov", "aziz karimov", " ", "Olim"];
+    expect(freeGuests({ guests, people: [{ person: 1, name: "zarina" }] })).toEqual(["Aziz  Karimov", "Olim"]);
+    expect(freeGuests({ guests: [], people: [] })).toEqual([]);
+  });
+});
+
+describe("guestsShort", () => {
+  const t = translator("uz-Latn");
+
+  it("names two and counts the rest, and never counts only one", () => {
+    expect(guestsShort(["Zarina"], t)).toBe("Zarina");
+    expect(guestsShort(["Zarina", "Aziz", "Olim"], t)).toBe("Zarina, Aziz, Olim");
+    expect(guestsShort(["Zarina", "Aziz", "Olim", "Malika", "Şerzod"], t)).toBe("Zarina, Aziz va yana 3 kişi");
+  });
+});
+
+describe("a meeting in the calendar", () => {
+  const t = translator("uz-Latn");
+  const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
+  const when = (startAt: number, endAt: number) => eventWhen({ startAt, endAt }, new Date(at(31, 12)), "uz-Latn", t);
+
+  it("has its day and hours, over the end of a year too", () => {
+    expect(when(at(31, 14), at(31, 15, 30))).toBe("Bugun, 14:00–15:30");
+    expect(when(at(32, 9), at(32, 10))).toBe("Ertaga, 09:00–10:00");
+    expect(when(at(33, 9), at(33, 10))).toBe("2-yan, 09:00–10:00");
+  });
+
+  it("says the day it ends only when it lasts that long", () => {
+    expect(when(at(30, 23), at(31, 13))).toBe("Keça, 23:00–13:00");
+    expect(when(at(31, 9), at(33, 18))).toBe("Bugun, 09:00 – 2-yan, 18:00");
+    expect(when(at(31, 14), at(31, 14))).toBe("Bugun, 14:00");
+  });
+
+  it("goes on from its first moment until its last", () => {
+    const event = { startAt: 1000, endAt: 2000 };
+    expect([999, 1000, 1999, 2000].map((now) => goingOn(event, now))).toEqual([false, true, true, false]);
+  });
+});
+
+describe("connectProblem", () => {
+  it("has its own words for each thing the app says, and for anything else", () => {
+    const codes = ["bad_link", "offline", "gone", "not_calendar", "full", "known", "failed"];
+    expect(new Set(codes.map(connectProblem)).size).toBe(codes.length);
+    expect(connectProblem(new Error("x"))).toBe("calendar.failed");
   });
 });
 

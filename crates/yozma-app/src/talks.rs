@@ -203,6 +203,7 @@ mod tests {
             summary: None,
             answers: Vec::new(),
             people: Vec::new(),
+            guests: None,
         }
     }
 

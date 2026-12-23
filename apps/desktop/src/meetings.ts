@@ -1,6 +1,7 @@
-import type { Meeting, MeetingCommand, MeetingPerson, MeetingSummary, MeetingTemplate, MeetingTurn } from "./api";
+import type { CalendarEvent, CalendarLink, Meeting, MeetingCommand, MeetingPerson, MeetingSummary, MeetingTemplate, MeetingTurn } from "./api";
 import { clock } from "./files";
-import type { MessageKey, Translate } from "./i18n";
+import { dayKey, formatDay, formatTimeOfDay, localDay } from "./format";
+import type { Locale, MessageKey, Translate } from "./i18n";
 
 /** Sentences of one speaker in a row, shown under one name. */
 export interface SpokenBlock {
@@ -61,6 +62,58 @@ export const withMerged = <T extends Said>(meeting: T, from: number, into: numbe
   turns: meeting.turns.map((turn) => (turn.person === from ? { ...turn, person: into } : turn)),
   people: withName(meeting.people, from, ""),
 });
+
+const sameName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** Those invited whose name nobody has yet, each once. */
+export function freeGuests({ guests, people }: Pick<Meeting, "guests" | "people">): string[] {
+  const seen = new Set(["", ...people.map((one) => sameName(one.name))]);
+  return guests.filter((guest) => {
+    const name = sameName(guest);
+    if (seen.has(name)) return false;
+    seen.add(name);
+    return true;
+  });
+}
+
+/** Two names and how many more there are. A third is named too: "and 1 more" is no shorter. */
+export function guestsShort(guests: readonly string[], t: Translate): string {
+  if (guests.length <= 3) return guests.join(", ");
+  return t("calendar.guestsMore", { names: guests.slice(0, 2).join(", "), count: guests.length - 2 });
+}
+
+type Span = Pick<CalendarEvent, "startAt" | "endAt">;
+const DAY_MS = 86_400_000;
+
+export const goingOn = ({ startAt, endAt }: Span, now: number): boolean => startAt <= now && now < endAt;
+
+/** The day and the hours. The day it ends is said only when it lasts a day or longer. */
+export function eventWhen({ startAt, endAt }: Span, now: Date, locale: Locale, t: Translate): string {
+  const at = (ms: number) => {
+    const day = dayKey(ms, now);
+    return `${day.id === localDay(now) + 1 ? t("calendar.tomorrow") : formatDay(day, locale, t)}, ${formatTimeOfDay(ms)}`;
+  };
+  if (endAt <= startAt) return at(startAt);
+  if (endAt - startAt >= DAY_MS) return `${at(startAt)} – ${at(endAt)}`;
+  return `${at(startAt)}–${formatTimeOfDay(endAt)}`;
+}
+
+/** What is wrong with a calendar already connected. */
+export const LINK_PROBLEMS: Record<NonNullable<CalendarLink["problem"]>, MessageKey> = {
+  offline: "calendar.linkOffline",
+  gone: "calendar.linkGone",
+  not_calendar: "calendar.linkNotCalendar",
+};
+
+const CONNECT_PROBLEMS: Record<string, MessageKey> = {
+  bad_link: "calendar.badLink",
+  offline: "calendar.offline",
+  gone: "calendar.gone",
+  not_calendar: "calendar.notCalendar",
+  full: "calendar.full",
+  known: "calendar.known",
+};
+export const connectProblem = (code: unknown): MessageKey => CONNECT_PROBLEMS[String(code)] ?? "calendar.failed";
 
 export const TEMPLATE_NAMES: Record<MeetingTemplate, MessageKey> = {
   general: "kotib.kindGeneral",

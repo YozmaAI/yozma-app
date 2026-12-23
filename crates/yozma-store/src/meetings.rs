@@ -71,6 +71,7 @@ const TITLE_KIND: &str = "meeting_title";
 const NOTES_KIND: &str = "meeting_notes";
 const SUMMARY_KIND: &str = "meeting_summary";
 const ANSWER_KIND: &str = "meeting_answer";
+const GUESTS_KIND: &str = "meeting_guests";
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_NAME_CHARS: usize = 60;
 const MAX_NOTES_CHARS: usize = 50_000;
@@ -171,6 +172,8 @@ pub struct Meeting {
     pub turns: Vec<MeetingTurn>,
     /// Those who have a name, by number.
     pub people: Vec<MeetingPerson>,
+    /// Names of those the calendar says were invited: JSON, as given to `set_meeting_guests`.
+    pub guests: Option<String>,
     /// JSON, as it was given to `save_meeting_summary`.
     pub summary: Option<String>,
     /// JSON, as given to `add_meeting_answer`, oldest first.
@@ -300,6 +303,7 @@ impl Store {
             .prepare("SELECT said FROM meeting_answer WHERE meeting_id = ?1 ORDER BY id")?
             .query_map(params![id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let guests: Option<String> = connection.query_row("SELECT guests FROM meeting WHERE id = ?1", params![id], |row| row.get(0))?;
         let people = connection
             .prepare("SELECT person, name FROM meeting_person WHERE meeting_id = ?1 ORDER BY person")?
             .query_map(params![id], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)))?
@@ -307,6 +311,7 @@ impl Store {
         let named = |(person, name): (u32, String)| Some(MeetingPerson { person, name: sealer.open(&name, &uid, &name_kind(person))? });
         Ok(Some(Meeting {
             people: people.into_iter().filter_map(named).collect(),
+            guests: guests.and_then(|guests| sealer.open(&guests, &uid, GUESTS_KIND)),
             id,
             title: sealer.open(&title, &uid, TITLE_KIND).unwrap_or_default(),
             notes: sealer.open(&notes, &uid, NOTES_KIND).unwrap_or_default(),
@@ -420,6 +425,10 @@ impl Store {
         // One line, however it was pasted.
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE_CHARS).collect();
         self.set_sealed(id, "UPDATE meeting SET title = ?2 WHERE id = ?1", &title, TITLE_KIND)
+    }
+
+    pub fn set_meeting_guests(&self, id: i64, guests: &str) -> Result<(), StoreError> {
+        self.set_sealed(id, "UPDATE meeting SET guests = ?2 WHERE id = ?1", guests, GUESTS_KIND)
     }
 
     /// The person's own notes, kept exactly as they were written.
@@ -625,6 +634,9 @@ mod tests {
         store.set_meeting_people(id, &[(0, 1), (5_000, 2), (9_000, 3)]).unwrap();
         store.name_meeting_person(id, 1, " Zarina  Karimova ").unwrap();
         store.name_meeting_person(id, 3, "Aziz").unwrap();
+        assert_eq!(store.meeting(id).unwrap().unwrap().guests, None);
+        store.set_meeting_guests(id, r#"["Aziz"]"#).unwrap();
+        assert_eq!(store.meeting(id).unwrap().unwrap().guests.as_deref(), Some(r#"["Aziz"]"#));
         let whose = || store.meeting(id).unwrap().unwrap().turns.iter().map(|turn| turn.person).collect::<Vec<_>>();
         let named = || store.meeting(id).unwrap().unwrap().people.iter().map(|one| (one.person, one.name.clone())).collect::<Vec<_>>();
         assert_eq!(whose(), [Some(1), None, Some(2), Some(3)], "the person's own words are nobody else's");

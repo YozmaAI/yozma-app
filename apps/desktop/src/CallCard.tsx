@@ -7,6 +7,8 @@ import { applyTheme } from "./theme";
 
 /** Long enough to notice in the middle of a call; after that it is in the way. */
 const GONE_AFTER_MS = 20_000;
+/** A reminder is of use until the meeting begins, and nobody is in a call yet. */
+const SOON_GONE_AFTER_MS = 75_000;
 
 /** The whole of the small window in the corner of the screen. */
 export function CallCard() {
@@ -31,7 +33,7 @@ export function CallCard() {
 
   useEffect(() => {
     if (!card || held || busy) return;
-    const timer = setTimeout(() => void callCardClose(), GONE_AFTER_MS);
+    const timer = setTimeout(() => void callCardClose(), card.kind === "soon" ? SOON_GONE_AFTER_MS : GONE_AFTER_MS);
     return () => clearTimeout(timer);
   }, [card, held, busy]);
 
@@ -43,11 +45,16 @@ export function CallCard() {
     try {
       await callCardAccept();
     } catch (error) {
-      setProblem(startProblem(error));
+      setProblem(card.kind === "soon" ? "calendar.joinFailed" : startProblem(error));
       setBusy(false);
     }
   };
-  const began = card.kind === "began";
+  const says = {
+    began: { first: card.title || t("kotib.callBegan"), second: card.title ? t("kotib.callBegan") : card.app, button: "kotib.callWrite" },
+    over: { first: t("kotib.callOver"), second: t("kotib.callKept"), button: "kotib.callOpen" },
+    soon: { first: card.title || t("kotib.untitled"), second: t("kotib.soon"), button: "calendar.join" },
+  } as const;
+  const { first, second, button } = says[card.kind];
   return (
     <div className="call-card" role="alert" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}>
       <div>
@@ -55,14 +62,16 @@ export function CallCard() {
           <p>{t(problem)}</p>
         ) : (
           <>
-            <strong>{t(began ? "kotib.callBegan" : "kotib.callOver")}</strong>
-            <span>{began ? card.app : t("kotib.callKept")}</span>
+            <strong title={first}>{first}</strong>
+            <span>{second}</span>
           </>
         )}
       </div>
-      <button type="button" className="btn solid" disabled={busy} onClick={() => void accept()}>
-        {t(busy ? "kotib.starting" : began ? "kotib.callWrite" : "kotib.callOpen")}
-      </button>
+      {(card.kind !== "soon" || card.canJoin) && (
+        <button type="button" className="btn solid" disabled={busy} onClick={() => void accept()}>
+          {t(busy && card.kind !== "soon" ? "kotib.starting" : button)}
+        </button>
+      )}
       <button type="button" className="call-card-close" aria-label={t("kotib.callClose")} onClick={() => void callCardClose()}>
         <X size={14} strokeWidth={1.6} />
       </button>

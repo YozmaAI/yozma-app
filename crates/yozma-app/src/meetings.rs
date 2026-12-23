@@ -4,6 +4,7 @@
 //! No audio is kept or sent anywhere. Each sentence goes to the store as soon as it is heard.
 
 use crate::Device;
+use crate::calendar::Calendars;
 use crate::voices::Voices;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -94,6 +95,7 @@ struct Shared {
     device: Option<Device>,
     store: Store,
     mic_choice: MicChoice,
+    calendars: Calendars,
     recording: Mutex<Option<Recording>>,
     finishing: Mutex<Option<i64>>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -123,11 +125,12 @@ enum Heard {
 }
 
 impl Meetings {
-    pub(crate) fn new(device: Option<Device>, store: Store, mic_choice: MicChoice) -> Self {
+    pub(crate) fn new(device: Option<Device>, store: Store, mic_choice: MicChoice, calendars: Calendars) -> Self {
         Self(Arc::new(Shared {
             device,
             store,
             mic_choice,
+            calendars,
             recording: Mutex::default(),
             finishing: Mutex::default(),
             worker: Mutex::default(),
@@ -215,6 +218,7 @@ impl Meetings {
                 return Err(MeetingError::Storage);
             }
         };
+        self.0.name(id);
         let hear = crate::hear_with(device, self.0.store.settings().language_hints);
         let (weak, only_mic) = (Arc::downgrade(&self.0), system.is_none());
         let worker = std::thread::Builder::new().name("yozma-meeting".into()).spawn(move || {
@@ -278,6 +282,16 @@ impl Meetings {
 }
 
 impl Shared {
+    /// As the calendar has it, if it has a meeting now. The person can still call it otherwise.
+    fn name(&self, id: i64) {
+        let Some(event) = self.calendars.now() else { return };
+        let guests = serde_json::to_string(&event.guests).expect("names are plain data");
+        let kept = self.store.set_meeting_title(id, &event.title).and_then(|()| self.store.set_meeting_guests(id, &guests));
+        if let Err(error) = kept {
+            log::error!("meeting: {error}");
+        }
+    }
+
     fn tell(&self, news: &MeetingNews) {
         if let Some(listener) = self.listener.lock().unwrap().as_ref() {
             listener(news);
@@ -468,6 +482,34 @@ mod tests {
         assert_eq!(texts(piece(Some(vec![0.0; 16]))), Vec::<String>::new());
         assert_eq!(texts(piece(Some(vec![0.1; 16]))), ["meniki"]);
         assert_eq!(texts(piece(None)), ["ularniki", "meniki"]);
+    }
+
+    #[test]
+    fn a_recording_takes_its_name_and_guests_from_the_calendar() {
+        let path = std::env::temp_dir().join(format!("yozma-named-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path, Some(yozma_store::TextKey::from_bytes([7; 32]))).unwrap();
+        let now = yozma_store::now_ms();
+        let event = yozma_calendar::Event {
+            id: "1".into(),
+            title: "Yangi versiya".into(),
+            start_ms: now - 60_000,
+            end_ms: now + 60_000,
+            join_url: None,
+            guests: vec!["Zarina".into(), "Aziz".into()],
+            meeting: true,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let calendars = Calendars::with(store.clone(), runtime.handle().clone(), vec![event]);
+        let meetings = Meetings::new(None, store.clone(), MicChoice::default(), calendars);
+        let id = store.start_meeting().unwrap().unwrap();
+        meetings.0.name(id);
+        let meeting = store.meeting(id).unwrap().unwrap();
+        assert_eq!((meeting.title.as_str(), meeting.guests.as_deref()), ("Yangi versiya", Some(r#"["Zarina","Aziz"]"#)));
+        drop((meetings, store));
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+        }
     }
 
     #[test]
