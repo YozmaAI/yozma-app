@@ -1,4 +1,5 @@
-export const IS_MAC = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
+/** In a browser on another computer, `?mac` shows what a Mac would. Never in a build. */
+export const IS_MAC = (typeof navigator !== "undefined" && navigator.userAgent.includes("Mac")) || (import.meta.env.DEV && typeof location !== "undefined" && new URLSearchParams(location.search).has("mac"));
 
 /** The dictation key, as the settings keep it: `vk:<code>` for a key, `mouse:x1` or `mouse:x2`. */
 export const DEFAULT_HOTKEY = IS_MAC ? "vk:63" : "vk:20";

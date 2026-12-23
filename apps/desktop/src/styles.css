@@ -6006,3 +6006,36 @@ button.meeting-who:hover {
   font-size: 12px;
   line-height: 1.45;
 }
+
+/* On a Mac: what macOS still has to allow, and how. */
+.keys-access > p,
+.keys-access ol {
+  margin: 8px 0 0;
+  line-height: 1.55;
+}
+
+.keys-access ol {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding-left: 20px;
+}
+
+.access-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.access-notice p {
+  flex: 1 1 260px;
+  margin: 0;
+}
+
+.setup > .access-notice {
+  position: relative;
+  z-index: 1;
+  max-width: 560px;
+  margin: 16px auto 0;
+}

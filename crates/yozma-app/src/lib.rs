@@ -38,7 +38,7 @@ pub use deeplink::forward_deep_link;
 pub use find::{FoundIn, MeetingFound};
 pub use meetings::{MeetingError, MeetingNews, MeetingState, Meetings};
 pub use setup::MicTest;
-pub use yozma_audio::input_device_names;
+pub use yozma_audio::{MicPermission, input_device_names, mic_permission};
 pub use yozma_cloud::history::{HistorySync, HistorySyncError, TurnedOn};
 pub use yozma_cloud::{Account, CloudError, ErrorKind, LoginCheck, LoginProblem, Provider, Referral};
 pub use yozma_core::ports::BarAction;

@@ -8,6 +8,7 @@ import { HistoryRow, usePlayer } from "./HistoryRow";
 import { type DayKey, dayKey, formatDay, formatNumber, localDay, streakDays, wordsPerMinute } from "./format";
 import { LocaleContext, type MessageKey, useT } from "./i18n";
 import { shortcutLabel } from "./shortcut";
+import { AccessNotice } from "./SystemAccess";
 import { voiceProgress } from "./voice";
 
 const REFRESH_MS = 3000;
@@ -68,6 +69,8 @@ export function DictationPage({ hotkey, onFirstUse, onOpenVoice }: { hotkey: str
   return (
     <div className="page-inner">
       <h1 className="greeting">{withKeycap(t("home.greeting"), "amber", shortcutLabel(hotkey))}</h1>
+
+      <AccessNotice />
 
       {problem && (
         <p className="problem" role="alert">

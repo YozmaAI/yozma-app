@@ -6775,8 +6775,11 @@ dependencies = [
 name = "yozma-audio"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "cpal",
  "log",
+ "objc2",
+ "objc2-foundation",
  "sonora-aec3",
  "windows",
  "yozma-core",

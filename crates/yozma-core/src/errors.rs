@@ -144,6 +144,14 @@ impl ErrorCode {
     }
 
     pub fn message(self, locale: Locale) -> Message {
+        self.message_on(locale, cfg!(target_os = "macos"))
+    }
+
+    fn message_on(self, locale: Locale, mac: bool) -> Message {
+        if mac && self == ErrorCode::MicDeniedGlobal {
+            let (text, action) = mac_denied(locale);
+            return Message { text, action };
+        }
         let (text, action) = match locale {
             Locale::UzLatin => self.uz_latin(),
             Locale::UzCyrillic => self.uz_cyrillic(),
@@ -254,6 +262,16 @@ impl ErrorCode {
     }
 }
 
+/// The one message that names the system.
+fn mac_denied(locale: Locale) -> (&'static str, &'static str) {
+    match locale {
+        Locale::UzLatin => ("macOS mikrofonga ruxsat bermagan", "Sozlamani oçiş"),
+        Locale::UzCyrillic => ("macOS микрофонга рухсат бермаган", "Созламани очиш"),
+        Locale::Russian => ("macOS запрещает доступ к микрофону", "Открыть настройки"),
+        Locale::English => ("macOS is blocking the microphone", "Open settings"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,6 +302,15 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_is_not_told_about_windows() {
+        for locale in Locale::ALL {
+            let message = ErrorCode::MicDeniedGlobal.message_on(locale, true);
+            assert!(message.text.contains("macOS") && !message.text.contains("Windows"), "{locale:?}");
+            assert_eq!(message.action, ErrorCode::MicDeniedGlobal.message_on(locale, false).action);
+        }
+    }
+
+    #[test]
     fn identifiers_are_unique() {
         let mut names: Vec<_> = ErrorCode::ALL.iter().map(|code| code.as_str()).collect();
         names.sort_unstable();
@@ -296,7 +323,7 @@ mod tests {
         for code in ErrorCode::ALL {
             let message = code.message(Locale::UzCyrillic);
             for text in [message.text, message.action] {
-                let cleaned = text.replace("Windows", "").replace("Clipboard", "");
+                let cleaned = text.replace("Windows", "").replace("macOS", "").replace("Clipboard", "");
                 assert!(!cleaned.chars().any(|ch| ch.is_ascii_alphabetic()), "{code:?}: {text}");
             }
         }

@@ -2,12 +2,14 @@
 //! to disk; the WAV source exists so a whole dictation can be exercised without speaking.
 
 pub mod echo;
+#[cfg(target_os = "macos")]
+mod mac_permission;
 pub mod meeting;
 mod mic;
 mod system;
 mod wav;
 
-pub use mic::{MicChoice, MicSource, input_device_names, privacy_block};
+pub use mic::{MicChoice, MicPermission, MicSource, input_device_names, mic_permission, privacy_block};
 pub use system::{InStep, SystemSound, SystemSoundError};
 pub use wav::{WavError, WavSource, decode_wav};
 pub use yozma_core::resample::Resampler;

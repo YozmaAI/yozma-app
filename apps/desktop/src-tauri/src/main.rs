@@ -21,8 +21,8 @@ use updates::Updates;
 use yozma_app::{
     Account, App, AppConfig, AudioChoice, CalendarNews, CalendarProblem, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError,
     FileInput, FileProgress, FileReadError, FoundIn, HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingFound, MeetingNews,
-    MeetingRow, MeetingTurn, OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError, SttChoice, TITLE_SETTING,
-    TurnedOn, find, forward_deep_link, opened_files,
+    MeetingRow, MeetingTurn, MicPermission, OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError, SttChoice,
+    TITLE_SETTING, TurnedOn, find, forward_deep_link, mic_permission, opened_files,
 };
 use yozma_core::Locale;
 use yozma_core::library::NoteMeta;
@@ -1608,6 +1608,39 @@ fn shortcut_capture_take(app: State<'_, App>) -> Option<u32> {
     app.hook().take_capture()
 }
 
+#[derive(Serialize)]
+struct SystemAccessDto {
+    /// Yozma may hear the dictation key and type the text.
+    keys: bool,
+    mic: &'static str,
+    /// Opened from its disk image or from Downloads, where a Mac forgets what it allowed.
+    misplaced: bool,
+}
+
+/// What macOS allows Yozma. On Windows there is nothing to ask for.
+#[tauri::command(async)]
+fn system_access() -> SystemAccessDto {
+    SystemAccessDto {
+        keys: yozma_win::system::keys_allowed(),
+        mic: match mic_permission() {
+            MicPermission::NotAsked => "not_asked",
+            MicPermission::Blocked => "blocked",
+            MicPermission::Given => "given",
+        },
+        misplaced: yozma_win::system::is_misplaced(),
+    }
+}
+
+#[tauri::command(async)]
+fn ask_for_keys() {
+    yozma_win::system::ask_for_keys();
+}
+
+#[tauri::command]
+fn open_keys_settings() {
+    yozma_win::system::open_uri(yozma_win::system::KEYS_SETTINGS);
+}
+
 #[tauri::command]
 fn fn_key_free() -> bool {
     yozma_win::system::fn_key_is_free()
@@ -2137,6 +2170,9 @@ fn main() {
             shortcut_capture_stop,
             shortcut_capture_take,
             fn_key_free,
+            system_access,
+            ask_for_keys,
+            open_keys_settings,
             open_keyboard_settings
         ])
         .setup(|app| {
@@ -2233,6 +2269,10 @@ fn main() {
             // and whoever has never been through the setup would not know it is there.
             let needs_login = core.cloud().is_some_and(|link| !link.is_signed_in());
             let needs_setup = !is_onboarded(&core);
+            // The setup asks where it explains what for. Later, an update may have cost the permission.
+            if !needs_setup && !yozma_win::system::keys_allowed() {
+                std::thread::spawn(yozma_win::system::ask_for_keys);
+            }
             let file_waiting = app.state::<OpenedFile>().0.lock().unwrap().is_some();
             if needs_login || needs_setup || file_waiting || std::env::args().any(|arg| arg == "--hub" || arg.starts_with("yozma://")) {
                 open_hub(app.handle());

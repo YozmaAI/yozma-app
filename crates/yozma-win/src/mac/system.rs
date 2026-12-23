@@ -1,6 +1,6 @@
 //! Links, starting at login, one running copy.
 
-use crate::mac_ffi::PlatformError;
+use crate::mac_ffi::{PlatformError, ask_for_accessibility, is_accessible};
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::process::Command;
 
 pub const MIC_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 pub const SOUND_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.sound";
+pub const KEYS_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 /// Where "Press 🌐 key to" is chosen.
 pub const KEYBOARD_SETTINGS: &str = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension";
 
@@ -21,6 +22,37 @@ pub fn fn_key_is_free() -> bool {
         .ok()
         .filter(|output| output.status.success())
         .is_some_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "0")
+}
+
+const BUNDLE_ID: &str = "app.yozma.desktop";
+
+/// Whether macOS lets Yozma hear the dictation key and type the text (its Accessibility permission).
+pub fn keys_allowed() -> bool {
+    is_accessible()
+}
+
+/// Has macOS show its question. A permission is tied to one build of an app without Apple's
+/// signature: after an update the list still shows Yozma switched on, and it counts for nothing.
+/// The old answer is therefore taken away first, or there would be no question at all.
+pub fn ask_for_keys() {
+    if is_accessible() {
+        return;
+    }
+    match Command::new("tccutil").args(["reset", "Accessibility", BUNDLE_ID]).output() {
+        Ok(output) => log::info!("keys: an old Accessibility answer taken away: {}", output.status.success()),
+        Err(error) => log::warn!("keys: tccutil: {error}"),
+    }
+    log::info!("keys: asked macOS for Accessibility, allowed: {}", ask_for_accessibility());
+}
+
+/// Opened from the disk image, or from Downloads, where macOS runs a copy from a hidden place that
+/// changes every time: permissions and updates do not hold there.
+pub fn is_misplaced() -> bool {
+    std::env::current_exe().is_ok_and(|exe| is_passing_place(&exe))
+}
+
+fn is_passing_place(exe: &Path) -> bool {
+    exe.starts_with("/Volumes") || exe.components().any(|part| part.as_os_str() == "AppTranslocation")
 }
 
 pub fn open_uri(uri: &str) {
@@ -94,5 +126,20 @@ impl SingleInstance {
         let path = std::env::temp_dir().join(format!("{safe}.lock"));
         let file = File::create(path).ok()?;
         (unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0).then_some(Self(file))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_passing_place;
+    use std::path::Path;
+
+    #[test]
+    fn an_app_opened_before_it_was_installed_is_told_apart() {
+        let place = |exe: &str| is_passing_place(Path::new(exe));
+        assert!(place("/Volumes/Yozma/Yozma.app/Contents/MacOS/Yozma"));
+        assert!(place("/private/var/folders/x/T/AppTranslocation/1-2/d/Yozma.app/Contents/MacOS/Yozma"));
+        assert!(!place("/Applications/Yozma.app/Contents/MacOS/Yozma"));
+        assert!(!place("/Users/a/Applications/Yozma.app/Contents/MacOS/Yozma"));
     }
 }

@@ -76,6 +76,8 @@ unsafe extern "C" {
     pub fn CFMachPortCreateRunLoopSource(allocator: CFTypeRef, port: CFMachPortRef, order: isize) -> CFRunLoopSourceRef;
     pub fn CFRunLoopGetCurrent() -> CFRunLoopRef;
     pub fn CFRunLoopAddSource(run_loop: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFTypeRef);
+    pub fn CFRunLoopRemoveSource(run_loop: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFTypeRef);
+    pub fn CFMachPortInvalidate(port: CFMachPortRef);
     pub fn CFRunLoopRunInMode(mode: CFTypeRef, seconds: f64, return_after_source: bool) -> i32;
     pub fn CFRelease(object: CFTypeRef);
     pub fn CFStringCreateWithCString(allocator: CFTypeRef, text: *const c_char, encoding: u32) -> CFTypeRef;
@@ -101,6 +103,7 @@ unsafe extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     pub static kAXTrustedCheckOptionPrompt: CFTypeRef;
+    pub fn AXIsProcessTrusted() -> bool;
     pub fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> bool;
     pub fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     pub fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFTypeRef, value: *mut CFTypeRef) -> i32;
@@ -158,7 +161,12 @@ pub fn read_long_cf_string(text: CFTypeRef, max_chars: isize) -> Option<String> 
     done.then(|| unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())
 }
 
-/// Asks macOS for permission to watch and send keys. The first time, it shows its own dialog.
+/// Whether macOS lets Yozma watch and send keys now. Asks nobody.
+pub fn is_accessible() -> bool {
+    unsafe { AXIsProcessTrusted() }
+}
+
+/// Asks macOS for permission to watch and send keys: it shows its own dialog when it has no answer yet.
 pub fn ask_for_accessibility() -> bool {
     unsafe {
         let keys = [kAXTrustedCheckOptionPrompt];
