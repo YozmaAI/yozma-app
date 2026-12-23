@@ -7,7 +7,7 @@ import { MicDialog } from "./MicDialog";
 import { Select } from "./Select";
 import { FnHint, ShortcutDialog } from "./ShortcutDialog";
 import { IS_MAC } from "./shortcut";
-import { AccessNotice, KeysAccess, useSystemAccess } from "./SystemAccess";
+import { AccessNotice, TypingAccess, useSystemAccess } from "./SystemAccess";
 import { WindowButtons } from "./WindowButtons";
 import {
   type AuthState,
@@ -646,11 +646,10 @@ function KeyStep({ nav, current, onChoose, onPressed, onLetGo, onNext }: KeyStep
   const [broken, setBroken] = useState(false);
   const [changing, setChanging] = useState(false);
   const label = shortcutLabel(current.hotkey);
-  const unheard = useSystemAccess()?.keys === false;
 
   useEffect(() => {
     // While the dialog is open the key is being chosen, not tried.
-    if (changing || unheard) return;
+    if (changing) return;
     setWaited(false);
     keyTestStart().catch(() => setBroken(true));
     const timer = setInterval(() => {
@@ -667,7 +666,7 @@ function KeyStep({ nav, current, onChoose, onPressed, onLetGo, onNext }: KeyStep
       clearTimeout(help);
       keyTestStop().catch(() => {});
     };
-  }, [changing, unheard, current.hotkey]);
+  }, [changing, current.hotkey]);
 
   useEffect(() => {
     if (presses === 0) return;
@@ -690,9 +689,6 @@ function KeyStep({ nav, current, onChoose, onPressed, onLetGo, onNext }: KeyStep
         {nav}
         <h1>{t("setup.keyTitle")}</h1>
         <p className="lead">{withKeycap(t("setup.keyBody"), "plain", label)}</p>
-        {unheard ? (
-          <KeysAccess hotkey={current.hotkey} />
-        ) : (
         <section className="float-card wide">
           <h2>{t("setup.keyQuestion")}</h2>
           <div className="well key-well">
@@ -712,14 +708,13 @@ function KeyStep({ nav, current, onChoose, onPressed, onLetGo, onNext }: KeyStep
             </button>
           </div>
         </section>
-        )}
         {broken ? (
           <p className="problem under-card" role="alert">
             {t("setup.keyProblem")}
           </p>
         ) : (
           <p className={pressed ? "under-card good" : "under-card"} role="status">
-            {pressed ? t("setup.keyHeld") : waited && !unheard ? t(IS_MAC ? "mac.keyHelp" : "setup.keyHelp") : " "}
+            {pressed ? t("setup.keyHeld") : waited ? t(IS_MAC ? "mac.keyHelp" : "setup.keyHelp") : " "}
           </p>
         )}
         <FnHint hotkey={current.hotkey} className="under-card" />
@@ -765,6 +760,19 @@ function PracticeStep({ nav, next, hotkey, result, onResult }: PracticeStepProps
   const failed = useDictationResult(onResult);
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
+  const [later, setLater] = useState(false);
+  const untyped = useSystemAccess()?.typing === false && !later;
+  if (untyped) {
+    return (
+      <div className="setup-body ribbons">
+        <div className="center-screen">
+          {nav}
+          <h1>{t("mac.typingHead")}</h1>
+          <TypingAccess onLater={() => setLater(true)} />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="setup-body ribbons">
       <div className="center-screen">

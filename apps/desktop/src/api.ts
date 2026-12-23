@@ -356,18 +356,17 @@ export const shortcutCaptureTake = () => invoke<number | null>("shortcut_capture
 /** On a Mac: whether macOS leaves Fn alone. Elsewhere always true. */
 /** What a Mac allows Yozma. Elsewhere there is nothing to allow, and nobody asks. */
 export interface SystemAccess {
-  /** To hear the dictation key and type the text. */
-  keys: boolean;
+  /** To type the text into other apps. Without it the text is copied. */
+  typing: boolean;
   mic: "not_asked" | "blocked" | "given";
   /** Run from the disk image or from Downloads, where a Mac forgets what it allowed. */
   misplaced: boolean;
 }
 export const systemAccess = () => invoke<SystemAccess>("system_access");
-/** The Mac shows its own question. */
-export const askForKeys = () => invoke<void>("ask_for_keys");
+/** Puts Yozma on the Mac's list and opens the list. */
+export const askForTyping = () => invoke<void>("ask_for_typing");
 /** Yozma quits and opens anew: a Mac may tell a running app of a permission late. */
 export const openAgain = () => invoke<void>("open_again");
-export const openKeysSettings = () => invoke<void>("open_keys_settings");
 export const fnKeyFree = () => invoke<boolean>("fn_key_free");
 export const openKeyboardSettings = () => invoke<void>("open_keyboard_settings");
 

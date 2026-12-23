@@ -16,14 +16,20 @@ pub const MIC_SETTINGS: &str = "ms-settings:privacy-microphone";
 pub const SOUND_SETTINGS: &str = "ms-settings:sound";
 pub const KEYBOARD_SETTINGS: &str = "ms-settings:typing";
 
-/// Only a Mac asks before an app may hear and send keys.
-pub const KEYS_SETTINGS: &str = KEYBOARD_SETTINGS;
+/// Only a Mac asks before an app may type into others.
+pub const TYPING_SETTINGS: &str = KEYBOARD_SETTINGS;
 
-pub fn keys_allowed() -> bool {
+pub fn typing_allowed() -> bool {
     true
 }
 
-pub fn ask_for_keys() {}
+pub fn ask_for_typing() {}
+
+pub fn build_mark() -> Option<String> {
+    None
+}
+
+pub fn forget_older_build() {}
 
 /// Nothing here needs it.
 pub fn open_again_after_quit() -> bool {

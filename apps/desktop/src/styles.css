@@ -4925,18 +4925,10 @@ input[type="text"] {
   font-size: 12px;
 }
 
-/* On a Mac: what macOS still has to allow, and how. */
-.keys-access > p,
-.keys-access ol {
+/* On a Mac: the one switch that lets Yozma type. */
+.typing-access > p {
   margin: 8px 0 0;
   line-height: 1.55;
-}
-
-.keys-access ol {
-  display: grid;
-  gap: 6px;
-  margin-top: 12px;
-  padding-left: 20px;
 }
 
 .access-notice {

@@ -101,6 +101,14 @@ impl Desktop for WinDesktop {
             checking.elapsed().as_millis()
         );
 
+        // Sent all the same, the keys would go nowhere and the text with them.
+        if same_window && focus != FocusKind::Password && !yozma_win::system::typing_allowed() {
+            return match copy_text(text) {
+                Ok(_) => InsertOutcome::Refused(ErrorCode::TypingNotAllowed),
+                Err(error) => InsertOutcome::Failed(clipboard_code(&error)),
+            };
+        }
+
         let decision = decide(InsertContext {
             same_window,
             target_elevated: window.elevated,
