@@ -39,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -181,11 +182,12 @@ private fun MainScreen(screen: Screen, state: AppState, actions: Actions) {
             Settings(state, actions)
         }
         screen == Screen.NOTE -> {
-            BackHandler {
-                state.editingNote = null
-                state.creatingNote = false
-            }
-            NoteEditor(state, actions, note)
+            BackHandler { state.closeNote() }
+            // Sliding away, the editor keeps the note it had. Another note, as from a reminder tapped
+            // meanwhile, gets an editor of its own rather than this one with the old words in it.
+            val last = remember { arrayOf(note) }
+            if (note != null || state.creatingNote) last[0] = note
+            key(last[0]?.id) { NoteEditor(state, actions, last[0]) }
         }
         else -> Backdrop {
             Column(Modifier.fillMaxSize()) {

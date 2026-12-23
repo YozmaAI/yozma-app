@@ -2,12 +2,21 @@ package app.yozma.ui
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.res.Configuration
+import android.text.InputType
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
@@ -458,20 +467,26 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
             savedId = newId
             saved = text
             creating = false
-            persistMeta(newId)
+            // Words typed while a new note was on its way to the database had to wait for its id.
+            if (id == null && body != text) persist() else persistMeta(newId)
         }
     }
     DisposableEffect(note?.id) {
         state.onLeave = { persist() }
         onDispose { state.onLeave = null }
     }
-    fun close() {
-        persist()
-        state.editingNote = null
-        state.creatingNote = false
+    // The keyboard goes with the note, while its field is still there to let go of it.
+    val view = LocalView.current
+    val open = state.creatingNote || state.editingNote != null
+    LaunchedEffect(open) {
+        if (!open) view.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(view.windowToken, 0)
     }
-    Column(Modifier.fillMaxSize().background(Yozma.Backdrop).systemBarsPadding()) {
-        TopBar(if (note == null) t("notes.new") else t("tab.notes"), onBack = { close() }) {
+    // On its side the phone has room for the words or for the reminder's choices, not both, once the keyboard is up.
+    val cramped = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+        WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // The field ends above the keyboard, so the line being written stays in view.
+    Column(Modifier.fillMaxSize().background(Yozma.Backdrop).systemBarsPadding().imePadding()) {
+        TopBar(if (note == null) t("notes.new") else t("tab.notes"), onBack = { state.closeNote() }) {
             if (note != null) {
                 SmallAction(t("common.delete")) {
                     state.onLeave = null
@@ -479,9 +494,9 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
                     state.editingNote = null
                 }
             }
-            SmallAction(t("common.save")) { close() }
+            SmallAction(t("common.save")) { state.closeNote() }
         }
-        NoteMetaBar(
+        if (!cramped) NoteMetaBar(
             remindAt = meta.remindAt,
             repeat = meta.repeat,
             done = meta.done,
@@ -493,6 +508,8 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
         AndroidView(
             factory = { context ->
                 EditText(context).apply {
+                    // Sentences start with a capital, as in the phone's own notes.
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                     gravity = Gravity.TOP or Gravity.START
                     background = null
                     textSize = 17f
@@ -501,7 +518,12 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
                     hint = t("notes.hint")
                     setText(body)
                     doAfterTextChanged { body = it?.toString().orEmpty() }
-                    requestFocus()
+                    // A new note is there to be written: the keyboard comes at once. Asked again once the
+                    // field is on screen, since before that Android gives it no focus.
+                    if (note == null) post {
+                        requestFocus()
+                        context.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                    }
                 }
             },
             modifier = Modifier

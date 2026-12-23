@@ -46,6 +46,16 @@ class AppState(private val prefs: SharedPreferences, val version: String) {
     /** Run when the app leaves the screen, by whatever has unsaved work open. */
     var onLeave: (() -> Unit)? = null
 
+    /**
+     * The open note goes, its words kept first. Every way out of the editor comes through here, except
+     * deleting the note: the arrow, the phone's own back, a reminder tapped, a voice message shared.
+     */
+    fun closeNote() {
+        onLeave?.invoke()
+        editingNote = null
+        creatingNote = false
+    }
+
     /** Bumped whenever the app comes back to the front, so permission checks run again. */
     var tick by mutableIntStateOf(0)
 
