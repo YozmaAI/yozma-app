@@ -28,14 +28,14 @@ const BUNDLE_ID: &str = "app.yozma.desktop";
 
 /// Whether macOS lets Yozma hear the dictation key and type the text (its Accessibility permission).
 pub fn keys_allowed() -> bool {
-    is_accessible()
+    is_accessible() || crate::hook::is_listening()
 }
 
 /// Has macOS show its question. A permission is tied to one build of an app without Apple's
 /// signature: after an update the list still shows Yozma switched on, and it counts for nothing.
 /// The old answer is therefore taken away first, or there would be no question at all.
 pub fn ask_for_keys() {
-    if is_accessible() {
+    if keys_allowed() {
         return;
     }
     match Command::new("tccutil").args(["reset", "Accessibility", BUNDLE_ID]).output() {
