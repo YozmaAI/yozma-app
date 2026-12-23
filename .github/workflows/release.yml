@@ -1,0 +1,334 @@
+# Builds a Yozma release in this public repository, where Actions minutes and build storage are free:
+# the Windows installer, the Mac disk image and update archive, and the Android APK.
+#
+# Two stages, so the signing keys are never near the build:
+#   1. windows, mac, android: build from the code, with no secrets at all, and keep the unsigned files
+#      for three days.
+#   2. sign: runs only on main, only in the `release-signing` environment, and waits until the owner
+#      approves it on GitHub. Only this job can read the signing keys. It signs the files and puts them
+#      in a draft release of this repository. Nothing becomes public here: the private Yozma repository
+#      takes the draft, writes the site's download links and update manifests, and publishes it.
+#
+# Started only by hand (Actions, Release, Run workflow). There is no pull_request or
+# pull_request_target trigger, so nothing from a pull request ever runs with a key.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Desktop version, like 0.5.2"
+        required: true
+      android_version:
+        description: "Android version, like 0.3.2 (empty: no Android build)"
+        required: false
+        default: ""
+      sign:
+        description: "Sign and put the files in a draft release (off: only build, a test run)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # On-device speech (tinyasr, GPL-3.0-or-later): its models go inside the app. Pinned and checked.
+  TINYASR_COMMIT: fcb04d3b46fde69a6f73461a75567f94d613f0f9
+  UZ_MODEL_SHA256: 525696fb30a35ca5adb5615faec55553f451b9c2aa5401b33fa15bec2ae833b6
+  RU_MODEL_SHA256: 5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53
+  VAD_MODEL_SHA256: 4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.v.outputs.desktop }}
+      android: ${{ steps.v.outputs.android }}
+    steps:
+      - id: v
+        env:
+          DESKTOP: ${{ inputs.version }}
+          ANDROID: ${{ inputs.android_version }}
+          SIGN: ${{ inputs.sign }}
+          REF: ${{ github.ref }}
+        run: |
+          echo "$DESKTOP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "bad desktop version: $DESKTOP"; exit 1; }
+          if [ -n "$ANDROID" ]; then echo "$ANDROID" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "bad Android version: $ANDROID"; exit 1; }; fi
+          # A signed release comes only from main; any branch may make an unsigned test build.
+          if [ "$SIGN" = "true" ] && [ "$REF" != "refs/heads/main" ]; then echo "Signing runs only from main, not $REF."; exit 1; fi
+          echo "desktop=$DESKTOP" >> "$GITHUB_OUTPUT"
+          echo "android=$ANDROID" >> "$GITHUB_OUTPUT"
+          echo "Desktop $DESKTOP, Android ${ANDROID:-not built}, sign: $SIGN"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch and check the speech models
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/tinyasr"
+          mkdir -p "$dir"
+          base="https://raw.githubusercontent.com/dkaraush/tinyasr/$TINYASR_COMMIT/models"
+          for file in uz.tzf en-ru-uk.tzf silero_vad.onnx; do curl -fsSL --retry 3 -o "$dir/$file.gz" "$base/$file.gz"; done
+          echo "$UZ_MODEL_SHA256  $dir/uz.tzf.gz" | sha256sum -c -
+          echo "$RU_MODEL_SHA256  $dir/en-ru-uk.tzf.gz" | sha256sum -c -
+          echo "$VAD_MODEL_SHA256  $dir/silero_vad.onnx.gz" | sha256sum -c -
+          gunzip "$dir/uz.tzf.gz" "$dir/en-ru-uk.tzf.gz" "$dir/silero_vad.onnx.gz"
+          echo "YOZMA_TINYASR_DIR=$dir" >> "$GITHUB_ENV"
+      - name: Set the version
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.desktop }}
+        run: |
+          sed -i.bak -E "s/\"version\": \"[^\"]+\"/\"version\": \"$VERSION\"/" apps/desktop/src-tauri/tauri.conf.json
+          rm apps/desktop/src-tauri/tauri.conf.json.bak
+          grep -n '"version"' apps/desktop/src-tauri/tauri.conf.json
+      # No key here: the update signature is made by the sign job, from the finished installer.
+      # The crash-report address is a public value (it ships inside the app), kept as a repository variable.
+      - name: Build the installer
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          YOZMA_VERSION: ${{ needs.version.outputs.desktop }}
+          YOZMA_SENTRY_DSN: ${{ vars.YOZMA_SENTRY_DSN }}
+        run: |
+          [ -n "$YOZMA_SENTRY_DSN" ] || unset YOZMA_SENTRY_DSN
+          pnpm exec tauri build --features local-stt --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: No dev data in the build
+        shell: bash
+        run: |
+          if grep -l 'Sinov Akkaunti' apps/desktop/dist/assets/*.js; then echo "dev data reached the build"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  mac:
+    needs: version
+    # macos-14 was retired by GitHub (November 2026). 15 is Apple Silicon too.
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-mac
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch and check the speech models
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/tinyasr"
+          mkdir -p "$dir"
+          base="https://raw.githubusercontent.com/dkaraush/tinyasr/$TINYASR_COMMIT/models"
+          for file in uz.tzf en-ru-uk.tzf silero_vad.onnx; do curl -fsSL --retry 3 -o "$dir/$file.gz" "$base/$file.gz"; done
+          echo "$UZ_MODEL_SHA256  $dir/uz.tzf.gz" | shasum -a 256 -c -
+          echo "$RU_MODEL_SHA256  $dir/en-ru-uk.tzf.gz" | shasum -a 256 -c -
+          echo "$VAD_MODEL_SHA256  $dir/silero_vad.onnx.gz" | shasum -a 256 -c -
+          gunzip "$dir/uz.tzf.gz" "$dir/en-ru-uk.tzf.gz" "$dir/silero_vad.onnx.gz"
+          echo "YOZMA_TINYASR_DIR=$dir" >> "$GITHUB_ENV"
+      - name: Set the version
+        env:
+          VERSION: ${{ needs.version.outputs.desktop }}
+        run: |
+          sed -i.bak -E "s/\"version\": \"[^\"]+\"/\"version\": \"$VERSION\"/" apps/desktop/src-tauri/tauri.conf.json
+          rm apps/desktop/src-tauri/tauri.conf.json.bak
+          grep -n '"version"' apps/desktop/src-tauri/tauri.conf.json
+      - name: Build the app and the disk image
+        working-directory: apps/desktop
+        env:
+          YOZMA_VERSION: ${{ needs.version.outputs.desktop }}
+          YOZMA_SENTRY_DSN: ${{ vars.YOZMA_SENTRY_DSN }}
+        run: |
+          [ -n "$YOZMA_SENTRY_DSN" ] || unset YOZMA_SENTRY_DSN
+          pnpm exec tauri build --features local-stt --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: No dev data in the build
+        run: |
+          if grep -l 'Sinov Akkaunti' apps/desktop/dist/assets/*.js; then echo "dev data reached the build"; exit 1; fi
+      # The update archive, as Tauri makes it: the app bundle at the top of a gzipped tar.
+      - name: Pack the update archive
+        run: |
+          cd target/release/bundle/macos
+          COPYFILE_DISABLE=1 tar -czf Yozma.app.tar.gz Yozma.app
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-mac
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/macos/Yozma.app.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  android:
+    needs: version
+    if: needs.version.outputs.android != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NDK_VERSION: "27.2.12479018"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-android
+      - name: Install the NDK and cargo-ndk
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          cargo install cargo-ndk --locked
+      - name: Fetch and check the speech models
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/tinyasr"
+          mkdir -p "$dir"
+          base="https://raw.githubusercontent.com/dkaraush/tinyasr/$TINYASR_COMMIT/models"
+          for file in uz.tzf en-ru-uk.tzf silero_vad.onnx; do curl -fsSL --retry 3 -o "$dir/$file.gz" "$base/$file.gz"; done
+          echo "$UZ_MODEL_SHA256  $dir/uz.tzf.gz" | sha256sum -c -
+          echo "$RU_MODEL_SHA256  $dir/en-ru-uk.tzf.gz" | sha256sum -c -
+          echo "$VAD_MODEL_SHA256  $dir/silero_vad.onnx.gz" | sha256sum -c -
+          gunzip "$dir/uz.tzf.gz" "$dir/en-ru-uk.tzf.gz" "$dir/silero_vad.onnx.gz"
+          echo "YOZMA_TINYASR_DIR=$dir" >> "$GITHUB_ENV"
+      # 64-bit phones get the speech models inside; older 32-bit ones keep the backend only.
+      - name: Build the Rust core for the phone
+        run: |
+          out=apps/android/app/build/generated/uniffi
+          CARGO_PROFILE_RELEASE_STRIP=symbols cargo ndk -t arm64-v8a --platform 26 -o "$out/jniLibs" build -p yozma-mobile --features local-stt --release --lib
+          CARGO_PROFILE_RELEASE_STRIP=symbols cargo ndk -t armeabi-v7a --platform 26 -o "$out/jniLibs" build -p yozma-mobile --release --lib
+          cargo build -q -p yozma-mobile --features local-stt --lib
+          cargo run -q -p yozma-mobile --features bindgen --bin uniffi-bindgen -- generate --library target/debug/libyozma_mobile.so --language kotlin --out-dir "$out/kotlin" --no-format
+      # No signing configuration here, so Gradle makes app-release-unsigned.apk; the sign job signs it.
+      - name: Build the APK
+        working-directory: apps/android
+        env:
+          VERSION: ${{ needs.version.outputs.android }}
+          YOZMA_ANDROID_SIGNING: /nonexistent
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease "-PyozmaVersion=$VERSION"
+          ls -la app/build/outputs/apk/release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-android
+          path: apps/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  # The only job that can read a key. The `release-signing` environment holds the keys, lets only main
+  # in and waits for the owner's approval. Every action here is pinned to a full commit, and no key is
+  # written anywhere but the runner's temporary folder, which is gone when the job ends.
+  sign:
+    needs: [version, windows, mac, android]
+    if: >-
+      always() && inputs.sign && github.repository == 'YozmaAI/yozma-app' && github.ref == 'refs/heads/main' &&
+      needs.windows.result == 'success' && needs.mac.result == 'success' &&
+      (needs.android.result == 'success' || needs.android.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release-signing
+    permissions:
+      contents: write
+    env:
+      # The Yozma release key's certificate: an APK signed with anything else is refused.
+      EXPECTED_CERT: "fb329b11715511d3e1e3850de1ec5f250ace65786e13f1d95ddcb779ab542668"
+      TAURI_CLI: "2.12.4"
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/files
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Sign the desktop updates
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERSION: ${{ needs.version.outputs.desktop }}
+        run: |
+          set -euo pipefail
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "TAURI_SIGNING_PRIVATE_KEY is missing in the release-signing environment."; exit 1; }
+          cd "$RUNNER_TEMP/files"
+          exe="unsigned-windows/Yozma_${VERSION}_x64-setup.exe"
+          [ -f "$exe" ] || { ls -R; echo "no Windows installer for $VERSION"; exit 1; }
+          # The Tauri CLI at the exact version the app is built with, without install scripts.
+          npm install --no-save --ignore-scripts --prefix "$RUNNER_TEMP/tauri" "@tauri-apps/cli@$TAURI_CLI" > /dev/null
+          tauri="$RUNNER_TEMP/tauri/node_modules/.bin/tauri"
+          "$tauri" signer sign "$exe"
+          "$tauri" signer sign unsigned-mac/macos/Yozma.app.tar.gz
+          ls -la unsigned-windows unsigned-mac/*
+      - name: Sign the APK
+        if: needs.version.outputs.android != ''
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEYSTORE" ] || { echo "ANDROID_KEYSTORE_BASE64 is missing in the release-signing environment."; exit 1; }
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          cd "$RUNNER_TEMP/files/unsigned-android"
+          printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
+          "$tools/zipalign" -p -f 4 app-release-unsigned.apk app-release-aligned.apk
+          # Passwords go to apksigner through the environment, never on the command line.
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out app-release.apk app-release-aligned.apk
+          rm -f "$RUNNER_TEMP/release.jks" app-release-aligned.apk app-release-unsigned.apk
+          digest=$("$tools/apksigner" verify --print-certs app-release.apk | sed -n 's/.*certificate SHA-256 digest: \([0-9a-f]*\).*/\1/p' | head -1)
+          if [ "$digest" != "$EXPECTED_CERT" ]; then echo "The APK is signed with $digest, not the Yozma release key."; exit 1; fi
+          echo "Signed with the Yozma release key. $(du -h app-release.apk | cut -f1)"
+      # A draft is visible only to the repository's own people. The Yozma repository publishes it.
+      - name: Put the signed files in a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.desktop }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/files"
+          files=$(find . -type f \( -name '*.exe' -o -name '*.sig' -o -name '*.dmg' -o -name 'Yozma.app.tar.gz' -o -name 'app-release.apk' \))
+          echo "$files"
+          tag="v$VERSION"
+          if gh release view "$tag" --repo "$REPO" > /dev/null 2>&1; then
+            # Only a draft may get new files: a published version is never changed after the fact.
+            draft=$(gh release view "$tag" --repo "$REPO" --json isDraft --jq .isDraft)
+            [ "$draft" = "true" ] || { echo "$tag is already published: choose a new version."; exit 1; }
+            gh release upload "$tag" $files --repo "$REPO" --clobber
+          else
+            gh release create "$tag" $files --repo "$REPO" --draft --target "$SHA" --title "Yozma $VERSION" --notes "Yozma $VERSION"
+          fi
