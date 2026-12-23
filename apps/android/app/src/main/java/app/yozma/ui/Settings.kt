@@ -140,6 +140,13 @@ fun Settings(state: AppState, actions: Actions) {
                 modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
             )
             Text(t("settings.keyboardHint"), style = Yozma.Small, modifier = Modifier.padding(bottom = 4.dp))
+            Text(t("settings.keyboardLanguages"), style = Yozma.Small, modifier = Modifier.padding(bottom = 4.dp))
+            val keys = remember { app.yozma.keyboard.KeyboardPrefs(context) }
+            var vibrate by remember { mutableStateOf(keys.vibrate) }
+            Toggle(t("settings.keyVibrate"), vibrate) { on ->
+                keys.vibrate = on
+                vibrate = on
+            }
             if (!chosen) {
                 if (app.yozma.Permissions.keyboardEnabled(context)) {
                     Link(t("keyboard.choose")) { actions.pickKeyboard() }

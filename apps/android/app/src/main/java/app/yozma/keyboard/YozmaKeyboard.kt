@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
@@ -21,6 +22,7 @@ import android.view.inputmethod.InputMethodSubtype
 import android.provider.Settings
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -81,6 +83,8 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
     private val surface = KeyboardSurface()
     private val composer = Composer()
     private lateinit var hold: HoldToTalk
+    private lateinit var prefs: KeyboardPrefs
+    private var vibrate = true
     private var recorder: Recorder? = null
 
     /** Counts the fields this keyboard has served. A dictation belongs to the one it began in. */
@@ -109,6 +113,7 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
     private val looking = Runnable { lookAgain() }
     private val holdCheck = Runnable { holdDue() }
     private val clearNote = Runnable { ui.note = null }
+    private val hideLanguage = Runnable { ui.languageChanged = false }
 
     override fun onCreate() {
         super.onCreate()
@@ -118,6 +123,7 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         // The engine's messages in the app's language, even when Android starts the keyboard first.
         I18n.syncCore(this)
         val density = resources.displayMetrics.density
+        prefs = KeyboardPrefs(this)
         hold = HoldToTalk(holdMs = HOLD_MS, slopPx = 12 * density, stepPx = 14 * density)
         Dictation.attach(this, surface)
         getSystemService(ClipboardManager::class.java)?.addPrimaryClipChangedListener(clipListener)
@@ -149,6 +155,16 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         view.setViewTreeSavedStateRegistryOwner(this)
     }
 
+    /** Never the whole screen: sideways, Android would cover the app and leave the words out of sight. */
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
+    /** The phone's own back and keyboard buttons under the keys: dark on the light keyboard, light on the dark one. */
+    private fun tintSystemButtons() {
+        val window = window.window ?: return
+        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = !dark
+    }
+
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         val key = "${attribute.packageName}/${attribute.fieldId}/${attribute.fieldName}"
@@ -168,7 +184,10 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         registry.currentState = Lifecycle.State.RESUMED
-        ui.language = KeyboardLanguage.from(tagOf(currentSubtype()))
+        hearSubtype(currentSubtype())
+        vibrate = prefs.vibrate
+        ui.teachHold = prefs.spaceHolds < HOLD_LESSONS
+        tintSystemButtons()
         window.window?.decorView?.let { decor -> ViewCompat.getRootWindowInsets(decor)?.let { ui.bottomInset = bottomOf(it) } }
         if (!restarting) {
             ui.page = startPage(info.inputType)
@@ -219,8 +238,17 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
 
     override fun onCurrentInputMethodSubtypeChanged(newSubtype: InputMethodSubtype?) {
         super.onCurrentInputMethodSubtypeChanged(newSubtype)
-        ui.language = KeyboardLanguage.from(tagOf(newSubtype))
+        hearSubtype(newSubtype)
         ui.page = Page.LETTERS
+    }
+
+    /** Android names a language: a new one is the person's choice in its list, the old one again is not. */
+    private fun hearSubtype(subtype: InputMethodSubtype?) {
+        val tag = tagOf(subtype)
+        val kept = prefs.choice
+        val choice = kept?.named(tag) ?: LanguageChoice(KeyboardLanguage.from(tag), tag)
+        if (choice != kept) prefs.choice = choice
+        ui.language = choice.language
     }
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
@@ -407,7 +435,7 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
             KeyKind.MORE_SYMBOLS -> ui.page = Page.MORE_SYMBOLS
             KeyKind.LETTERS -> ui.page = Page.LETTERS
             KeyKind.ENTER -> enter()
-            KeyKind.GLOBE -> nextKeyboard()
+            KeyKind.GLOBE -> nextLanguage()
             KeyKind.COMMA_EMOJI -> {
                 ui.page = Page.EMOJI
                 ui.suggestions = emptyList()
@@ -431,16 +459,21 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         }
     }
 
-    /** The next keyboard, or the next of Yozma's languages, as Android orders them. */
-    private fun nextKeyboard() {
-        val switched = if (Build.VERSION.SDK_INT >= 28) {
-            switchToNextInputMethod(false)
-        } else {
-            val token = window.window?.attributes?.token
-            @Suppress("DEPRECATION")
-            token != null && getSystemService(InputMethodManager::class.java)?.switchToNextInputMethod(token, false) == true
-        }
-        if (!switched) pickKeyboard()
+    /**
+     * The next of Yozma's own languages, as the globe does on Gboard. Android's list of languages is
+     * not asked: it has only the phone's own one on until the person finds it deep in Settings. Another
+     * keyboard is a hold of the globe away.
+     */
+    private fun nextLanguage() {
+        val choice = (prefs.choice ?: LanguageChoice(ui.language, tagOf(currentSubtype()))).next()
+        prefs.choice = choice
+        ui.language = choice.language
+        ui.page = Page.LETTERS
+        ui.suggestions = emptyList()
+        // The space bar names the language for a moment, in place of its hint.
+        ui.languageChanged = true
+        main.removeCallbacks(hideLanguage)
+        main.postDelayed(hideLanguage, LANGUAGE_SHOWN_MS)
     }
 
     override fun pickKeyboard() {
@@ -460,7 +493,12 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
     }
 
     private fun holdDue() {
-        if (hold.holdDue(SystemClock.uptimeMillis()) && startDictation(BubbleAction.HOLD_START)) hold.started()
+        if (!hold.holdDue(SystemClock.uptimeMillis()) || !startDictation(BubbleAction.HOLD_START)) return
+        hold.started()
+        if (ui.teachHold) {
+            prefs.spaceHolds++
+            ui.teachHold = prefs.spaceHolds < HOLD_LESSONS
+        }
     }
 
     override fun spaceMove(dx: Float) {
@@ -678,6 +716,19 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         recorder = null
     }
 
+    /**
+     * A light tick under a key, on the keyboard's own switch: the view's own feedback is silent on
+     * phones where touch feedback is off, and then nothing says the key was pressed.
+     */
+    override fun tick() {
+        if (!vibrate) return
+        val vibrator = getSystemService(Vibrator::class.java) ?: return
+        if (!vibrator.hasVibrator()) return
+        val effect = if (Build.VERSION.SDK_INT >= 29) VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+            else VibrationEffect.createOneShot(10, VibrationEffect.DEFAULT_AMPLITUDE)
+        vibrator.vibrate(effect)
+    }
+
     private fun buzz() {
         val vibrator = getSystemService(Vibrator::class.java) ?: return
         if (vibrator.hasVibrator()) vibrator.vibrate(VibrationEffect.createOneShot(20, VibrationEffect.DEFAULT_AMPLITUDE))
@@ -823,6 +874,9 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
 
     companion object {
         private const val HOLD_MS = 300L
+        /** The space bar says it can be held until it has been, this many times. */
+        private const val HOLD_LESSONS = 3
+        private const val LANGUAGE_SHOWN_MS = 1_500L
         private const val TYPING_PREFS = "keyboard_typing"
         private const val SAVE_WORDS_MS = 2_000L
         private const val RECENT_EMOJI = 32

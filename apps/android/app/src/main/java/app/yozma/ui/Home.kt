@@ -34,12 +34,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Create
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -261,11 +256,11 @@ private fun BottomTabs(state: AppState) {
             .navigationBarsPadding()
             .padding(horizontal = 6.dp, vertical = 8.dp),
     ) {
-        TabButton(state, Tab.HOME, Icons.Filled.Home, t("tab.home"))
-        TabButton(state, Tab.DICTIONARY, Icons.AutoMirrored.Filled.List, t("tab.dictionary"))
-        TabButton(state, Tab.SNIPPETS, Icons.Filled.Star, t("tab.snippets"))
-        TabButton(state, Tab.NOTES, Icons.Filled.Create, t("tab.notes"))
-        TabButton(state, Tab.FILES, Icons.Filled.PlayArrow, t("tab.files"))
+        TabButton(state, Tab.HOME, TabIcons.Home, t("tab.home"))
+        TabButton(state, Tab.DICTIONARY, TabIcons.Dictionary, t("tab.dictionary"))
+        TabButton(state, Tab.SNIPPETS, TabIcons.Snippets, t("tab.snippets"))
+        TabButton(state, Tab.NOTES, TabIcons.Notes, t("tab.notes"))
+        TabButton(state, Tab.FILES, TabIcons.Files, t("tab.files"))
     }
 }
 

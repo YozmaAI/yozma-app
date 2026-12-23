@@ -294,6 +294,12 @@ private val TEXTS: Map<String, Array<String>> = mapOf(
         "Нажмите микрофон вверху или удерживайте пробел и говорите.",
         "Tap the microphone at the top, or hold the space bar, and speak.",
     ),
+    "settings.keyboardLanguages" to arrayOf(
+        "Klaviaturadagi 🌐 tugmasi özbekça, rusça va inglizçani almaştiradi. Bosib tursangiz, boşqa klaviaturalar çiqadi.",
+        "Кнопка 🌐 на клавиатуре переключает узбекский, русский и английский. Удержите её, чтобы выбрать другую клавиатуру.",
+        "The 🌐 key switches between Uzbek, Russian and English. Hold it to pick another keyboard.",
+    ),
+    "settings.keyVibrate" to arrayOf("Bosganda tebraniş", "Вибрация при нажатии", "Vibrate on keypress"),
     "settings.keyboardList" to arrayOf("Klaviaturalar röyxati", "Список клавиатур", "Keyboards in Settings"),
     "settings.bubbleHint" to arrayOf(
         "Qöşimça usul: istalgan klaviatura bilan işlaydi, lekin ekran ustida körsatiş va maxsus imkoniyatlar ruxsati kerak.",
@@ -319,7 +325,8 @@ private val TEXTS: Map<String, Array<String>> = mapOf(
     "kb.undo" to arrayOf("Qaytariş", "Отменить", "Undo"),
     "kb.shift" to arrayOf("Katta harf", "Заглавные буквы", "Shift"),
     "kb.delete" to arrayOf("Öçiriş", "Удалить", "Delete"),
-    "kb.switch" to arrayOf("Boşqa klaviatura", "Другая клавиатура", "Next keyboard"),
+    "kb.switch" to arrayOf("Keyingi til", "Следующий язык", "Next language"),
+    "kb.holdSpace" to arrayOf("Bosib turib gapiring", "Удержите и говорите", "Hold to speak"),
     "kb.enter" to arrayOf("Kiritiş", "Ввод", "Enter"),
     "kb.emoji" to arrayOf("Emoji", "Эмодзи", "Emoji"),
     "kb.clipboard" to arrayOf("Bufer", "Буфер обмена", "Clipboard"),

@@ -2,6 +2,9 @@ package app.yozma.keyboard
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,6 +31,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,10 +95,36 @@ fun EmojiPanel(state: KeyboardState, actions: KeyboardActions, colors: KeyColors
                 Text(state.language.lettersLabel, style = Yozma.Label.copy(fontSize = 14.sp, color = colors.ink))
             }
             PanelKey(Modifier.weight(1f), colors, background = colors.key, onClick = { actions.type(" ") }) {}
-            PanelKey(Modifier.width(72.dp), colors, onClick = actions::backspace) {
-                Icon(KeyIcons.Backspace, contentDescription = t("kb.delete"), tint = colors.ink, modifier = Modifier.size(22.dp))
-            }
+            BackspaceKey(Modifier.width(72.dp), colors, actions)
         }
+    }
+}
+
+/** Rubs out one sign with a tap, and goes on while it is held, as the one among the letters does. */
+@Composable
+private fun BackspaceKey(modifier: Modifier, colors: KeyColors, actions: KeyboardActions) {
+    Box(
+        modifier
+            .fillMaxHeight()
+            .padding(horizontal = 3.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(colors.function)
+            .semantics { onClick { actions.backspace(); true } }
+            .pointerInput(actions) {
+                awaitEachGesture {
+                    awaitFirstDown()
+                    actions.tick()
+                    actions.backspace()
+                    var wait = REPEAT_START_MS
+                    while (withTimeoutOrNull(wait) { waitForUpOrCancellation(); true } == null) {
+                        actions.backspace()
+                        wait = REPEAT_EVERY_MS
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(KeyIcons.Backspace, contentDescription = t("kb.delete"), tint = colors.ink, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -151,9 +183,7 @@ fun ClipboardPanel(state: KeyboardState, actions: KeyboardActions, colors: KeyCo
                 Text(state.language.lettersLabel, style = Yozma.Label.copy(fontSize = 14.sp, color = colors.ink))
             }
             PanelKey(Modifier.weight(1f), colors, background = colors.key, onClick = { actions.type(" ") }) {}
-            PanelKey(Modifier.width(72.dp), colors, onClick = actions::backspace) {
-                Icon(KeyIcons.Backspace, contentDescription = t("kb.delete"), tint = colors.ink, modifier = Modifier.size(22.dp))
-            }
+            BackspaceKey(Modifier.width(72.dp), colors, actions)
         }
     }
 }
