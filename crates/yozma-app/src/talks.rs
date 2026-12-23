@@ -5,7 +5,9 @@ use crate::{CloudLink, ErrorKind};
 use std::pin::pin;
 use yozma_cloud::{CloudError, MeetingAnswer, MeetingSummary, MeetingWords, SummaryTurn};
 use yozma_core::Locale;
+use yozma_core::ports::SessionStore;
 use yozma_store::{Meeting, MeetingFix, Store, StoreError};
+use yozma_text::{ApostropheStyle, legacy_to_new_latin, mend_mixed_words, new_to_legacy_latin, normalize_apostrophes};
 
 /// As many earlier questions as the backend takes.
 const EARLIER: usize = 10;
@@ -31,13 +33,48 @@ fn refused(error: CloudError) -> &'static str {
     }
 }
 
+/// As it goes to the model: Uzbek in the 1995 spelling. In the letters of the 2026 alphabet the model
+/// took `ön million`, ten million, for one million.
+fn sent(text: &str) -> String {
+    new_to_legacy_latin(text, ApostropheStyle::Official)
+}
+
+/// As it is shown: in the alphabet the person writes in. Cyrillic, Russian and English come as they
+/// should be read.
+fn shown(text: &str, locale: Locale, style: ApostropheStyle) -> String {
+    if locale == Locale::UzLatin { normalize_apostrophes(&mend_mixed_words(text), style) } else { text.into() }
+}
+
+fn shown_summary(mut summary: MeetingSummary, locale: Locale, style: ApostropheStyle) -> MeetingSummary {
+    let show = |text: &mut String| *text = shown(text, locale, style);
+    show(&mut summary.title);
+    show(&mut summary.tldr);
+    for topic in &mut summary.topics {
+        show(&mut topic.title);
+        topic.points.iter_mut().for_each(|point| show(&mut point.text));
+    }
+    summary.decisions.iter_mut().chain(&mut summary.open_questions).for_each(|point| show(&mut point.text));
+    for step in &mut summary.next_steps {
+        show(&mut step.action);
+        step.owner.iter_mut().chain(&mut step.due).for_each(show);
+    }
+    summary
+}
+
+/// A correction of what was sent, as one of what is kept.
+fn fix_of(meeting: &Meeting, turn: usize, wrong: &str, right: &str) -> Option<MeetingFix> {
+    let kept = &meeting.turns.get(turn)?.text;
+    let spell = |word: &str| if *kept == sent(kept) { word.into() } else { legacy_to_new_latin(word) };
+    Some(MeetingFix { turn, wrong: spell(wrong), right: spell(right) })
+}
+
 fn words(meeting: &Meeting, until_ms: u64, locale: Locale) -> MeetingWords {
-    let turns = meeting.turns.iter().map(|turn| SummaryTurn { side: turn.side.as_str(), start_ms: turn.start_ms, text: turn.text.clone() });
+    let turns = meeting.turns.iter().map(|turn| SummaryTurn { side: turn.side.as_str(), start_ms: turn.start_ms, text: sent(&turn.text) });
     MeetingWords {
         id: meeting.uid.clone(),
         seconds: until_ms.saturating_sub(meeting.started_at_ms) / 1_000,
         locale,
-        notes: meeting.notes.clone(),
+        notes: sent(&meeting.notes),
         turns: turns.collect(),
     }
 }
@@ -72,6 +109,7 @@ pub async fn summarize(
     // Its last sentences may still be on their way, and they often hold what was agreed.
     let ended = meeting.ended_at_ms.ok_or("not_ready")?;
     let words = words(&meeting, ended, locale);
+    let style = store.settings().apostrophe;
     let mut whole = pin!(link.summarize_meeting(words.clone(), template.into(), false));
     let answer = if kept(&meeting).is_some_and(|summary| !summary.draft) {
         whole.await
@@ -82,6 +120,7 @@ pub async fn summarize(
             draft = link.summarize_meeting(words, template.into(), true) => {
                 match draft {
                     Ok(draft) => {
+                        let draft = shown_summary(draft, locale, style);
                         store.save_meeting_summary(id, &serde_json::to_string(&draft).expect("a summary is plain data"), &[]).map_err(unkept)?;
                         drafted();
                     }
@@ -91,9 +130,8 @@ pub async fn summarize(
             }
         }
     };
-    let summary = answer.map_err(refused)?;
-    let fixes: Vec<MeetingFix> =
-        summary.corrections.iter().map(|fix| MeetingFix { turn: fix.turn, wrong: fix.wrong.clone(), right: fix.right.clone() }).collect();
+    let summary = shown_summary(answer.map_err(refused)?, locale, style);
+    let fixes: Vec<MeetingFix> = summary.corrections.iter().filter_map(|fix| fix_of(&meeting, fix.turn, &fix.wrong, &fix.right)).collect();
     let json = serde_json::to_string(&summary).expect("a summary is plain data");
     let done = store.save_meeting_summary(id, &json, &fixes).map_err(unkept)?;
     log::info!("meeting summary: kept, {done} of {} corrections made", fixes.len());
@@ -116,8 +154,12 @@ pub async fn ask(
     let until = meeting.ended_at_ms.unwrap_or_else(yozma_store::now_ms);
     let mut earlier: Vec<MeetingAnswer> = meeting.answers.iter().filter_map(|said| serde_json::from_str(said).ok()).collect();
     earlier.drain(..earlier.len().saturating_sub(EARLIER));
+    for item in &mut earlier {
+        (item.question, item.answer) = (sent(&item.question), sent(&item.answer));
+    }
     let question: String = question.trim().chars().take(MAX_QUESTION_CHARS).collect();
-    let answer = link.ask_meeting(words(&meeting, until, locale), question, command, earlier).await.map_err(refused)?;
+    let answer = link.ask_meeting(words(&meeting, until, locale), sent(&question), command, earlier).await.map_err(refused)?;
+    let answer = MeetingAnswer { answer: shown(&answer.answer, locale, store.settings().apostrophe), question, ..answer };
     let json = serde_json::to_string(&answer).expect("an answer is plain data");
     store.add_meeting_answer(id, &json).map_err(unkept)
 }
@@ -140,6 +182,24 @@ mod tests {
             summary: None,
             answers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_model_gets_the_older_spelling_and_the_person_their_own() {
+        let meeting = meeting(&["Ön million söm, Dilşot aytdi."]);
+        assert_eq!(words(&meeting, 60_000, Locale::UzLatin).turns[0].text, "Oʻn million soʻm, Dilshot aytdi.");
+        let answer = "Oʻn million so'm kecha ajratildi, Dilshod aytdi: «Хорошо».";
+        assert_eq!(shown(answer, Locale::UzLatin, ApostropheStyle::New), "Ön million söm keça ajratildi, Dilşod aytdi: «Хорошо».");
+        assert_eq!(shown("Javob keча keldi", Locale::UzLatin, ApostropheStyle::Official), "Javob kecha keldi");
+        assert_eq!(shown("API-интеграция, oʻn", Locale::Russian, ApostropheStyle::New), "API-интеграция, oʻn");
+    }
+
+    #[test]
+    fn a_correction_is_made_in_the_letters_the_meeting_is_kept_in() {
+        let fix = |kept: &str| fix_of(&meeting(&[kept]), 0, "Dilshot", "Dilshod").unwrap();
+        assert_eq!((fix("Dilşot keldi").wrong.as_str(), fix("Dilşot keldi").right.as_str()), ("Dilşot", "Dilşod"));
+        assert_eq!(fix("Dilshot keldi").wrong, "Dilshot");
+        assert_eq!(fix_of(&meeting(&[]), 3, "a", "b"), None);
     }
 
     #[test]

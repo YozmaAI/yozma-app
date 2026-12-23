@@ -34,7 +34,7 @@ pub use search::{ExcerptPart, Query as SearchQuery};
 pub use seed::seed_entries;
 pub use snippets::{SNIPPET_THRESHOLD, Snippet, SnippetMatch, apply_snippets, find_snippet};
 pub use style::{TextStyle, apply_style};
-pub use translit::{cyrillic_to_latin, latin_to_cyrillic};
+pub use translit::{cyrillic_to_latin, latin_to_cyrillic, mend_mixed_words};
 
 /// Rewrites the first letter of each sentence. A dot counts only with a space after it, so
 /// `my.gov.uz` and `3.5` stay whole, and a word with capitals further on (`iPhone`, `USB`) stays too.

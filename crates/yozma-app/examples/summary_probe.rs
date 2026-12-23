@@ -18,8 +18,8 @@ fn main() {
     let store = open_store(data_dir, CredentialChoice::Memory).expect("the database");
     let id = store.start_meeting().unwrap().expect("a key to seal with");
     let turns = [
-        (MeetingSide::Them, 2_000, "Sinovni qachon boshlaymiz?"),
-        (MeetingSide::You, 9_000, "Dushanba kuni boshlayman, juma kuni natijani yuboraman."),
+        (MeetingSide::Them, 2_000, "Sinovni qaçon boşlaymiz? Ön million söm ajratdik, Dilşod ham bor."),
+        (MeetingSide::You, 9_000, "Duşanba kuni boşlayman. Dilşot juma kuni soat ön birda natijani yuboradi."),
     ];
     for (side, start_ms, text) in turns {
         store.add_meeting_turn(id, &MeetingTurn { side, start_ms, text: text.into() }).unwrap();
@@ -29,7 +29,10 @@ fn main() {
     println!("what I missed:  {:?}", runtime.block_on(talks::ask(&store, &link, id, "", None, Locale::UzLatin)));
     store.end_meeting(id).unwrap();
     println!("after it:       {:?}", runtime.block_on(talks::summarize(&store, &link, id, "sales", Locale::UzLatin, drafted)));
-    println!("a question:     {:?}", runtime.block_on(talks::ask(&store, &link, id, "Sinov qachon?", None, Locale::UzLatin)));
+    println!(
+        "a question:     {:?}",
+        runtime.block_on(talks::ask(&store, &link, id, "Sinovga qança pul ajratildi?", None, Locale::UzLatin))
+    );
     println!("a command:      {:?}", runtime.block_on(talks::ask(&store, &link, id, "", Some("followUp".into()), Locale::UzLatin)));
     let meeting = store.meeting(id).unwrap().unwrap();
     println!("answers:        {:#?}", meeting.answers);

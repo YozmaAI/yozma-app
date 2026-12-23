@@ -365,6 +365,7 @@ mod tests {
     use super::*;
     use crate::TextKey;
     use std::path::{Path, PathBuf};
+    use yozma_core::library::LibraryStore;
 
     struct Temp(PathBuf);
 
@@ -519,6 +520,18 @@ mod tests {
         assert_eq!(store.meeting(id).unwrap(), None);
         let left: i64 = Connection::open(&temp.0).unwrap().query_row("SELECT count(*) FROM meeting_turn", [], |row| row.get(0)).unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_meeting_from_before_signing_in_goes_to_the_first_account_only() {
+        let temp = Temp::new("first-account");
+        let store = open(&temp.0);
+        let id = store.start_meeting().unwrap().unwrap();
+        store.add_meeting_turn(id, &said(MeetingSide::You, 0, "Salom")).unwrap();
+        store.adopt_account("first");
+        assert_eq!(store.meeting(id).unwrap().map(|meeting| meeting.turns.len()), Some(1));
+        store.adopt_account("second");
+        assert!(store.meeting(id).unwrap().is_none());
     }
 
     #[test]
