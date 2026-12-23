@@ -1,5 +1,12 @@
 package app.yozma.ui
 
+import android.content.res.Configuration
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -138,6 +145,18 @@ fun Backdrop(@Suppress("UNUSED_PARAMETER") ribbons: Boolean = false, content: @C
         content()
     }
 }
+
+/** Whether the keyboard is up. Asked this way a screen is laid out again when it comes or goes, not at every step of its slide. */
+@Composable
+fun keyboardUp(): Boolean {
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    return remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }.value
+}
+
+/** The keyboard is up and the phone lies on its side: there is room for the field being written in, and nothing else. */
+@Composable
+fun cramped(): Boolean = keyboardUp() && LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
 /** A paper card with a hairline edge and the site's 16 dp corners. */
 @Composable

@@ -63,6 +63,29 @@ class HoldToTalk(private val holdMs: Long = 300, private val slopPx: Float = 24f
 }
 
 /**
+ * A long press's choices in a row, in pixels: `left` is where the row starts and `cell` how wide each
+ * one is. As on Gboard the first choice stands over the finger, so letting go without moving gives it;
+ * where the row would run off the right side it goes the other way, the first choice at its right end.
+ */
+data class ChoiceRow(val options: List<String>, val left: Float, val cell: Float, val first: Int) {
+    /** The choice over `x`, or the nearest one. */
+    fun at(x: Float): Int = ((x - left) / cell).toInt().coerceIn(0, options.size - 1)
+
+    companion object {
+        /** `center` is the middle of the key held, `width` the keyboard's. */
+        fun over(center: Float, options: List<String>, cell: Float, width: Float): ChoiceRow {
+            val span = cell * options.size
+            val start = center - cell / 2
+            return if (start + span <= width || options.size == 1) {
+                ChoiceRow(options, start.coerceAtMost(width - span).coerceAtLeast(0f), cell, first = 0)
+            } else {
+                ChoiceRow(options.reversed(), (start + cell - span).coerceAtMost(width - span).coerceAtLeast(0f), cell, first = options.size - 1)
+            }
+        }
+    }
+}
+
+/**
  * The words of a dictation in the field: shown as composing text while they are heard (live text,
  * on the plans that have it), then committed in their place once the final text is ready. The
  * space in front is decided once, from the letter before the cursor when the first words came,

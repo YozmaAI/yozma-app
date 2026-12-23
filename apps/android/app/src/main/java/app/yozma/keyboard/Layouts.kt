@@ -24,12 +24,18 @@ data class KeyRow(val keys: List<Key>, val inset: Float = 0f, val short: Boolean
 
 /** The four keyboards Android lists under Yozma, by the tag of their subtype. */
 enum class KeyboardLanguage(val tag: String, val spaceLabel: String, val lettersLabel: String) {
-    UZ_LATN("uz-Latn", "UZ", "ABC"),
-    UZ_CYRL("uz-Cyrl", "ЎЗ", "АБВ"),
-    RU("ru", "RU", "АБВ"),
-    EN("en-US", "EN", "ABC");
+    UZ_LATN("uz-Latn", "Özbekça", "ABC"),
+    UZ_CYRL("uz-Cyrl", "Ўзбекча", "АБВ"),
+    RU("ru", "Русский", "АБВ"),
+    EN("en-US", "English", "ABC");
+
+    /** The one the globe goes to from here. Uzbek Cyrillic is only in Android's own list, and leads back to the first. */
+    fun next(): KeyboardLanguage = GLOBE[(GLOBE.indexOf(this) + 1) % GLOBE.size]
 
     companion object {
+        /** What the globe goes round inside Yozma, with nothing to switch on in Android's settings. */
+        val GLOBE = listOf(UZ_LATN, RU, EN)
+
         /** From a subtype's language tag or old-style locale (`uz_UZ`, `ru_RU`, `en_US`). */
         fun from(tag: String?): KeyboardLanguage {
             val value = tag.orEmpty().replace('_', '-').lowercase(Locale.ROOT)
@@ -42,6 +48,17 @@ enum class KeyboardLanguage(val tag: String, val spaceLabel: String, val letters
             }
         }
     }
+}
+
+/**
+ * The language the keyboard is in. The globe chooses it here; `subtype` is the one Android last named,
+ * so a new choice in Android's own list counts too, and hearing the old one again changes nothing.
+ */
+data class LanguageChoice(val language: KeyboardLanguage, val subtype: String?) {
+    fun named(tag: String?): LanguageChoice =
+        if (tag == null || tag == subtype) this else LanguageChoice(KeyboardLanguage.from(tag), tag)
+
+    fun next(): LanguageChoice = copy(language = language.next())
 }
 
 enum class Page { LETTERS, SYMBOLS, MORE_SYMBOLS, EMOJI, CLIPBOARD }

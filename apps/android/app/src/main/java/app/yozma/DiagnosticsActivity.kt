@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +16,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.WindowCompat
 
 /**
  * For testing on real phones: what is granted, the two microphone modes, and the log. Plain views
@@ -57,9 +59,11 @@ class DiagnosticsActivity : Activity() {
             prefs.modeB = checked == modeB.id
             if (BubbleService.instance != null) startForegroundService(Intent(this, BubbleService::class.java))
         }
-        column.addView(modes)
+        // The two ways of holding the microphone are compared on test builds only.
+        val testing = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (testing) column.addView(modes)
 
-        column.addView(CheckBox(this).apply {
+        if (testing) column.addView(CheckBox(this).apply {
             text = "Tugma har doim körinsin"
             isChecked = prefs.alwaysShow
             setOnCheckedChangeListener { _, checked ->
@@ -80,14 +84,23 @@ class DiagnosticsActivity : Activity() {
         }
         column.addView(log)
         column.addView(Button(this).apply {
-            text = "Jurnalni nusxalash"
+            text = "Jurnalni nusxalaş"
             isAllCaps = false
             setOnClickListener {
                 val clipboard = getSystemService(ClipboardManager::class.java)
                 clipboard.setPrimaryClip(ClipData.newPlainText("Yozma jurnal", statusText() + "\n\n" + Diag.text()))
             }
         })
-        setContentView(ScrollView(this).apply { addView(column) })
+        // Android 15 draws a page under the clock and the bar at the bottom unless it asks for room.
+        // The page is light, so the clock and the signs above it have to be dark.
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
+        setContentView(ScrollView(this).apply {
+            fitsSystemWindows = true
+            addView(column)
+        })
     }
 
     override fun onResume() {
@@ -111,7 +124,7 @@ class DiagnosticsActivity : Activity() {
             "${mark(Permissions.overlay(this))} Ustida körsatiş",
             "${mark(Permissions.accessibility(this))} Accessibility",
             "${mark(Permissions.notifications(this))} Bildirishnoma",
-            "${mark(Permissions.battery(this))} Batareya cheklovisiz",
+            "${mark(Permissions.battery(this))} Batareya çeklovisiz",
             "${mark(BubbleService.instance != null)} Tugma xizmati",
         ).joinToString("\n")
     }

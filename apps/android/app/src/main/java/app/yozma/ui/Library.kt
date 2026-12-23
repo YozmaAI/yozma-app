@@ -69,5 +69,6 @@ interface LibraryActions {
     fun setNoteMeta(id: Long, remindAtMs: Long?, repeat: String?, done: Boolean, pinned: Boolean, onSaved: () -> Unit = {})
     /** A time said in the words, as a reminder on the phone's clock: its time and repeat, or null. */
     fun spokenReminder(text: String, onHeard: (Pair<Long, String?>?) -> Unit)
+    fun openExactAlarmSettings()
     fun deleteAccount()
 }

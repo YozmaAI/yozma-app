@@ -2,12 +2,17 @@ package app.yozma.ui
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.text.InputType
+import android.view.View
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
@@ -379,6 +384,8 @@ private fun NoteMetaBar(
     heard: Pair<Long, String?>?,
     onChange: (Long?, String?, Boolean, Boolean) -> Unit,
     onDismissHeard: () -> Unit,
+    /** Set while the phone may ring a reminder late: opens the page that lets it ring on time. */
+    onExact: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
@@ -404,6 +411,11 @@ private fun NoteMetaBar(
                 NoteChoice(t("notes.repeatNone"), chosen = repeat == null) { onChange(remindAt, null, done, pinned) }
                 NoteChoice(t("notes.repeatDaily"), chosen = repeat == "daily") { onChange(remindAt, "daily", done, pinned) }
                 NoteChoice(t("notes.repeatWeekly"), chosen = repeat == "weekly") { onChange(remindAt, "weekly", done, pinned) }
+            }
+            if (onExact != null) {
+                Text(t("notes.late"), style = Yozma.Small)
+                Spacer(Modifier.height(6.dp))
+                FlowRow { NoteChoice(t("notes.exact")) { onExact() } }
             }
         }
         FlowRow {
@@ -458,20 +470,27 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
             savedId = newId
             saved = text
             creating = false
-            persistMeta(newId)
+            // Words typed while a new note was on its way to the database had to wait for its id.
+            if (id == null && body != text) persist() else persistMeta(newId)
         }
     }
     DisposableEffect(note?.id) {
         state.onLeave = { persist() }
         onDispose { state.onLeave = null }
     }
-    fun close() {
-        persist()
-        state.editingNote = null
-        state.creatingNote = false
+    // The keyboard goes with the note, while its field is still there to let go of it.
+    val view = LocalView.current
+    val open = state.creatingNote || state.editingNote != null
+    LaunchedEffect(open) {
+        if (!open) view.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(view.windowToken, 0)
     }
-    Column(Modifier.fillMaxSize().background(Yozma.Backdrop).systemBarsPadding()) {
-        TopBar(if (note == null) t("notes.new") else t("tab.notes"), onBack = { close() }) {
+    // Asked again whenever the app comes back, as from the page where it is allowed.
+    val context = LocalContext.current
+    val exact = remember(state.tick) { app.yozma.Reminders.exact(context) }
+    val cramped = cramped()
+    // The field ends above the keyboard, so the line being written stays in view.
+    Column(Modifier.fillMaxSize().background(Yozma.Backdrop).systemBarsPadding().imePadding()) {
+        if (!cramped) TopBar(if (note == null) t("notes.new") else t("tab.notes"), onBack = { state.closeNote() }) {
             if (note != null) {
                 SmallAction(t("common.delete")) {
                     state.onLeave = null
@@ -479,9 +498,9 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
                     state.editingNote = null
                 }
             }
-            SmallAction(t("common.save")) { close() }
+            SmallAction(t("common.save")) { state.closeNote() }
         }
-        NoteMetaBar(
+        if (!cramped) NoteMetaBar(
             remindAt = meta.remindAt,
             repeat = meta.repeat,
             done = meta.done,
@@ -489,10 +508,15 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
             heard = heard?.takeIf { it != dismissed },
             onChange = { remindAt, repeat, done, pinned -> meta = NoteMetaValue(remindAt, if (remindAt == null) null else repeat, done, pinned) },
             onDismissHeard = { dismissed = heard },
+            onExact = if (exact) null else ({ actions.openExactAlarmSettings() }),
         )
         AndroidView(
             factory = { context ->
                 EditText(context).apply {
+                    // Each note's field is its own to the keyboard: what was said for one never goes into another.
+                    id = View.generateViewId()
+                    // Sentences start with a capital, as in the phone's own notes.
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                     gravity = Gravity.TOP or Gravity.START
                     background = null
                     textSize = 17f
@@ -501,18 +525,23 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
                     hint = t("notes.hint")
                     setText(body)
                     doAfterTextChanged { body = it?.toString().orEmpty() }
-                    requestFocus()
+                    // A new note is there to be written: the keyboard comes at once. Asked again once the
+                    // field is on screen, since before that Android gives it no focus.
+                    if (note == null) post {
+                        requestFocus()
+                        context.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                    }
                 }
             },
             modifier = Modifier
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 16.dp)
+                .padding(bottom = if (cramped) 4.dp else 16.dp)
                 .fillMaxWidth()
                 .weight(1f)
                 .clip(RoundedCornerShape(16.dp))
                 .background(Yozma.Paper)
                 .border(1.dp, Yozma.Line, RoundedCornerShape(16.dp))
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = if (cramped) 4.dp else 16.dp),
         )
     }
 }

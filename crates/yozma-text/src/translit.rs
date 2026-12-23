@@ -24,7 +24,27 @@ const LATIN_TO_CYRILLIC_EXCEPTIONS: &[(&str, &str)] = &[
     ("konsert", "концерт"),
     ("ishoq", "исҳоқ"),
     ("mushaf", "мусҳаф"),
+    ("pitsa", "пицца"),
 ];
+
+/// What follows `ts` in loanwords, where the two letters stand for one sound: `militsiya`,
+/// `statsionar`, `ofitsial`, `meditsina`, `klassitsizm`, `defitsit`, `genotsid`, `spetsifik`,
+/// `mototsikl`, `publitsist`.
+const TS_LOAN_I: &[&str] = &["iy", "io", "ia", "ie", "ina", "izm", "ist", "it", "id", "if", "ik"];
+
+/// Whether `ts` after a vowel is the one sound `ц`, from the letters after it. In Uzbek's own words a
+/// `t` often just meets an ending or another word: `ket-sa`, `ket-sin`, `sifat-siz`, `hayot-sevar`,
+/// `adabiyot-shunos`. There they stay two letters.
+fn ts_is_one_sound(rest: &[char]) -> bool {
+    let rest: String = rest.iter().collect();
+    match rest.chars().next() {
+        Some('h' | 'a' | 'ö') => false,
+        Some('o') => !rest[1..].starts_with(is_apostrophe_like),
+        Some('e') => !rest.starts_with("eva"),
+        Some('i') => TS_LOAN_I.iter().any(|loan| rest.starts_with(loan)),
+        _ => true,
+    }
+}
 
 /// Applies the source letter's case to its multi-letter replacement: `Ш` becomes `Sh`
 /// in `Шаҳар` and `SH` in `ШАҲАР`.
@@ -198,7 +218,7 @@ fn word_to_cyrillic(word: &str, out: &mut String) {
             ('y', Some('e')) => ("е", 2),
             ('o', Some(n)) if is_apostrophe_like(n) => ("ў", 2),
             ('g', Some(n)) if is_apostrophe_like(n) => ("ғ", 2),
-            ('t', Some('s')) if at_start || after_vowel => ("ц", 2),
+            ('t', Some('s')) if at_start || after_vowel && ts_is_one_sound(&lowered[index + 2..]) => ("ц", 2),
             ('e', _) => (if at_start || after_vowel { "э" } else { "е" }, 1),
             ('a', _) => ("а", 1),
             ('b', _) => ("б", 1),
@@ -308,6 +328,40 @@ mod tests {
     fn latin_converts_to_cyrillic() {
         for (cyrillic, latin) in BOTH_WAYS {
             assert_eq!(&latin_to_cyrillic(latin), cyrillic, "latin: {latin}");
+        }
+    }
+
+    #[test]
+    fn ts_is_one_letter_only_in_loanwords() {
+        for (latin, cyrillic) in [
+            ("ketsa", "кетса"),
+            ("ketsin", "кетсин"),
+            ("kutsak", "кутсак"),
+            ("eshitsa", "эшитса"),
+            ("eşitsa", "эшитса"),
+            ("internetsiz", "интернетсиз"),
+            ("sifatsizlik", "сифатсизлик"),
+            ("hayotsevar", "ҳаётсевар"),
+            ("adabiyotshunos", "адабиётшунос"),
+            ("adabiyotşunos", "адабиётшунос"),
+            ("KETSA", "КЕТСА"),
+        ] {
+            assert_eq!(latin_to_cyrillic(latin), cyrillic, "latin: {latin}");
+        }
+        for (latin, cyrillic) in [
+            ("konstitutsiya", "конституция"),
+            ("politsiyachi", "полициячи"),
+            ("statsionar", "стационар"),
+            ("ofitser", "офицер"),
+            ("meditsina", "медицина"),
+            ("klassitsizm", "классицизм"),
+            ("genotsid", "геноцид"),
+            ("mototsikl", "мотоцикл"),
+            ("abzats", "абзац"),
+            ("Donetsk", "Донецк"),
+            ("pitsa", "пицца"),
+        ] {
+            assert_eq!(latin_to_cyrillic(latin), cyrillic, "latin: {latin}");
         }
     }
 
