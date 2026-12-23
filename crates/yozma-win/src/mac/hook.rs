@@ -9,8 +9,8 @@ use crate::gesture::{Gesture, GestureAction};
 use crate::mac_ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFMachPortRef, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
     CFRunLoopRemoveSource, CFRunLoopRunInMode, CGEventGetFlags, CGEventGetIntegerValueField, CGEventKeyboardGetUnicodeString,
-    CGEventKeyboardSetUnicodeString, CGEventRef, CGEventTapCreate, CGEventTapEnable, FLAG_CAPS_LOCK, FLAG_COMMAND, FLAG_CONTROL,
-    FLAG_OPTION, FLAG_RIGHT_OPTION, FLAG_SHIFT, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
+    CGEventKeyboardSetUnicodeString, CGEventRef, CGEventTapCreate, CGEventTapEnable, CGEventTapIsEnabled, FLAG_CAPS_LOCK, FLAG_COMMAND,
+    FLAG_CONTROL, FLAG_OPTION, FLAG_RIGHT_OPTION, FLAG_SHIFT, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
     K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT,
     K_CG_HEAD_INSERT_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_SESSION_EVENT_TAP, PlatformError, is_accessible, kCFAllocatorDefault,
     kCFRunLoopDefaultMode,
@@ -499,7 +499,7 @@ fn run(control: Arc<HookControl>, on_event: OnEvent) {
             CGEventTapEnable(tap, true);
         }
         log::info!("keyboard tap installed");
-        listen(&control);
+        listen(&control, tap);
         TAP.store(std::ptr::null_mut(), Ordering::SeqCst);
         // A tap left behind without the permission holds up every key on the Mac.
         unsafe {
@@ -553,7 +553,7 @@ fn wait_for_tap(control: &HookControl) -> Option<CFMachPortRef> {
 }
 
 /// Until Yozma closes or the permission is taken away.
-fn listen(control: &HookControl) {
+fn listen(control: &HookControl, tap: CFMachPortRef) {
     let mut looked = Instant::now();
     let mut allowed = is_accessible();
     while !control.stop.load(Ordering::SeqCst) {
@@ -579,6 +579,14 @@ fn listen(control: &HookControl) {
                 return;
             }
             allowed = now;
+            // Turned off by macOS: once more, and if it will not have it, all over again.
+            if unsafe { !CGEventTapIsEnabled(tap) } {
+                unsafe { CGEventTapEnable(tap, true) };
+                if unsafe { !CGEventTapIsEnabled(tap) } {
+                    log::warn!("the keyboard tap was turned off, starting anew");
+                    return;
+                }
+            }
         }
     }
 }
