@@ -15,7 +15,9 @@ use yozma_stt::TokenPool;
 use yozma_win::credentials::Credential;
 use yozma_win::system::open_uri;
 
-const CREDENTIAL_TARGET: &str = "Yozma/refresh-token";
+/// A debug build keeps a sign-in of its own. A token spent by one copy signs the other out, and the
+/// installed app of whoever is building must not be the one that loses.
+const CREDENTIAL_TARGET: &str = if cfg!(debug_assertions) { "Yozma-debug/refresh-token" } else { "Yozma/refresh-token" };
 /// The setting the Hub writes when the setup is finished on this computer.
 pub const ONBOARDED_KEY: &str = "onboarded";
 /// Which account went through the setup here, so that only that one is told it is done.

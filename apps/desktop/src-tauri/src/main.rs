@@ -1939,6 +1939,11 @@ fn dev_overrides(config: &mut AppConfig) {
     }
 }
 
+/// `YOZMA_SIGN_IN=name` signs a debug build in to a backend running here in fake mode, with no browser.
+fn dev_sign_in() -> Option<String> {
+    if cfg!(debug_assertions) { std::env::var("YOZMA_SIGN_IN").ok().filter(|name| !name.is_empty()) } else { None }
+}
+
 fn main() {
     // The browser hands `yozma://` to a new process, but the running app is the one that asked.
     let link = std::env::args().skip(1).find(|arg| arg.starts_with("yozma://"));
@@ -1959,7 +1964,14 @@ fn main() {
             return;
         }
     };
-    if core.cloud().is_some() {
+    if let (Some(cloud), Some(name)) = (core.cloud(), dev_sign_in()) {
+        // No link comes back from a browser then, so the installed app keeps `yozma://`.
+        if !cloud.is_signed_in()
+            && let Err(problem) = cloud.sign_in_fake(Provider::Google, &name)
+        {
+            log::error!("not signed in as {name}: {problem:?}");
+        }
+    } else if core.cloud().is_some() {
         match std::env::current_exe().map_err(|error| error.to_string()) {
             Ok(exe) => {
                 if let Err(error) = register_url_scheme("yozma", "Yozma", &exe) {
