@@ -15,7 +15,7 @@ mod seal;
 
 pub use file_history::FileTranscriptRow;
 pub use learning::{LEARNING_SETTING, LearnedWord, Observed};
-pub use meetings::{Meeting, MeetingFix, MeetingRow, MeetingSide, MeetingTurn};
+pub use meetings::{Meeting, MeetingFix, MeetingPerson, MeetingRow, MeetingSide, MeetingTurn};
 pub use seal::TextKey;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -382,6 +382,7 @@ const MIGRATIONS: &[&str] = &[
     meetings::MIGRATION,
     meetings::SUMMARY_MIGRATION,
     meetings::ANSWER_MIGRATION,
+    meetings::PEOPLE_MIGRATION,
 ];
 
 pub fn now_ms() -> u64 {

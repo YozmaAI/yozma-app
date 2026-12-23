@@ -1,15 +1,16 @@
-import type { MeetingCommand, MeetingSummary, MeetingTemplate, MeetingTurn } from "./api";
+import type { Meeting, MeetingCommand, MeetingPerson, MeetingSummary, MeetingTemplate, MeetingTurn } from "./api";
 import { clock } from "./files";
 import type { MessageKey, Translate } from "./i18n";
 
-/** Sentences of one side in a row, shown under one name. */
+/** Sentences of one speaker in a row, shown under one name. */
 export interface SpokenBlock {
   side: MeetingTurn["side"];
+  person: number | null;
   startMs: number;
   text: string;
 }
 
-/** After this long a quiet, the same side's words start anew, with their own time. */
+/** After this long a quiet, the same speaker's words start anew, with their own time. */
 const NEW_BLOCK_MS = 60_000;
 
 /** In the order things were said: a long sentence is heard after a short one that began later. */
@@ -23,13 +24,43 @@ export function blocksOf(turns: readonly MeetingTurn[]): SpokenBlock[] {
   const blocks: SpokenBlock[] = [];
   for (const turn of turns) {
     const last = blocks[blocks.length - 1];
-    if (last && last.side === turn.side && turn.startMs - last.startMs < NEW_BLOCK_MS) last.text += ` ${turn.text}`;
-    else blocks.push({ side: turn.side, startMs: turn.startMs, text: turn.text });
+    const person = turn.person ?? null;
+    if (last && last.side === turn.side && last.person === person && turn.startMs - last.startMs < NEW_BLOCK_MS) last.text += ` ${turn.text}`;
+    else blocks.push({ side: turn.side, person, startMs: turn.startMs, text: turn.text });
   }
   return blocks;
 }
 
-export const sideName = (side: MeetingTurn["side"], t: Translate) => t(side === "you" ? "kotib.you" : "kotib.them");
+type Said = Pick<Meeting, "turns" | "people">;
+
+/** The numbers of those told apart, in order. */
+export const numbersOf = (turns: readonly MeetingTurn[]): number[] =>
+  [...new Set(turns.flatMap((turn) => turn.person ?? []))].sort((one, other) => one - other);
+
+export const givenName = (people: readonly MeetingPerson[], person: number): string => people.find((one) => one.person === person)?.name ?? "";
+
+/** What to call whoever is speaking. A number tells nothing when there is only one, so that one is "them". */
+export function speakerNames({ turns, people }: Said, t: Translate) {
+  const several = numbersOf(turns).length > 1;
+  return ({ side, person }: Pick<MeetingTurn, "side" | "person">): string => {
+    if (side === "you") return t("kotib.you");
+    if (person == null) return t("kotib.them");
+    return givenName(people, person) || t(several ? "kotib.person" : "kotib.them", { n: person });
+  };
+}
+
+/** As the app does it: an empty name takes the name away. */
+export function withName(people: readonly MeetingPerson[], person: number, name: string): MeetingPerson[] {
+  const others = people.filter((one) => one.person !== person);
+  return name === "" ? others : [...others, { person, name }].sort((one, other) => one.person - other.person);
+}
+
+/** As the app does it: all that `from` said becomes `into`'s, who keeps their own name. */
+export const withMerged = <T extends Said>(meeting: T, from: number, into: number): T => ({
+  ...meeting,
+  turns: meeting.turns.map((turn) => (turn.person === from ? { ...turn, person: into } : turn)),
+  people: withName(meeting.people, from, ""),
+});
 
 export const TEMPLATE_NAMES: Record<MeetingTemplate, MessageKey> = {
   general: "kotib.kindGeneral",
@@ -90,8 +121,9 @@ export const askProblem = (code: unknown): MessageKey => ASK_PROBLEMS[String(cod
 export const summaryProblem = (code: unknown): MessageKey => SUMMARY_PROBLEMS[String(code)] ?? "kotib.summaryFailed";
 
 /** The whole meeting as text, for pasting somewhere. The person's own notes go first. */
-export function meetingText(meeting: { title: string; notes: string; turns: readonly MeetingTurn[]; summary: MeetingSummary | null }, t: Translate): string {
-  const said = blocksOf(meeting.turns).map((block) => `[${clock(Math.floor(block.startMs / 1000))}] ${sideName(block.side, t)}: ${block.text}`);
+export function meetingText(meeting: Pick<Meeting, "title" | "notes" | "turns" | "people" | "summary">, t: Translate): string {
+  const nameOf = speakerNames(meeting, t);
+  const said = blocksOf(meeting.turns).map((block) => `[${clock(Math.floor(block.startMs / 1000))}] ${nameOf(block)}: ${block.text}`);
   const parts = [meeting.title.trim(), meeting.notes.trim(), meeting.summary ? summaryText(meeting.summary, t) : "", said.join("\n")];
   return parts.filter((part) => part !== "").join("\n\n");
 }

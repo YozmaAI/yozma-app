@@ -1,5 +1,5 @@
 import { ArrowLeft, Check, Copy, Search, Square, Trash2 } from "lucide-react";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { type FocusEvent, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useAppEvent } from "./app-event";
 import { MeetingQuestions, useAsk } from "./MeetingQuestions";
 import { PageHead, Tabs } from "./PageHead";
@@ -19,6 +19,8 @@ import {
   copyText,
   meeting as readMeeting,
   meetingDelete,
+  meetingPeopleMerge,
+  meetingPersonName,
   meetingSetNotes,
   meetingSetTitle,
   meetingStart,
@@ -33,7 +35,7 @@ import { ToggleRow } from "./SettingsPage";
 import { clock } from "./files";
 import { dayKey, formatDay, formatTimeOfDay } from "./format";
 import { LocaleContext, type MessageKey, useT } from "./i18n";
-import { TEMPLATE_NAMES, blocksOf, meetingText, sideName, startProblem, stepNote, summaryProblem, withTurn } from "./meetings";
+import { TEMPLATE_NAMES, blocksOf, givenName, meetingText, numbersOf, speakerNames, startProblem, stepNote, summaryProblem, withMerged, withName, withTurn } from "./meetings";
 import { useWork } from "./work";
 
 const SAVE_AFTER_MS = 600;
@@ -253,12 +255,12 @@ function MeetingView({ id, at, state, onPlans, onBack }: { id: number; at: Openi
   const live = state?.recording === id;
   const finishing = state?.finishing === id;
 
-  // Only what was said and when it ended: a title or a note being typed is not read back over.
+  // Only what was said, by whom, and when it ended: a title or a note being typed is not read back over.
   const readAgain = useCallback(() => {
     readMeeting(id).then(
       (found) => {
         if (!found) return onBack();
-        setMeeting((old) => (old ? { ...old, turns: found.turns, endedAt: found.endedAt, summary: found.summary, answers: found.answers, title: old.title || found.title } : found));
+        setMeeting((old) => (old ? { ...old, turns: found.turns, people: found.people, endedAt: found.endedAt, summary: found.summary, answers: found.answers, title: old.title || found.title } : found));
       },
       () => setProblem(true),
     );
@@ -279,6 +281,27 @@ function MeetingView({ id, at, state, onPlans, onBack }: { id: number; at: Openi
   const showInText = (startMs: number) => {
     setJump(startMs);
     setTab("text");
+  };
+
+  // Shown at once; what is read back after it is what was kept.
+  const keep = (kept: Promise<void>) =>
+    void kept.then(readAgain, () => {
+      setProblem(true);
+      readAgain();
+    });
+  const rename = (person: number, name: string) => {
+    setMeeting((old) => old && { ...old, people: withName(old.people, person, name) });
+    keep(meetingPersonName(id, person, name));
+  };
+  const merge = (from: number, into: number, name: string) => {
+    // A name already given is not lost by choosing the one without.
+    const carried = givenName(meeting.people, into) === "" ? name : "";
+    setMeeting((old) => {
+      if (!old) return old;
+      const merged = withMerged(old, from, into);
+      return carried ? { ...merged, people: withName(merged.people, into, carried) } : merged;
+    });
+    keep(meetingPeopleMerge(id, from, into).then(() => (carried ? meetingPersonName(id, into, carried) : undefined)));
   };
 
   const copy = async () => {
@@ -404,7 +427,7 @@ function MeetingView({ id, at, state, onPlans, onBack }: { id: number; at: Openi
           }}
         />
       )}
-      {tab === "text" && <Transcript meeting={meeting} live={live} jump={jump} onJumped={() => setJump(null)} />}
+      {tab === "text" && <Transcript meeting={meeting} live={live} jump={jump} onJumped={() => setJump(null)} onRename={rename} onMerge={merge} />}
     </div>
   );
 }
@@ -565,10 +588,44 @@ function SummaryBody({ summary, onJump }: { summary: MeetingSummary; onJump: (st
   );
 }
 
-function Transcript({ meeting, live, jump, onJumped }: { meeting: Meeting; live: boolean; jump: number | null; onJumped: () => void }) {
+/** How many colours there are for the others' names; after that they repeat. */
+const WHO_COLOURS = 6;
+
+function Transcript({
+  meeting,
+  live,
+  jump,
+  onJumped,
+  onRename,
+  onMerge,
+}: {
+  meeting: Meeting;
+  live: boolean;
+  jump: number | null;
+  onJumped: () => void;
+  onRename: (person: number, name: string) => void;
+  onMerge: (from: number, into: number, name: string) => void;
+}) {
   const t = useT();
   const end = useRef<HTMLDivElement>(null);
   const blocks = blocksOf(meeting.turns);
+  const nameOf = speakerNames(meeting, t);
+  const numbers = numbersOf(meeting.turns);
+  // The place whose name is being edited, by when it was said.
+  const [editing, setEditing] = useState<number | null>(null);
+  // Closed with the keyboard or a chip: back to the name, which a merge may have moved up a block.
+  const text = useRef<HTMLDivElement>(null);
+  const backTo = useRef<number | null>(null);
+  useEffect(() => {
+    if (editing !== null || backTo.current === null) return;
+    const at = blocks.filter((block) => block.startMs <= (backTo.current ?? 0)).length - 1;
+    backTo.current = null;
+    text.current?.children[at]?.querySelector<HTMLElement>("button.meeting-who")?.focus();
+  }, [editing]);
+  const close = (startMs: number, refocus: boolean) => {
+    if (refocus) backTo.current = startMs;
+    setEditing(null);
+  };
   // New words come at the bottom; whoever scrolled up to read is left there.
   useEffect(() => {
     const mark = end.current;
@@ -587,7 +644,7 @@ function Transcript({ meeting, live, jump, onJumped }: { meeting: Meeting; live:
   }, [jump]);
   if (blocks.length === 0) return <p className="empty">{t(live ? "kotib.listening" : "kotib.noText")}</p>;
   return (
-    <div className="meeting-text">
+    <div className="meeting-text" ref={text}>
       {blocks.map((block, index) => (
         <div
           key={`${block.side}-${block.startMs}`}
@@ -596,12 +653,106 @@ function Transcript({ meeting, live, jump, onJumped }: { meeting: Meeting; live:
         >
           <span className="history-time">{clock(Math.floor(block.startMs / 1000))}</span>
           <div>
-            <span className="meeting-who">{sideName(block.side, t)}</span>
+            {block.person === null ? (
+              <span className="meeting-who">{nameOf(block)}</span>
+            ) : editing === block.startMs ? (
+              <PersonEditor
+                key={block.person}
+                person={block.person}
+                name={givenName(meeting.people, block.person)}
+                placeholder={speakerNames({ turns: meeting.turns, people: [] }, t)(block)}
+                others={numbers.filter((other) => other !== block.person).map((person) => ({ person, name: nameOf({ side: "them", person }) }))}
+                onRename={onRename}
+                onMerge={onMerge}
+                onClose={(refocus) => close(block.startMs, refocus)}
+              />
+            ) : (
+              <button
+                type="button"
+                className={`meeting-who who-${((block.person - 1) % WHO_COLOURS) + 1}`}
+                title={t("kotib.personRename")}
+                onClick={() => setEditing(block.startMs)}
+              >
+                {nameOf(block)}
+              </button>
+            )}
             <p>{block.text}</p>
           </div>
         </div>
       ))}
       <div ref={end} />
     </div>
+  );
+}
+
+/** Who one of the others is: a name for all they said, or another number that was them too. */
+function PersonEditor({
+  person,
+  name,
+  placeholder,
+  others,
+  onRename,
+  onMerge,
+  onClose,
+}: {
+  person: number;
+  name: string;
+  placeholder: string;
+  others: { person: number; name: string }[];
+  onRename: (person: number, name: string) => void;
+  onMerge: (from: number, into: number, name: string) => void;
+  onClose: (refocus: boolean) => void;
+}) {
+  const t = useT();
+  const [typed, setTyped] = useState(name);
+  const wanted = typed.trim().replace(/\s+/g, " ");
+  const save = (refocus: boolean) => {
+    if (wanted !== name) onRename(person, wanted);
+    onClose(refocus);
+  };
+  const left = (event: FocusEvent<HTMLFormElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) save(false);
+  };
+  return (
+    <form
+      className="person-editor"
+      onSubmit={(event) => {
+        event.preventDefault();
+        save(true);
+      }}
+      onBlur={left}
+      onKeyDown={(event) => event.key === "Escape" && onClose(true)}
+    >
+      <input
+        type="text"
+        value={typed}
+        maxLength={60}
+        placeholder={placeholder}
+        aria-label={t("kotib.personName")}
+        autoFocus
+        onFocus={(event) => event.target.select()}
+        onChange={(event) => setTyped(event.target.value)}
+      />
+      {others.length > 0 && (
+        <div className="person-same" role="group" aria-label={t("kotib.samePerson")}>
+          <span className="muted">{t("kotib.samePerson")}</span>
+          {others.map((other) => (
+            <button
+              key={other.person}
+              type="button"
+              className="chip"
+              // Not every system gives a pressed button the focus: the field keeps it, so it does not save and close first.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                onMerge(person, other.person, wanted);
+                onClose(true);
+              }}
+            >
+              {other.name}
+            </button>
+          ))}
+        </div>
+      )}
+    </form>
   );
 }

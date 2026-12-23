@@ -145,7 +145,7 @@ mod tests {
             self.0.set_meeting_title(id, title).unwrap();
             self.0.set_meeting_notes(id, notes).unwrap();
             for (index, text) in turns.iter().enumerate() {
-                let turn = MeetingTurn { side: MeetingSide::Them, start_ms: index as u64 * 5_000, text: (*text).into() };
+                let turn = MeetingTurn { side: MeetingSide::Them, start_ms: index as u64 * 5_000, text: (*text).into(), person: None };
                 self.0.add_meeting_turn(id, &turn).unwrap();
             }
             id

@@ -12,6 +12,8 @@ mod logger;
 mod meetings;
 mod setup;
 pub mod talks;
+#[cfg(feature = "local-stt")]
+mod voices;
 
 use desktop::{HubOpener, WinDesktop};
 use std::path::{Path, PathBuf};
@@ -39,7 +41,7 @@ pub use yozma_cloud::history::{HistorySync, HistorySyncError, TurnedOn};
 pub use yozma_cloud::{Account, CloudError, ErrorKind, LoginCheck, LoginProblem, Provider, Referral};
 pub use yozma_core::ports::BarAction;
 use yozma_store::Store;
-pub use yozma_store::{LearnedWord, Meeting, MeetingRow, MeetingSide, MeetingTurn};
+pub use yozma_store::{LearnedWord, Meeting, MeetingPerson, MeetingRow, MeetingSide, MeetingTurn};
 use yozma_stt::{
     EnvFile, GeminiFile, GeminiLive, LiveConfig, LocalKeyFile, LocalKeyTokens, MissingKey, TokenPool, find_env_file, network_runtime,
 };
@@ -241,6 +243,23 @@ fn device_speech() -> Option<Device> {
 #[cfg(not(feature = "local-stt"))]
 fn device_speech() -> Option<Device> {
     None
+}
+
+#[cfg(not(feature = "local-stt"))]
+mod voices {
+    /// Nobody is told apart in a build that writes no meetings down.
+    pub(crate) enum Voices {}
+    impl Voices {
+        pub(crate) fn start() -> Option<Self> {
+            None
+        }
+        pub(crate) fn hear(&self, _chunk: &[i16]) {
+            match *self {}
+        }
+        pub(crate) fn whose(self, _said: &[(u64, f32, f32)]) -> Vec<(u64, u32)> {
+            match self {}
+        }
+    }
 }
 
 /// Hears a meeting's sentences in the language the person dictates in.

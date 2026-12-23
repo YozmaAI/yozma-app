@@ -3,6 +3,7 @@
 
 use crate::client::{Cloud, CloudError};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::time::Duration;
 use yozma_core::Locale;
 
@@ -16,6 +17,9 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct SummaryTurn {
     /// `you` or `them`.
     pub side: &'static str,
+    /// Which of `them`, from 1, when they were told apart by voice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person: Option<u32>,
     pub start_ms: u64,
     pub text: String,
 }
@@ -83,10 +87,17 @@ pub struct MeetingWords {
     pub locale: Locale,
     pub notes: String,
     pub turns: Vec<SummaryTurn>,
+    /// The names of those of `them` who have one, by their number.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", serialize_with = "as_people")]
+    pub people: BTreeMap<u32, String>,
 }
 
 fn as_code<S: serde::Serializer>(locale: &Locale, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(locale.as_str())
+}
+
+fn as_people<S: serde::Serializer>(people: &BTreeMap<u32, String>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(people.iter().map(|(person, name)| serde_json::json!({ "person": person, "name": name })))
 }
 
 /// A question about a meeting and its answer. Without a question and a command it is "what did I miss?".

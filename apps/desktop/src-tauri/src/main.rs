@@ -507,11 +507,13 @@ struct MeetingTurnDto {
     side: &'static str,
     start_ms: u64,
     text: String,
+    /// Which of the others it was, from 1, when they could be told apart.
+    person: Option<u32>,
 }
 
 impl From<MeetingTurn> for MeetingTurnDto {
     fn from(turn: MeetingTurn) -> Self {
-        Self { side: turn.side.as_str(), start_ms: turn.start_ms, text: turn.text }
+        Self { side: turn.side.as_str(), start_ms: turn.start_ms, text: turn.text, person: turn.person }
     }
 }
 
@@ -544,6 +546,12 @@ struct MeetingRowDto {
 }
 
 #[derive(Serialize)]
+struct MeetingPersonDto {
+    person: u32,
+    name: String,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MeetingDto {
     id: i64,
@@ -552,6 +560,8 @@ struct MeetingDto {
     started_at: u64,
     ended_at: Option<u64>,
     turns: Vec<MeetingTurnDto>,
+    /// Those who were given a name.
+    people: Vec<MeetingPersonDto>,
     summary: Option<serde_json::Value>,
     answers: Vec<serde_json::Value>,
 }
@@ -646,6 +656,7 @@ fn meeting(app: State<'_, App>, id: i64) -> Result<Option<MeetingDto>, String> {
         started_at: meeting.started_at_ms,
         ended_at: meeting.ended_at_ms,
         turns: meeting.turns.into_iter().map(MeetingTurnDto::from).collect(),
+        people: meeting.people.into_iter().map(|one| MeetingPersonDto { person: one.person, name: one.name }).collect(),
         answers: meeting.answers.iter().filter_map(|said| serde_json::from_str(said).ok()).collect(),
         summary: meeting.summary.and_then(|summary| serde_json::from_str(&summary).ok()),
     }))
@@ -659,6 +670,22 @@ fn meeting_set_title(app: State<'_, App>, id: i64, title: String) -> Result<(), 
 #[tauri::command]
 fn meeting_set_notes(app: State<'_, App>, id: i64, notes: String) -> Result<(), String> {
     app.store().set_meeting_notes(id, &notes).map_err(describe)
+}
+
+/// Names one of the others in everything they said. An empty name takes the name away.
+#[tauri::command(async)]
+fn meeting_person_name(handle: AppHandle, app: State<'_, App>, id: i64, person: u32, name: String) -> Result<(), String> {
+    app.store().name_meeting_person(id, person, &name).map_err(describe)?;
+    let _ = handle.emit(MEETINGS_CHANGED, ());
+    Ok(())
+}
+
+/// Two numbers were one person: all that `from` said becomes `into`'s.
+#[tauri::command(async)]
+fn meeting_people_merge(handle: AppHandle, app: State<'_, App>, id: i64, from: u32, into: u32) -> Result<(), String> {
+    app.store().merge_meeting_people(id, from, into).map_err(describe)?;
+    let _ = handle.emit(MEETINGS_CHANGED, ());
+    Ok(())
 }
 
 /// Fails with plan, quota, limit, offline, signed_out, not_ready or failed. Written in the Hub's
@@ -1883,6 +1910,8 @@ fn main() {
             meeting,
             meeting_set_title,
             meeting_set_notes,
+            meeting_person_name,
+            meeting_people_merge,
             meeting_summarize,
             meeting_ask,
             meeting_delete,

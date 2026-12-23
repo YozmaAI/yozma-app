@@ -52,6 +52,8 @@
   --pill: 999px;
   --card-r: 16px;
   --room: 24px;
+  /* How much of a speaker's own colour is in their name, the rest is ink. */
+  --who-share: 78%;
   color-scheme: light;
 }
 
@@ -85,6 +87,7 @@
     --green: #1e4d38;
     --lit: color-mix(in srgb, var(--green-lift) 70%, var(--paper));
     --green-soft: color-mix(in srgb, #1e4d38 45%, #111111);
+    --who-share: 60%;
     color-scheme: dark;
   }
 }
@@ -118,6 +121,7 @@
   --green: #1e4d38;
   --lit: color-mix(in srgb, var(--green-lift) 70%, var(--paper));
   --green-soft: color-mix(in srgb, #1e4d38 45%, #111111);
+  --who-share: 60%;
   color-scheme: dark;
 }
 
@@ -5052,6 +5056,73 @@ input.meeting-title::placeholder {
 
 .meeting-turn.you .meeting-who {
   color: var(--accent);
+}
+
+button.meeting-who {
+  margin: 0 -5px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: color-mix(in srgb, var(--who) var(--who-share), var(--ink));
+  text-align: left;
+  cursor: pointer;
+}
+
+button.meeting-who:hover {
+  background: var(--sunken);
+}
+
+/*
+ * The others told apart by voice. Clay and green, and what lies between them either way round the
+ * colour wheel; the ink in each keeps it readable on the page, light or dark.
+ */
+.who-1 {
+  --who: var(--clay);
+}
+
+.who-2 {
+  --who: color-mix(in oklch longer hue, var(--clay) 35%, var(--green));
+}
+
+.who-3 {
+  --who: color-mix(in oklch, var(--clay) 55%, var(--green));
+}
+
+.who-4 {
+  --who: color-mix(in oklch longer hue, var(--clay) 75%, var(--green));
+}
+
+.who-5 {
+  --who: color-mix(in oklch longer hue, var(--clay) 15%, var(--green-lift));
+}
+
+.who-6 {
+  --who: color-mix(in oklch longer hue, var(--clay) 57%, var(--green));
+}
+
+.person-editor {
+  display: grid;
+  gap: 8px;
+  margin: 2px 0 6px;
+}
+
+.person-editor input[type="text"] {
+  width: 220px;
+  max-width: 100%;
+  height: 28px;
+}
+
+.person-same {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.person-same .chip {
+  min-height: 24px;
 }
 
 .meeting-turn.found {

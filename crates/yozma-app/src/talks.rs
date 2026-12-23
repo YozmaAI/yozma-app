@@ -12,6 +12,9 @@ use yozma_text::{ApostropheStyle, legacy_to_new_latin, mend_mixed_words, new_to_
 /// As many earlier questions as the backend takes.
 const EARLIER: usize = 10;
 const MAX_QUESTION_CHARS: usize = 1_000;
+/// The backend refuses a whole meeting for a higher number or a longer name.
+const MAX_PEOPLE: u32 = 50;
+const MAX_NAME_CHARS: usize = 60;
 /// Less than this said is not worth a summary nobody asked for. Anarlog's limits.
 const MIN_WORDS: usize = 5;
 const MIN_CHARS: usize = 160;
@@ -37,6 +40,17 @@ fn refused(error: CloudError) -> &'static str {
 /// took `ön million`, ten million, for one million.
 fn sent(text: &str) -> String {
     new_to_legacy_latin(text, ApostropheStyle::Official)
+}
+
+/// A name gets longer in the older spelling. The backend counts as JavaScript does, in UTF-16.
+fn sent_name(name: &str) -> String {
+    let mut room = MAX_NAME_CHARS;
+    let fits = |letter: &char| {
+        let left = room.checked_sub(letter.len_utf16());
+        room = left.unwrap_or(0);
+        left.is_some()
+    };
+    sent(name).trim().chars().take_while(fits).collect::<String>().trim_end().into()
 }
 
 /// As it is shown: in the alphabet the person writes in. Cyrillic, Russian and English come as they
@@ -69,13 +83,20 @@ fn fix_of(meeting: &Meeting, turn: usize, wrong: &str, right: &str) -> Option<Me
 }
 
 fn words(meeting: &Meeting, until_ms: u64, locale: Locale) -> MeetingWords {
-    let turns = meeting.turns.iter().map(|turn| SummaryTurn { side: turn.side.as_str(), start_ms: turn.start_ms, text: sent(&turn.text) });
+    let turns = meeting.turns.iter().map(|turn| SummaryTurn {
+        side: turn.side.as_str(),
+        person: turn.person.filter(|person| (1..=MAX_PEOPLE).contains(person)),
+        start_ms: turn.start_ms,
+        text: sent(&turn.text),
+    });
+    let named = meeting.people.iter().filter(|one| (1..=MAX_PEOPLE).contains(&one.person));
     MeetingWords {
         id: meeting.uid.clone(),
         seconds: until_ms.saturating_sub(meeting.started_at_ms) / 1_000,
         locale,
         notes: sent(&meeting.notes),
         turns: turns.collect(),
+        people: named.map(|one| (one.person, sent_name(&one.name))).filter(|(_, name)| !name.is_empty()).collect(),
     }
 }
 
@@ -167,10 +188,10 @@ pub async fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yozma_store::{MeetingSide, MeetingTurn};
+    use yozma_store::{MeetingPerson, MeetingSide, MeetingTurn};
 
     fn meeting(texts: &[&str]) -> Meeting {
-        let turn = |text: &&str| MeetingTurn { side: MeetingSide::You, start_ms: 0, text: (*text).into() };
+        let turn = |text: &&str| MeetingTurn { side: MeetingSide::You, start_ms: 0, text: (*text).into(), person: None };
         Meeting {
             id: 1,
             uid: String::new(),
@@ -181,6 +202,7 @@ mod tests {
             turns: texts.iter().map(turn).collect(),
             summary: None,
             answers: Vec::new(),
+            people: Vec::new(),
         }
     }
 
@@ -192,6 +214,22 @@ mod tests {
         assert_eq!(shown(answer, Locale::UzLatin, ApostropheStyle::New), "Ön million söm keça ajratildi, Dilşod aytdi: «Хорошо».");
         assert_eq!(shown("Javob keча keldi", Locale::UzLatin, ApostropheStyle::Official), "Javob kecha keldi");
         assert_eq!(shown("API-интеграция, oʻn", Locale::Russian, ApostropheStyle::New), "API-интеграция, oʻn");
+    }
+
+    #[test]
+    fn the_others_go_by_number_and_by_the_name_they_were_given() {
+        let mut meeting = meeting(&["Kim yozadi?", "Men.", "Mayli."]);
+        for (turn, person) in meeting.turns.iter_mut().zip([Some(1), None, Some(51)]) {
+            (turn.side, turn.person) = (MeetingSide::Them, person);
+        }
+        let named = |person, name: &str| MeetingPerson { person, name: name.into() };
+        meeting.people = vec![named(1, "Şahnoza Ğaniyeva"), named(2, &"ş".repeat(60)), named(3, &"😀".repeat(60)), named(51, "Ali")];
+        let words = words(&meeting, 60_000, Locale::UzLatin);
+        assert_eq!(words.turns.iter().map(|turn| turn.person).collect::<Vec<_>>(), [Some(1), None, None]);
+        assert_eq!(words.people.keys().copied().collect::<Vec<_>>(), [1, 2, 3], "one refused number would refuse the meeting");
+        assert_eq!(words.people[&1], "Shahnoza Gʻaniyeva");
+        assert_eq!((words.people[&2].len(), words.people[&3].encode_utf16().count()), (60, 60));
+        assert_eq!(shown(&words.people[&1], Locale::UzLatin, ApostropheStyle::New), "Şahnoza Ğaniyeva");
     }
 
     #[test]

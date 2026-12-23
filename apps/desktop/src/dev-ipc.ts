@@ -12,9 +12,11 @@
 //   http://localhost:1420/?page=files&files=plus   files on Plus (=free for the locked page, =fail for an error)
 //   http://localhost:1420/?page=dictionary&words   with some of one's own words
 //   http://localhost:1420/?page=dictionary&words&dictfull&waiting   full, with learned words waiting for room
+//   http://localhost:1420/?page=kotib&people=3&meeting=1   a meeting with the others told apart by voice
 //   http://localhost:1420/?invite           the invite window, as on a first visit (&trial for the Plus week)
 
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { withMerged, withName } from "./meetings";
 import type { Account, AuthState, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
 
 const query = new URLSearchParams(location.search);
@@ -242,9 +244,40 @@ let meetingItems: Meeting[] =
             { side: "them", startMs: 16_000, text: "Sinovga neça kun kerak?" },
             { side: "you", startMs: 19_000, text: "Ikki kun. Juma kuni natijani yuboraman." },
           ],
-          summary: null, answers: [],
+          people: [], summary: null, answers: [],
         },
       ];
+// `?people=3` has that many others told apart, the first of them named; `&meeting=1` opens it.
+const others = Number(query.get("people"));
+if (others > 0) {
+  const lines = [
+    "Assalomu alaykum, hammaga. Bugun yangi versiyani gaplaşamiz.",
+    "Dizayn tayyor, uni keça yubordim.",
+    "Sinovga ikki kun kerak böladi.",
+    "Unda juma kuni natijani köramiz.",
+  ];
+  const turns = Array.from({ length: Math.max(8, others * 2) }, (_, index) => ({
+    side: "them" as const,
+    startMs: index * 12_000,
+    text: lines[index % lines.length] ?? "",
+    person: (index % others) + 1,
+  }));
+  const own = { side: "you" as const, startMs: 30_000, text: "Yaxşi, men röyxatni yozib boraman." };
+  // Too short to tell whose it is.
+  const unknown = { side: "them" as const, startMs: 33_000, text: "Ha." };
+  meetingItems = [
+    {
+      id: 1,
+      title: "Jamoa yiğilişi",
+      notes: "",
+      startedAt: now - 3 * 3600 * 1000,
+      endedAt: now - 3 * 3600 * 1000 + 1_200_000,
+      turns: [...turns, own, unknown].sort((one, other) => one.startMs - other.startMs),
+      people: [{ person: 1, name: "Zarina" }],
+      summary: null, answers: [],
+    },
+  ];
+}
 let meetingLive: number | null = null;
 // `?meetings=long` is in the middle of a long one.
 if (query.get("meetings") === "long") {
@@ -253,7 +286,7 @@ if (query.get("meetings") === "long") {
     startMs: index * 9000,
     text: "Bu uzoq uçraşuvning yana bir gapi, matn ekranga siğmay qolişi uçun yozilgan.",
   }));
-  meetingItems = [{ id: 1, title: "Uzoq uçraşuv", notes: "", startedAt: now - 540_000, endedAt: null, turns, summary: null, answers: [] }];
+  meetingItems = [{ id: 1, title: "Uzoq uçraşuv", notes: "", startedAt: now - 540_000, endedAt: null, turns, people: [], summary: null, answers: [] }];
   meetingLive = 1;
 }
 // `?opened` has a voice message waiting, as if opened with Yozma from Telegram Desktop's folder.
@@ -541,7 +574,7 @@ mockIPC((command, args) => {
       return { available: true, recording: meetingLive, finishing: null, micProblem: null, onlyMic: false, summarizing: [] };
     case "meeting_start": {
       const id = meetingItems.length + 1;
-      meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [], summary: null, answers: [] }, ...meetingItems];
+      meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [], people: [], summary: null, answers: [] }, ...meetingItems];
       meetingLive = id;
       return id;
     }
@@ -550,7 +583,7 @@ mockIPC((command, args) => {
       meetingLive = null;
       return undefined;
     case "meetings":
-      return meetingItems.map(({ turns, notes: _, summary: __, answers: ___, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
+      return meetingItems.map(({ turns, notes: _, summary: __, answers: ___, people: ____, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
     case "meetings_find": {
       // The app finds every spelling; here only what is typed as it is written.
       const wanted = String((args as { typed: string }).typed).toLowerCase();
@@ -576,6 +609,16 @@ mockIPC((command, args) => {
     case "meeting_set_notes": {
       const { id, ...change } = args as { id: number; title?: string; notes?: string };
       meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, ...change } : item));
+      return undefined;
+    }
+    case "meeting_person_name": {
+      const { id, person, name } = args as { id: number; person: number; name: string };
+      meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, people: withName(item.people, person, name) } : item));
+      return undefined;
+    }
+    case "meeting_people_merge": {
+      const { id, from, into } = args as { id: number; from: number; into: number };
+      meetingItems = meetingItems.map((item) => (item.id === id ? withMerged(item, from, into) : item));
       return undefined;
     }
     case "meeting_summarize": {

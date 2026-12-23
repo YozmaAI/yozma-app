@@ -55,11 +55,24 @@ pub(crate) const ANSWER_MIGRATION: &str = r#"
     CREATE INDEX meeting_answer_meeting ON meeting_answer (meeting_id, id);
 "#;
 
+pub(crate) const PEOPLE_MIGRATION: &str = r#"
+    -- Which of the others said it, when they could be told apart by voice: 1, 2 and so on, null when
+    -- not. Their names are what the person typed, sealed.
+    ALTER TABLE meeting_turn ADD COLUMN person INTEGER;
+    CREATE TABLE meeting_person (
+        meeting_id INTEGER NOT NULL REFERENCES meeting (id) ON DELETE CASCADE,
+        person INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        PRIMARY KEY (meeting_id, person)
+    );
+"#;
+
 const TITLE_KIND: &str = "meeting_title";
 const NOTES_KIND: &str = "meeting_notes";
 const SUMMARY_KIND: &str = "meeting_summary";
 const ANSWER_KIND: &str = "meeting_answer";
 const MAX_TITLE_CHARS: usize = 200;
+const MAX_NAME_CHARS: usize = 60;
 const MAX_NOTES_CHARS: usize = 50_000;
 /// How much of a meeting its row in the list shows.
 const PREVIEW_CHARS: usize = 200;
@@ -83,6 +96,10 @@ impl MeetingSide {
 /// What sealing a turn's text is bound to: its side and moment cannot be changed under it.
 fn turn_kind(side: &str, start_ms: i64) -> String {
     format!("meeting_turn:{side}:{start_ms}")
+}
+
+fn name_kind(person: u32) -> String {
+    format!("meeting_person:{person}")
 }
 
 fn heard_kind(side: &str, start_ms: i64) -> String {
@@ -117,6 +134,15 @@ pub struct MeetingTurn {
     /// From the start of the meeting.
     pub start_ms: u64,
     pub text: String,
+    /// Which of the others it was, from 1, when they could be told apart by voice.
+    pub person: Option<u32>,
+}
+
+/// One of the others, as the person named them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeetingPerson {
+    pub person: u32,
+    pub name: String,
 }
 
 /// A meeting in the list. Times are milliseconds since 1970.
@@ -143,6 +169,8 @@ pub struct Meeting {
     pub ended_at_ms: Option<u64>,
     /// In the order they were said.
     pub turns: Vec<MeetingTurn>,
+    /// Those who have a name, by number.
+    pub people: Vec<MeetingPerson>,
     /// JSON, as it was given to `save_meeting_summary`.
     pub summary: Option<String>,
     /// JSON, as given to `add_meeting_answer`, oldest first.
@@ -172,18 +200,24 @@ pub(crate) fn close_unfinished(connection: &Connection) -> rusqlite::Result<usiz
 
 /// Each with its row.
 fn turns(connection: &Connection, sealer: &Sealer, id: i64, uid: &str, limit: u32) -> rusqlite::Result<Vec<(i64, MeetingTurn)>> {
-    let mut statement =
-        connection.prepare("SELECT id, side, start_ms, text FROM meeting_turn WHERE meeting_id = ?1 ORDER BY start_ms, id LIMIT ?2")?;
+    let mut statement = connection
+        .prepare("SELECT id, side, start_ms, text, person FROM meeting_turn WHERE meeting_id = ?1 ORDER BY start_ms, id LIMIT ?2")?;
     let rows = statement
         .query_map(params![id, limit], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<u32>>(4)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     // One the key does not open is left out rather than shown empty.
-    let open = |(row, side, start_ms, text): (i64, String, i64, String)| {
+    let open = |(row, side, start_ms, text, person): (i64, String, i64, String, Option<u32>)| {
         let text = sealer.open(&text, uid, &turn_kind(&side, start_ms))?;
         let side = if side == MeetingSide::You.as_str() { MeetingSide::You } else { MeetingSide::Them };
-        Some((row, MeetingTurn { side, start_ms: ms(start_ms), text }))
+        Some((row, MeetingTurn { side, start_ms: ms(start_ms), text, person }))
     };
     Ok(rows.into_iter().filter_map(open).collect())
 }
@@ -210,8 +244,8 @@ impl Store {
         let (side, start_ms) = (turn.side.as_str(), i64::try_from(turn.start_ms).unwrap_or(i64::MAX));
         let text = sealer.seal(&turn.text, &uid, &turn_kind(side, start_ms));
         connection.execute(
-            "INSERT INTO meeting_turn (meeting_id, side, start_ms, text) VALUES (?1, ?2, ?3, ?4)",
-            params![id, side, start_ms, text],
+            "INSERT INTO meeting_turn (meeting_id, side, start_ms, text, person) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, side, start_ms, text, turn.person],
         )?;
         Ok(())
     }
@@ -266,7 +300,13 @@ impl Store {
             .prepare("SELECT said FROM meeting_answer WHERE meeting_id = ?1 ORDER BY id")?
             .query_map(params![id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let people = connection
+            .prepare("SELECT person, name FROM meeting_person WHERE meeting_id = ?1 ORDER BY person")?
+            .query_map(params![id], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let named = |(person, name): (u32, String)| Some(MeetingPerson { person, name: sealer.open(&name, &uid, &name_kind(person))? });
         Ok(Some(Meeting {
+            people: people.into_iter().filter_map(named).collect(),
             id,
             title: sealer.open(&title, &uid, TITLE_KIND).unwrap_or_default(),
             notes: sealer.open(&notes, &uid, NOTES_KIND).unwrap_or_default(),
@@ -277,6 +317,57 @@ impl Store {
             summary: summary.and_then(|summary| sealer.open(&summary, &uid, SUMMARY_KIND)),
             uid,
         }))
+    }
+
+    /// Says who of the others said what: turns of theirs by when they began, with a number from 1.
+    pub fn set_meeting_people(&self, id: i64, whose: &[(u64, u32)]) -> Result<(), StoreError> {
+        let mut connection = self.reader.lock().unwrap();
+        if uid_of(&connection, id)?.is_none() {
+            return Ok(());
+        }
+        let transaction = connection.transaction()?;
+        for (start_ms, person) in whose {
+            transaction.execute(
+                "UPDATE meeting_turn SET person = ?3 WHERE meeting_id = ?1 AND side = 'them' AND start_ms = ?2",
+                params![id, i64::try_from(*start_ms).unwrap_or(i64::MAX), person],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// An empty name takes the name away.
+    pub fn name_meeting_person(&self, id: i64, person: u32, name: &str) -> Result<(), StoreError> {
+        let Some(sealer) = self.sealer.as_deref() else { return Ok(()) };
+        let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_NAME_CHARS).collect();
+        let connection = self.reader.lock().unwrap();
+        let Some(uid) = uid_of(&connection, id)? else { return Ok(()) };
+        if name.is_empty() {
+            connection.execute("DELETE FROM meeting_person WHERE meeting_id = ?1 AND person = ?2", params![id, person])?;
+        } else {
+            connection.execute(
+                "INSERT INTO meeting_person (meeting_id, person, name) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (meeting_id, person) DO UPDATE SET name = excluded.name",
+                params![id, person, sealer.seal(&name, &uid, &name_kind(person))],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Two numbers were one person: everything of `from` becomes `into`'s, who keeps their name.
+    pub fn merge_meeting_people(&self, id: i64, from: u32, into: u32) -> Result<(), StoreError> {
+        if from == into {
+            return Ok(());
+        }
+        let mut connection = self.reader.lock().unwrap();
+        if uid_of(&connection, id)?.is_none() {
+            return Ok(());
+        }
+        let transaction = connection.transaction()?;
+        transaction.execute("UPDATE meeting_turn SET person = ?3 WHERE meeting_id = ?1 AND person = ?2", params![id, from, into])?;
+        transaction.execute("DELETE FROM meeting_person WHERE meeting_id = ?1 AND person = ?2", params![id, from])?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Keeps a question and its answer with the meeting.
@@ -395,7 +486,7 @@ mod tests {
     }
 
     fn said(side: MeetingSide, start_ms: u64, text: &str) -> MeetingTurn {
-        MeetingTurn { side, start_ms, text: text.into() }
+        MeetingTurn { side, start_ms, text: text.into(), person: None }
     }
 
     fn sign_in(path: &Path, account: &str) {
@@ -520,6 +611,31 @@ mod tests {
         assert_eq!(store.meeting(id).unwrap(), None);
         let left: i64 = Connection::open(&temp.0).unwrap().query_row("SELECT count(*) FROM meeting_turn", [], |row| row.get(0)).unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn the_others_are_told_apart_named_and_put_together() {
+        let temp = Temp::new("people");
+        let store = open(&temp.0);
+        let id = store.start_meeting().unwrap().unwrap();
+        for (side, start_ms) in [(MeetingSide::Them, 0), (MeetingSide::You, 5_000), (MeetingSide::Them, 5_000), (MeetingSide::Them, 9_000)]
+        {
+            store.add_meeting_turn(id, &said(side, start_ms, "gap")).unwrap();
+        }
+        store.set_meeting_people(id, &[(0, 1), (5_000, 2), (9_000, 3)]).unwrap();
+        store.name_meeting_person(id, 1, " Zarina  Karimova ").unwrap();
+        store.name_meeting_person(id, 3, "Aziz").unwrap();
+        let whose = || store.meeting(id).unwrap().unwrap().turns.iter().map(|turn| turn.person).collect::<Vec<_>>();
+        let named = || store.meeting(id).unwrap().unwrap().people.iter().map(|one| (one.person, one.name.clone())).collect::<Vec<_>>();
+        assert_eq!(whose(), [Some(1), None, Some(2), Some(3)], "the person's own words are nobody else's");
+        assert_eq!(named(), [(1, "Zarina Karimova".to_string()), (3, "Aziz".to_string())]);
+
+        store.merge_meeting_people(id, 3, 1).unwrap();
+        assert_eq!(whose(), [Some(1), None, Some(2), Some(1)]);
+        store.name_meeting_person(id, 1, " ").unwrap();
+        assert!(named().is_empty());
+        let raw = std::fs::read(&temp.0).unwrap();
+        assert!(!raw.windows(6).any(|bytes| bytes == b"Zarina"), "a name is sealed");
     }
 
     #[test]

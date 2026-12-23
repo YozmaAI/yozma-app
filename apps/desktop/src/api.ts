@@ -427,6 +427,14 @@ export interface MeetingTurn {
   side: "you" | "them";
   startMs: number;
   text: string;
+  /** Which of the others it was, from 1, when they could be told apart by voice. */
+  person?: number | null;
+}
+
+/** One of the others, as the person named them. */
+export interface MeetingPerson {
+  person: number;
+  name: string;
 }
 
 export interface MeetingRow {
@@ -497,6 +505,8 @@ export interface Meeting {
   startedAt: number;
   endedAt: number | null;
   turns: MeetingTurn[];
+  /** Only those who were given a name. */
+  people: MeetingPerson[];
   summary: MeetingSummary | null;
   /** Oldest first. */
   answers: MeetingAnswer[];
@@ -532,6 +542,10 @@ export const meetingsFind = (typed: string) => invoke<MeetingFound[]>("meetings_
 export const meeting = (id: number) => invoke<Meeting | null>("meeting", { id });
 export const meetingSetTitle = (id: number, title: string) => invoke<void>("meeting_set_title", { id, title });
 export const meetingSetNotes = (id: number, notes: string) => invoke<void>("meeting_set_notes", { id, notes });
+/** An empty name takes the name away. */
+export const meetingPersonName = (id: number, person: number, name: string) => invoke<void>("meeting_person_name", { id, person, name });
+/** Two numbers were one person: all that `from` said becomes `into`'s, who keeps their own name. */
+export const meetingPeopleMerge = (id: number, from: number, into: number) => invoke<void>("meeting_people_merge", { id, from, into });
 /** What the small card in the corner of the screen says. */
 export interface CallCard {
   kind: "began" | "over";

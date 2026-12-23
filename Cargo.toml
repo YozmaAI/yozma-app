@@ -22,3 +22,10 @@ sonora-aec3 = { opt-level = 3 }
 sonora-common-audio = { opt-level = 3 }
 sonora-fft = { opt-level = 3 }
 sonora-simd = { opt-level = 3 }
+yozma-voices = { opt-level = 3 }
+rten = { opt-level = 3 }
+rten-base = { opt-level = 3 }
+rten-gemm = { opt-level = 3 }
+rten-simd = { opt-level = 3 }
+rten-tensor = { opt-level = 3 }
+rten-vecmath = { opt-level = 3 }

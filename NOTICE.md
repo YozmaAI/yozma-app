@@ -23,4 +23,13 @@ Kotib qo'ng'iroq boshlanganini va tugaganini payqashda (`crates/yozma-core/src/c
 - Boshlanishi va qidiruvda nomi mos kelganini oldinga chiqarish (`crates/yozma-app/src/find.rs`): [Anarlog](https://github.com/fastrepl/anarlog), MIT, Copyright (c) 2023-present Fastrepl, Inc.
 - Tugashi va uchrashuvlardan qidiruv (`crates/yozma-text/src/search.rs`): [OpenWhispr](https://github.com/OpenWhispr/openwhispr), MIT, Copyright (c) 2024 OpenWhispr Team
 
+## Ovozlarni ajratish
+
+Kotib suhbatdoshlarni ovozidan ajratadi (`crates/yozma-voices`), hammasi qurilmaning o'zida.
+
+- Usul va kodning asosi: [Anarlog](https://github.com/fastrepl/anarlog) `pyannote-local`, MIT, Copyright (c) 2023-present Fastrepl, Inc.
+- Kim qachon gapirganini belgilovchi model: [pyannote segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0), MIT, Copyright (c) 2022 CNRS
+- Ovoz izi modeli: [3D-Speaker CAM++](https://github.com/modelscope/3D-Speaker), Apache-2.0
+- Modellarni ishga tushiruvchi kutubxona: [RTen](https://github.com/robertknight/rten), MIT yoki Apache-2.0
+
 Boshqa Rust va npm kutubxonalari o'z litsenziyalari bilan `Cargo.lock` va `pnpm-lock.yaml` da ko'rsatilgan.

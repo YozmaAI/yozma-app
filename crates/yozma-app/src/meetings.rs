@@ -4,6 +4,7 @@
 //! No audio is kept or sent anywhere. Each sentence goes to the store as soon as it is heard.
 
 use crate::Device;
+use crate::voices::Voices;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
@@ -229,8 +230,12 @@ impl Meetings {
                     let _ = std::thread::Builder::new().name("yozma-meeting-end".into()).spawn(move || Self(shared).stop());
                 }
             };
-            listen(&heard, began, only_mic, &hear, keep, too_long);
+            let voices = if only_mic { None } else { Voices::start() };
+            let whose = listen(&heard, began, only_mic, &hear, voices, keep, too_long);
             if let Some(shared) = weak.upgrade() {
+                if let Err(error) = shared.store.set_meeting_people(id, &whose) {
+                    log::error!("meeting: {error}");
+                }
                 shared.finished(id);
             }
         });
@@ -314,10 +319,20 @@ fn audible(chunk: &[i16]) -> bool {
 }
 
 /// Until told to stop: takes the audio as it comes, and hands on each sentence when it is over.
-fn listen(heard: &Receiver<Heard>, began: Instant, only_mic: bool, hear: &Hear, keep: impl Fn(MeetingTurn), too_long: impl Fn()) {
+/// Answers which of the others said what: when it began, and a number.
+fn listen(
+    heard: &Receiver<Heard>,
+    began: Instant,
+    only_mic: bool,
+    hear: &Hear,
+    voices: Option<Voices>,
+    keep: impl Fn(MeetingTurn),
+    too_long: impl Fn(),
+) -> Vec<(u64, u32)> {
     let (mut ear, mut in_step) = (Ear::default(), InStep::with(began));
     let told = AtomicBool::new(false);
-    let work_out = |pieces: Vec<Speech>| {
+    let mut theirs = Vec::new();
+    let mut work_out = |pieces: Vec<Speech>| {
         for mut piece in pieces {
             let side = match piece.side {
                 Side::You => MeetingSide::You,
@@ -326,8 +341,15 @@ fn listen(heard: &Receiver<Heard>, began: Instant, only_mic: bool, hear: &Hear, 
             let start = piece.start / SAMPLES_PER_MS;
             match words_of(&piece, hear) {
                 Ok(said) => {
-                    for Said { start: at, text, .. } in said {
-                        keep(MeetingTurn { side, start_ms: (start + (at * 1_000.0) as usize) as u64, text });
+                    // Someone may begin where another ends: each sentence of theirs is given to one of them.
+                    let said = if side == MeetingSide::Them { said.into_iter().flat_map(sentences).collect() } else { said };
+                    for Said { start: at, text, words } in said {
+                        let start_ms = (start + (at * 1_000.0) as usize) as u64;
+                        if side == MeetingSide::Them {
+                            let from = piece.start as f32 / 16_000.0;
+                            theirs.push((start_ms, from + at, from + words.last().map_or(at, |word| word.1)));
+                        }
+                        keep(MeetingTurn { side, start_ms, text, person: None });
                     }
                 }
                 // Never the words: only that it failed.
@@ -349,6 +371,9 @@ fn listen(heard: &Receiver<Heard>, began: Instant, only_mic: bool, hear: &Hear, 
                 wipe_samples(&mut chunk);
             }
             Ok(Heard::Them(mut chunk, arrived)) => {
+                if let Some(voices) = &voices {
+                    voices.hear(&chunk);
+                }
                 ear.them(&chunk);
                 wipe_samples(&mut chunk);
                 // The others are heard even when the microphone gives nothing.
@@ -365,6 +390,32 @@ fn listen(heard: &Receiver<Heard>, began: Instant, only_mic: bool, hear: &Hear, 
     work_out(ear.finish());
     let (late, removed) = ear.echo();
     log::info!("meeting: the speakers' echo came {late} ms late, {removed:.0} dB of it taken out");
+    voices.map_or_else(Vec::new, |voices| voices.whose(&theirs))
+}
+
+/// Quiet for this long between two words, another may be speaking.
+const PAUSE_SECONDS: f32 = 0.8;
+
+/// Cut after each sentence and at each pause, by when the words were said. Whole, when it is not
+/// clear which word is which.
+fn sentences(said: Said) -> Vec<Said> {
+    let words: Vec<&str> = said.text.split_whitespace().collect();
+    if words.len() != said.words.len() {
+        return vec![said];
+    }
+    let mut parts: Vec<Said> = Vec::new();
+    let mut ended = true;
+    for (word, &(from, to)) in words.into_iter().zip(&said.words) {
+        match parts.last_mut() {
+            Some(part) if !ended && part.words.last().is_some_and(|last| from - last.1 < PAUSE_SECONDS) => {
+                part.text = format!("{} {word}", part.text);
+                part.words.push((from, to));
+            }
+            _ => parts.push(Said { start: from, text: word.into(), words: vec![(from, to)] }),
+        }
+        ended = word.trim_end_matches(['"', '”', '»', ')']).ends_with(['.', '?', '!', '…']);
+    }
+    parts
 }
 
 /// While the speakers play, what is left of them in the microphone can still sound like words. So
@@ -419,6 +470,20 @@ mod tests {
         assert_eq!(texts(piece(None)), ["ularniki", "meniki"]);
     }
 
+    #[test]
+    fn what_the_others_say_is_cut_into_sentences() {
+        let said = |text: &str, words: &[(f32, f32)]| Said { start: words[0].0, text: text.into(), words: words.into() };
+        let whole = said("Ha, roziman. Kim yozadi? Men", &[(0.0, 0.3), (0.4, 0.9), (1.0, 1.2), (1.3, 1.8), (3.0, 3.2)]);
+        let parts = sentences(whole);
+        assert_eq!(
+            parts.iter().map(|part| (part.start, part.text.as_str())).collect::<Vec<_>>(),
+            [(0.0, "Ha, roziman."), (1.0, "Kim yozadi?"), (3.0, "Men")]
+        );
+        assert_eq!(sentences(said("uzun bir gap", &[(0.0, 0.2), (0.3, 0.5), (1.9, 2.2)])).len(), 2, "a pause");
+        let unclear = said("ikki soʻz bor", &[(0.0, 0.2)]);
+        assert_eq!(sentences(unclear.clone()), [unclear]);
+    }
+
     fn run(send: impl FnOnce(&Sender<Heard>, Instant), only_mic: bool) -> Vec<(MeetingSide, u64)> {
         let (sender, heard) = channel();
         // As if it had been going on for long enough for all of it to have arrived.
@@ -427,7 +492,7 @@ mod tests {
         sender.send(Heard::Stop).unwrap();
         let kept = Mutex::new(Vec::new());
         let hear: Hear = Box::new(|_, _| Ok(vec![gap()]));
-        listen(&heard, began, only_mic, &hear, |turn| kept.lock().unwrap().push((turn.side, turn.start_ms)), || {});
+        listen(&heard, began, only_mic, &hear, None, |turn| kept.lock().unwrap().push((turn.side, turn.start_ms)), || {});
         kept.into_inner().unwrap()
     }
 
@@ -468,7 +533,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(3_500));
             Ok(vec![gap()])
         });
-        listen(&heard, began, false, &hear, |turn| kept.lock().unwrap().push(turn.start_ms), || {});
+        listen(&heard, began, false, &hear, None, |turn| kept.lock().unwrap().push(turn.start_ms), || {});
         feeding.join().unwrap();
         let starts = kept.into_inner().unwrap();
         assert_eq!(starts.len(), 4, "{starts:?}");
@@ -501,6 +566,7 @@ mod tests {
         let dir = PathBuf::from(std::env::var_os("YOZMA_MEETING_DIR").expect("YOZMA_MEETING_DIR"));
         let read = |name: &str| yozma_audio::decode_wav(&std::fs::read(dir.join(name)).unwrap()).unwrap();
         let (you, them) = (read("siz.wav"), read("ular.wav"));
+        let language = std::env::var("YOZMA_MEETING_LANGUAGE").unwrap_or("uz-UZ".into());
         let (sender, heard) = channel();
         let began = Instant::now();
         let feeding = std::thread::spawn(move || {
@@ -512,12 +578,15 @@ mod tests {
             }
             sender.send(Heard::Stop).unwrap();
         });
-        let hear = crate::hear_with(crate::device_speech().expect("the model"), vec!["uz-UZ".into()]);
+        let hear = crate::hear_with(crate::device_speech().expect("the model"), vec![language]);
         let keep = |turn: MeetingTurn| {
             let late = began.elapsed().as_secs_f64() - turn.start_ms as f64 / 1_000.0;
             println!("[{:6.1}] {:4} (+{late:.1} s) {}", turn.start_ms as f64 / 1_000.0, turn.side.as_str(), turn.text);
         };
-        listen(&heard, began, false, &hear, keep, || {});
+        let voices = Voices::start();
+        println!("voices are told apart: {}", voices.is_some());
+        let whose = listen(&heard, began, false, &hear, voices, keep, || {});
         feeding.join().unwrap();
+        whose.iter().for_each(|(start_ms, person)| println!("[{:6.1}] person {person}", *start_ms as f64 / 1_000.0));
     }
 }

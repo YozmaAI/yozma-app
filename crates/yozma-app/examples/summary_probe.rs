@@ -18,12 +18,14 @@ fn main() {
     let store = open_store(data_dir, CredentialChoice::Memory).expect("the database");
     let id = store.start_meeting().unwrap().expect("a key to seal with");
     let turns = [
-        (MeetingSide::Them, 2_000, "Sinovni qaçon boşlaymiz? Ön million söm ajratdik, Dilşod ham bor."),
-        (MeetingSide::You, 9_000, "Duşanba kuni boşlayman. Dilşot juma kuni soat ön birda natijani yuboradi."),
+        (MeetingSide::Them, Some(1), 2_000, "Sinovni qaçon boşlaymiz? Ön million söm ajratdik, Dilşod ham bor."),
+        (MeetingSide::You, None, 9_000, "Duşanba kuni boşlayman. Dilşot juma kuni soat ön birda natijani yuboradi."),
+        (MeetingSide::Them, Some(2), 16_000, "Yaxşi, hisobotni men yozaman."),
     ];
-    for (side, start_ms, text) in turns {
-        store.add_meeting_turn(id, &MeetingTurn { side, start_ms, text: text.into() }).unwrap();
+    for (side, person, start_ms, text) in turns {
+        store.add_meeting_turn(id, &MeetingTurn { side, start_ms, text: text.into(), person }).unwrap();
     }
+    store.name_meeting_person(id, 1, "Şahnoza").unwrap();
     let drafted = || println!("a draft:        {}", store.meeting(id).unwrap().unwrap().summary.unwrap_or_default());
     println!("while it is on: {:?}", runtime.block_on(talks::summarize(&store, &link, id, "general", Locale::UzLatin, drafted)));
     println!("what I missed:  {:?}", runtime.block_on(talks::ask(&store, &link, id, "", None, Locale::UzLatin)));

@@ -2,7 +2,7 @@
 //! The real backend answers the same way in `tools/dictation-test/cloud-probe.ps1`.
 
 use base64::Engine as _;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -591,8 +591,26 @@ async fn a_promo_code_that_cannot_be_used_says_so_and_the_login_stays() {
 }
 
 fn words() -> MeetingWords {
-    let turns = vec![SummaryTurn { side: "them", start_ms: 2_000, text: "Qachon?".into() }];
-    MeetingWords { id: "uid-1".into(), seconds: 60, locale: Locale::UzLatin, notes: "eslatma".into(), turns }
+    let turns = vec![SummaryTurn { side: "them", person: None, start_ms: 2_000, text: "Qachon?".into() }];
+    MeetingWords { id: "uid-1".into(), seconds: 60, locale: Locale::UzLatin, notes: "eslatma".into(), turns, people: BTreeMap::new() }
+}
+
+#[tokio::test]
+async fn who_said_it_goes_along_when_it_is_known() {
+    let refresh = pair("a", "r2");
+    let answer = r#"{"answer":"Zarina.","moments":[],"usage":{}}"#;
+    let (url, seen, _) = backend(vec![(200, &refresh), (200, answer), (200, answer)]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    let mut words = words();
+    cloud.ask_meeting(&words, "Kim?", None, &[]).await.unwrap();
+    words.turns[0].person = Some(2);
+    words.people.insert(2, "Zarina".into());
+    cloud.ask_meeting(&words, "Kim?", None, &[]).await.unwrap();
+    let requests = seen.lock().unwrap();
+    let (unknown, known) = (requests[1].json(), requests[2].json());
+    assert!(unknown.get("people").is_none() && unknown["turns"][0].get("person").is_none(), "{unknown}");
+    assert_eq!(known["turns"], serde_json::json!([{ "side": "them", "person": 2, "startMs": 2000, "text": "Qachon?" }]));
+    assert_eq!(known["people"], serde_json::json!([{ "person": 2, "name": "Zarina" }]));
 }
 
 #[tokio::test]
