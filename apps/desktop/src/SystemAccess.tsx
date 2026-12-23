@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
-import { type SystemAccess, askForKeys, openKeysSettings, openMicSettings, systemAccess } from "./api";
+import { type SystemAccess, askForKeys, openAgain, openKeysSettings, openMicSettings, systemAccess } from "./api";
 import { withKeycap } from "./Keycap";
 import { type MessageKey, useT } from "./i18n";
+import { keepStep } from "./setup-flow";
 import { IS_MAC, shortcutLabel } from "./shortcut";
 
 const LOOK_MS = 700;
+/** Long enough to find the switch and turn it on. */
+const LATE_MS = 15_000;
 
 /** What macOS allows Yozma, looked at again and again: it changes in another app. Null elsewhere. */
 export function useSystemAccess(): SystemAccess | null {
@@ -29,6 +32,12 @@ const STEPS: MessageKey[] = ["mac.keysStep1", "mac.keysStep2", "mac.keysStep3"];
 export function KeysAccess({ hotkey }: { hotkey: string }) {
   const t = useT();
   const [asked, setAsked] = useState(false);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!asked) return;
+    const timer = setTimeout(() => setLate(true), LATE_MS);
+    return () => clearTimeout(timer);
+  }, [asked]);
   const ask = () => {
     setAsked(true);
     askForKeys().catch(() => undefined);
@@ -43,10 +52,29 @@ export function KeysAccess({ hotkey }: { hotkey: string }) {
         ))}
       </ol>
       <p className="muted" role="status">
-        {asked ? t("mac.keysWaiting") : " "}
+        {late ? t("mac.keysLate") : asked ? t("mac.keysWaiting") : " "}
       </p>
       <div className="float-actions">
-        <button type="button" className="btn" onClick={() => void openKeysSettings()}>
+        {late && (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              keepStep("key");
+              void openAgain();
+            }}
+          >
+            {t("mac.openAgain")}
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            setAsked(true);
+            void openKeysSettings();
+          }}
+        >
           {t("setup.micOpenSettings")}
         </button>
         <button type="button" className="btn solid" onClick={ask}>

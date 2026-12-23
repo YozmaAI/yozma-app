@@ -25,6 +25,11 @@ pub fn keys_allowed() -> bool {
 
 pub fn ask_for_keys() {}
 
+/// Nothing here needs it.
+pub fn open_again_after_quit() -> bool {
+    false
+}
+
 /// Only a Mac app can be run from the image it came in.
 pub fn is_misplaced() -> bool {
     false

@@ -1265,6 +1265,14 @@ fn ask_for_keys() {
     yozma_win::system::ask_for_keys();
 }
 
+/// For a permission a running app has not been told of.
+#[tauri::command]
+fn open_again(handle: AppHandle) {
+    if yozma_win::system::open_again_after_quit() {
+        handle.exit(0);
+    }
+}
+
 #[tauri::command]
 fn open_keys_settings() {
     yozma_win::system::open_uri(yozma_win::system::KEYS_SETTINGS);
@@ -1762,6 +1770,7 @@ fn main() {
             system_access,
             ask_for_keys,
             open_keys_settings,
+            open_again,
             open_keyboard_settings
         ])
         .setup(|app| {

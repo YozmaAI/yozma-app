@@ -365,6 +365,8 @@ export interface SystemAccess {
 export const systemAccess = () => invoke<SystemAccess>("system_access");
 /** The Mac shows its own question. */
 export const askForKeys = () => invoke<void>("ask_for_keys");
+/** Yozma quits and opens anew: a Mac may tell a running app of a permission late. */
+export const openAgain = () => invoke<void>("open_again");
 export const openKeysSettings = () => invoke<void>("open_keys_settings");
 export const fnKeyFree = () => invoke<boolean>("fn_key_free");
 export const openKeyboardSettings = () => invoke<void>("open_keyboard_settings");

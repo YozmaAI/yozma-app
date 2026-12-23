@@ -24,6 +24,17 @@ export const STAGES: { label: MessageKey; steps: Step[] }[] = [
   { label: "setup.stageReady", steps: ["result", "savings"] },
 ];
 
+const KEPT_STEP = "yozma-setup-step";
+/** For when Yozma opens anew in the middle of the setup: it goes on from there, once. */
+export function keepStep(step: Step) {
+  localStorage.setItem(KEPT_STEP, step);
+}
+export function takeKeptStep(): Step | null {
+  const kept = localStorage.getItem(KEPT_STEP);
+  localStorage.removeItem(KEPT_STEP);
+  return ALL_STEPS.find((step) => step === kept) ?? null;
+}
+
 export type StageState = "past" | "now" | "later";
 
 export function stageState(stage: (typeof STAGES)[number], step: Step, steps: Step[]): StageState {

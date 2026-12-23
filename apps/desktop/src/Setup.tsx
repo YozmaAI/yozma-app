@@ -56,6 +56,7 @@ import {
   signInStatus,
   stageState,
   stepsFor,
+  takeKeptStep,
   timesFaster,
   toggleLanguage,
   typingRate,
@@ -83,7 +84,8 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
   const [problem, setProblem] = useState<string | null>(null);
   const { state, read } = useAuthState(setProblem, t);
   // `?step=key` opens one step directly when looking at the page in a browser. Never in a build.
-  const [step, setStep] = useState<Step>(() => (import.meta.env.DEV ? (new URLSearchParams(location.search).get("step") as Step | null) : null) ?? "signIn");
+  const [kept] = useState(takeKeptStep);
+  const [step, setStep] = useState<Step>(() => (import.meta.env.DEV ? (new URLSearchParams(location.search).get("step") as Step | null) : null) ?? kept ?? "signIn");
   const [micHeard, setMicHeard] = useState(false);
   const [keyPressed, setKeyPressed] = useState(false);
   const [practice, setPractice] = useState<Session | null>(null);

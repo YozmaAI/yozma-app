@@ -552,6 +552,7 @@ mockIPC((command, args) => {
       keysGivenAt = Date.now() + 2500;
       return undefined;
     case "open_keys_settings":
+    case "open_again":
       return undefined;
     case "fn_key_free":
       return query.get("fn") !== "busy";
