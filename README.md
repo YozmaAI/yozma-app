@@ -59,7 +59,8 @@ pnpm -r run test
 ## Maxfiylik tamoyillari
 
 - Mikrofon faqat tugma bosilganda ochiq.
-- Audio diskka yozilmaydi va ish tugagach xotiradan tozalanadi.
+- Oddiy diktant qurilmaning o'zida matnga aylanadi. Server zaxira, bulut modeli, fayllar va qayta aylantirish uchun, ovozni saqlamaydi (alohida rozilik bilan ovoz berish bundan mustasno).
+- Diktant ovozi va matni tarix bilan birga qurilmada, shifrlangan holda saqlanadi. Muddatini foydalanuvchi tanlaydi.
 - Parol maydoniga matn hech qachon kiritilmaydi.
 
 ## Litsenziya
