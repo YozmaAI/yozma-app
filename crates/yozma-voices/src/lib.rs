@@ -70,6 +70,48 @@ pub struct Stretch {
     pub person: usize,
 }
 
+#[cfg(embedded_voices)]
+static EMBEDDED_SEGMENTATION: &[u8] = include_bytes!(concat!(env!("YOZMA_VOICES_DIR"), "/segmentation.onnx"));
+#[cfg(embedded_voices)]
+static EMBEDDED_VOICE: &[u8] = include_bytes!(concat!(env!("YOZMA_VOICES_DIR"), "/voice.onnx"));
+
+/// Where the two models come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// Built into the binary (`YOZMA_VOICES_DIR` at build time).
+    Embedded,
+    /// A folder with both files.
+    Folder(PathBuf),
+}
+
+impl Source {
+    /// Built in when this build has them, else the first folder that holds both: the one named by
+    /// `YOZMA_VOICES_DIR` at run time, then `voices` beside the program, on a Mac also in its
+    /// Resources. None when they are nowhere: nobody is told apart then.
+    pub fn find() -> Option<Self> {
+        if cfg!(embedded_voices) {
+            return Some(Self::Embedded);
+        }
+        let mut folders: Vec<PathBuf> = std::env::var_os("YOZMA_VOICES_DIR").map(PathBuf::from).into_iter().collect();
+        if let Some(beside) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+            folders.extend([beside.join("voices"), beside.join("../Resources/voices")]);
+        }
+        folders.into_iter().find(|folder| folder.join(SEGMENTATION_FILE).is_file() && folder.join(VOICE_FILE).is_file()).map(Self::Folder)
+    }
+
+    fn model(&self, file: &str) -> Result<Model, String> {
+        match self {
+            // Read where it lies in the program, without a second copy in memory.
+            #[cfg(embedded_voices)]
+            Self::Embedded => Model::load_static_slice(if file == VOICE_FILE { EMBEDDED_VOICE } else { EMBEDDED_SEGMENTATION }),
+            #[cfg(not(embedded_voices))]
+            Self::Embedded => return Err("this build has no voice models built in".into()),
+            Self::Folder(folder) => Model::load_file(folder.join(file)),
+        }
+        .map_err(|error| format!("{file}: {error}"))
+    }
+}
+
 pub struct Models {
     segmentation: Model,
     voice: Model,
@@ -77,21 +119,10 @@ pub struct Models {
 }
 
 impl Models {
-    /// Where the two files are: the folder named by `YOZMA_VOICES_DIR`, then `voices` beside the
-    /// program, on a Mac also in its Resources. None when they are nowhere: nobody is told apart then.
-    pub fn folder() -> Option<PathBuf> {
-        let mut folders: Vec<PathBuf> = std::env::var_os("YOZMA_VOICES_DIR").map(PathBuf::from).into_iter().collect();
-        if let Some(beside) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
-            folders.extend([beside.join("voices"), beside.join("../Resources/voices")]);
-        }
-        folders.into_iter().find(|folder| folder.join(SEGMENTATION_FILE).is_file() && folder.join(VOICE_FILE).is_file())
-    }
-
-    pub fn load(folder: &Path) -> Result<Self, String> {
-        let load = |file: &str| Model::load_file(folder.join(file)).map_err(|error| format!("{file}: {error}"));
+    pub fn load(source: &Source) -> Result<Self, String> {
         Ok(Self {
-            segmentation: load(SEGMENTATION_FILE)?,
-            voice: load(VOICE_FILE)?,
+            segmentation: source.model(SEGMENTATION_FILE)?,
+            voice: source.model(VOICE_FILE)?,
             threads: Arc::new(ThreadPool::with_num_threads(THREADS)),
         })
     }
@@ -318,5 +349,20 @@ mod tests {
         assert_eq!(person_at(&stretches, 8.0, 8.5), Some(0));
         assert_eq!(person_at(&stretches, 20.0, 21.0), None);
         assert_eq!(person_at(&[], 0.0, 1.0), None);
+    }
+
+    /// In builds with the models inside, which must hear just what the files do.
+    #[cfg(embedded_voices)]
+    #[test]
+    fn the_models_built_in_are_those_in_the_folder() {
+        assert_eq!(Source::find(), Some(Source::Embedded));
+        let sound: Vec<f32> = (0..WINDOW).map(|n| ((n * n) as f32 * 1e-6).sin() * 0.3).collect();
+        let bands = Fbank::default().compute(&sound, 0..200);
+        let [inside, outside] = [Source::Embedded, Source::Folder(env!("YOZMA_VOICES_DIR").into())].map(|source| {
+            let models = Models::load(&source).unwrap();
+            (models.who(&sound).unwrap(), models.voice(bands.clone()).unwrap())
+        });
+        assert_eq!(inside, outside);
+        assert!(inside.1.is_some());
     }
 }

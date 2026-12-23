@@ -1,12 +1,12 @@
 //! Kotib: tells the others in a meeting apart by voice, on a thread of its own beside the one that
 //! writes down what they say. Who is who is known only at the end, when everyone has been heard.
-//! Without the two models (see `yozma_voices::Models::folder`) the others stay one side.
+//! Without the two models (see `yozma_voices::Source::find`) the others stay one side.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
-use yozma_voices::{Listener, Models, Settings, Stretch, person_at};
+use yozma_voices::{Listener, Models, Settings, Source, Stretch, person_at};
 
 const RATE: usize = 16_000;
 /// A computer too slow to keep up leaves out what is older than this, so that the end of a meeting
@@ -21,12 +21,12 @@ pub(crate) struct Voices {
 
 impl Voices {
     pub(crate) fn start() -> Option<Self> {
-        let folder = Models::folder()?;
+        let source = Source::find()?;
         let (sound, heard) = channel::<Vec<f32>>();
         let waiting = Arc::new(AtomicUsize::new(0));
         let left = waiting.clone();
         let listen = move || {
-            let models = match Models::load(&folder) {
+            let models = match Models::load(&source) {
                 Ok(models) => models,
                 Err(error) => {
                     log::error!("voices: {error}");

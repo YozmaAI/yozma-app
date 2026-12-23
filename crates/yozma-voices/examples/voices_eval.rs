@@ -7,7 +7,7 @@
 
 use std::path::Path;
 use std::time::Instant;
-use yozma_voices::{Listener, Models, Settings, Stretch};
+use yozma_voices::{Listener, Models, Settings, Source, Stretch};
 
 const TICKS: f32 = 100.0;
 
@@ -87,7 +87,7 @@ fn main() {
         let (audio, truth) = (read_wav(path), read_rttm(&path.with_extension("rttm")));
         let long = audio.len() * TICKS as usize / 16_000;
         let mut listener = Listener::new(
-            Models::load(Path::new(&args[0])).unwrap(),
+            Models::load(&Source::Folder(args[0].clone().into())).unwrap(),
             Settings { step_seconds, most_seconds: std::env::var("MOST").map_or(4.0, |most| most.parse().unwrap()), ..Default::default() },
         );
         let began = Instant::now();
