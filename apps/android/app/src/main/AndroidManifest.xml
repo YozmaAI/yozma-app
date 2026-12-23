@@ -26,10 +26,13 @@
         android:supportsRtl="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
+        <!-- Compose lays itself out again when the phone is turned or goes dark, so the screen is not
+             made anew: that threw one back to the home tab and closed an open note. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

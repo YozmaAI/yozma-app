@@ -74,6 +74,10 @@ object Permissions {
     fun overlaySettings(context: Context) =
         Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
 
+    /** Android's page where an app may be let to ring exactly on time (Android 12 and later). */
+    fun exactAlarmSettings(context: Context) =
+        Intent("android.settings.REQUEST_SCHEDULE_EXACT_ALARM", Uri.parse("package:${context.packageName}"))
+
     fun accessibilitySettings() = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
 
     /** Where "Allow restricted settings" hides, behind the ⋮ menu. */

@@ -332,14 +332,43 @@ class TypingTest {
     @Test
     fun suggestionsAreTheMostUsedWordsThatStartWithWhatIsTyped() {
         val memory = WordMemory()
-        repeat(3) { memory.learn("salom") }
-        memory.learn("sabr")
-        memory.learn("Salomat")
+        repeat(4) { memory.learn("salom") }
+        repeat(3) { memory.learn("sabr") }
+        repeat(2) { memory.learn("Salomat") }
         assertEquals(listOf("salom", "sabr", "salomat"), memory.suggest("sa"))
         assertEquals(listOf("Salom", "Salomat"), memory.suggest("Sal"))
         // The typed word itself is no suggestion, and nothing is suggested before a letter.
         assertEquals(listOf("salomat"), memory.suggest("salom"))
         assertEquals(emptyList<String>(), memory.suggest(""))
+    }
+
+    @Test
+    fun aSlipTypedOnceIsNoSuggestionAndOneTakenOffStaysOff() {
+        val memory = WordMemory()
+        memory.learn("salo")
+        assertEquals(emptyList<String>(), memory.suggest("sa"))
+        // The language's common words fill the room, after the person's own.
+        val common = listOf("salom", "savol", "sayt", "sana")
+        assertEquals(listOf("salom", "savol", "sayt"), memory.suggest("sa", common))
+        repeat(2) { memory.learn("sabr") }
+        assertEquals(listOf("sabr", "salom", "savol"), memory.suggest("sa", common))
+        // Held to be rid of it: not from either list, not after it is typed again, not after a restart.
+        memory.hide("salom")
+        repeat(3) { memory.learn("salom") }
+        val again = WordMemory().apply { load(memory.saved()) }
+        assertEquals(listOf("sabr", "savol", "sayt"), again.suggest("sa", common))
+    }
+
+    @Test
+    fun theCommonWordsCanBeTypedOnTheirOwnKeys() {
+        for (language in KeyboardLanguage.GLOBE) {
+            val keys = Layouts.rows(language, Page.LETTERS).flatMap { it.keys }.filter { it.kind == KeyKind.CHAR }
+                .flatMap { listOf(it.text) + it.more }.toSet()
+            val words = CommonWords.of(language)
+            assertTrue("$language has too few words", words.size > 100)
+            assertEquals("$language repeats a word", words.size, words.toSet().size)
+            for (word in words) for (ch in word) assertTrue("$language: $ch in $word", ch.toString() in keys)
+        }
     }
 
     @Test

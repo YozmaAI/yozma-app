@@ -30,8 +30,17 @@ class AppState(private val prefs: SharedPreferences, val version: String) {
     var creatingNote by mutableStateOf(false)
     /** A note to open once the notes are read, as after a tap on its reminder. */
     var revealNote: Long? = null
-    /** A short line at the bottom of the screen after an action, cleared by the next one. */
-    var toast by mutableStateOf<String?>(null)
+    /** A short line at the bottom of the screen after an action. It goes by itself, or with a tap. */
+    var toast: String?
+        get() = toastText
+        set(value) {
+            toastText = value
+            toastCount++
+        }
+    private var toastText by mutableStateOf<String?>(null)
+    /** Counts the messages, so that the same words said twice are shown their full time again. */
+    var toastCount by mutableIntStateOf(0)
+        private set
     /** The history sync for the settings: null until read, or when signed out. */
     var historySync by mutableStateOf<app.yozma.core.HistorySyncInfo?>(null)
     /** Shown once, right after the account's first device made the key or a new code was made. */

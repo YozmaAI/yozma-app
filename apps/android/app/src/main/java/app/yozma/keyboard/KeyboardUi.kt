@@ -12,9 +12,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -186,6 +188,9 @@ interface KeyboardActions {
 
     /** A suggestion tapped: it takes the place of the word being typed, with a space after it. */
     fun pickSuggestion(word: String)
+
+    /** A suggestion held: it is not offered again. */
+    fun hideSuggestion(word: String)
 
     fun typeEmoji(text: String)
 
@@ -410,7 +415,8 @@ private fun ToolButton(icon: ImageVector, description: String, colors: KeyColors
     }
 }
 
-/** Up to three words over the keys, the likeliest in the middle, as on Gboard. */
+/** Up to three words over the keys, the likeliest in the middle, as on Gboard. Held, one goes for good. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Suggestions(words: List<String>, actions: KeyboardActions, colors: KeyColors, modifier: Modifier) {
     val order = when (words.size) {
@@ -426,7 +432,7 @@ private fun Suggestions(words: List<String>, actions: KeyboardActions, colors: K
                     .weight(1f)
                     .fillMaxSize()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { actions.pickSuggestion(word) },
+                    .combinedClickable(onLongClick = { actions.hideSuggestion(word) }) { actions.pickSuggestion(word) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -549,9 +555,20 @@ private fun KeyFace(key: Key, upper: Boolean, state: KeyboardState, colors: KeyC
         KeyKind.CLIPBOARD -> KeyIcon(KeyIcons.Clipboard, t("kb.clipboard"), ink)
         KeyKind.ENTER -> KeyIcon(enterIcon(state.enter), t("kb.enter"), colors.onAccent)
         // The comma with the emoji sign over it, both in the key's own ink, as on Gboard.
-        KeyKind.COMMA_EMOJI -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(KeyIcons.Smile, contentDescription = t("kb.emoji"), tint = colors.muted, modifier = Modifier.size(13.dp))
-            Text(",", style = Yozma.Body.copy(fontSize = 20.sp, lineHeight = 18.sp, color = ink))
+        KeyKind.COMMA_EMOJI -> {
+            // Side by side where the row is low: one over the other, the comma fell off the key.
+            val sign = @Composable { Icon(KeyIcons.Smile, contentDescription = t("kb.emoji"), tint = colors.muted, modifier = Modifier.size(13.dp)) }
+            if (keyHeights() == Sideways) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(",", style = Yozma.Body.copy(fontSize = 20.sp, color = ink))
+                    sign()
+                }
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    sign()
+                    Text(",", style = Yozma.Body.copy(fontSize = 20.sp, lineHeight = 18.sp, color = ink))
+                }
+            }
         }
         KeyKind.SYMBOLS, KeyKind.MORE_SYMBOLS, KeyKind.LETTERS ->
             Text(key.text, style = Yozma.Label.copy(fontSize = 14.sp, color = ink), maxLines = 1)

@@ -95,6 +95,8 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
 
     /** The field and the text of the last dictation put in, for its undo. */
     private var lastInsert: Pair<Long, String>? = null
+    /** Words said that found no field to go into, and when: the person left while they were being written. */
+    private var leftOver: Pair<String, Long>? = null
     private var watch: CorrectionWatch? = null
     private var watchField = -1L
     /** Bumped to call off a watch that has not begun yet. */
@@ -195,7 +197,10 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
             ui.preview = null
         }
         autoShift()
+        // For the word at the cursor here, not the one left behind in the last field.
+        if (!composer.composing) suggest()
         showing = true
+        offerLeftOver()
         BubbleService.instance?.updateVisibility()
     }
 
@@ -270,7 +275,7 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
             return
         }
         val before = ic.getTextBeforeCursor(48, 0) ?: ""
-        val picked = memory.suggest(Words.current(before))
+        val picked = memory.suggest(Words.current(before), CommonWords.of(ui.language))
         if (picked != ui.suggestions) ui.suggestions = picked
     }
 
@@ -287,6 +292,13 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         ui.syncShift()
     }
 
+    override fun hideSuggestion(word: String) {
+        memory.hide(word)
+        saveTypingSoon()
+        ui.suggestions = ui.suggestions - word
+        say(Note(t("kb.hidden", word)))
+    }
+
     /** The word just before the cursor is finished: the next suggestions can offer it. */
     private fun learnWordBefore() {
         val ic = currentInputConnection ?: return
@@ -296,6 +308,10 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
     private fun learn(word: String) {
         if (!mayLearn || ui.secret || word.length < 2) return
         memory.learn(word)
+        saveTypingSoon()
+    }
+
+    private fun saveTypingSoon() {
         typingDirty = true
         main.removeCallbacks(saveWords)
         main.postDelayed(saveWords, SAVE_WORDS_MS)
@@ -334,9 +350,7 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
     override fun typeEmoji(text: String) {
         currentInputConnection?.commitText(text, 1) ?: return
         ui.recentEmoji = (listOf(text) + ui.recentEmoji.filter { it != text }).take(RECENT_EMOJI)
-        typingDirty = true
-        main.removeCallbacks(saveWords)
-        main.postDelayed(saveWords, SAVE_WORDS_MS)
+        saveTypingSoon()
     }
 
     // ---- Backspace swiped left: whole words ----------------------------------------------------
@@ -575,6 +589,7 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
             return false
         }
         endWatch()
+        leftOver = null
         dictationField = field
         ui.note = null
         Core.get(this).bubble(action)
@@ -593,9 +608,13 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
 
     /** One run of words straight into the field: replacing the preview if there is one. */
     private fun put(target: FieldTarget?, text: String): InsertResult {
-        if (target != null && target.windowId != field) return InsertResult.Refused(FieldProblem.FOCUS_CHANGED)
-        val ic = currentInputConnection ?: return InsertResult.Refused(FieldProblem.NOT_EDITABLE)
-        val info = currentInputEditorInfo ?: return InsertResult.Refused(FieldProblem.NOT_EDITABLE)
+        val away = target != null && target.windowId != field
+        val ic = currentInputConnection
+        val info = currentInputEditorInfo
+        if (away || ic == null || info == null) {
+            leftOver = text to SystemClock.uptimeMillis()
+            return InsertResult.Refused(if (away) FieldProblem.FOCUS_CHANGED else FieldProblem.NOT_EDITABLE)
+        }
         if (FieldRules.secret(info.inputType)) {
             clearComposing()
             return InsertResult.Refused(FieldProblem.PASSWORD)
@@ -606,11 +625,33 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         ic.endBatchEdit()
         if (!done) {
             Diag.log("Klaviatura: matn kirmadi (${info.packageName})")
+            leftOver = text to SystemClock.uptimeMillis()
             return InsertResult.Failed
         }
         lastInsert = field to edit.text
         startWatch(text)
         return InsertResult.Inserted(false)
+    }
+
+    /**
+     * Words said just before the person left, to the home screen or another app, went nowhere but the
+     * history. The next field the keyboard opens in offers to take them, once, and never a password box.
+     */
+    private fun offerLeftOver() {
+        val (text, since) = leftOver ?: return
+        if (ui.secret) return
+        leftOver = null
+        if (SystemClock.uptimeMillis() - since > LEFT_OVER_MS) return
+        say(
+            Note(t("kb.leftOver"), t("kb.insert")) {
+                ui.note = null
+                currentInputConnection?.let { ic ->
+                    val edit = Composer().commit(text) { ic.getTextBeforeCursor(1, 0)?.lastOrNull() }
+                    ic.commitText(edit.text, 1)
+                }
+            },
+            LONG_NOTE_MS,
+        )
     }
 
     /** The words heard so far, as composing text the field underlines; empty takes them away. */
@@ -665,7 +706,11 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         when (state) {
             is BubbleState.Inserted -> say(Note(t("kb.written"), state.undo) { act(BubbleAction.UNDO) })
             is BubbleState.Cancelled -> say(Note(t("kb.cancelled"), state.restore) { act(BubbleAction.RESTORE) })
-            is BubbleState.TextReady -> say(Note(state.message, t("kb.copy")) { act(BubbleAction.COPY) }, LONG_NOTE_MS)
+            is BubbleState.TextReady -> when {
+                leftOver == null -> say(Note(state.message, t("kb.copy")) { act(BubbleAction.COPY) }, LONG_NOTE_MS)
+                // Already in another field: it can have them now. Closed: when the keyboard next opens.
+                showing -> offerLeftOver()
+            }
             is BubbleState.Failed -> if (state.canRetry) {
                 say(Note(state.message, t("kb.retry")) { act(BubbleAction.RETRY) }, LONG_NOTE_MS)
             } else {
@@ -885,6 +930,8 @@ class YozmaKeyboard : InputMethodService(), LifecycleOwner, ViewModelStoreOwner,
         private const val MAX_CLIP = 2_000
         private const val NOTE_MS = 5_000L
         private const val LONG_NOTE_MS = 8_000L
+        /** After this long, words left over are old news. */
+        private const val LEFT_OVER_MS = 5 * 60_000L
         private const val FIRST_LOOK_MS = 1_200L
         private const val LOOK_EVERY_MS = 1_000L
         /** A snippet's body or a long passage is not where words get misheard (as in the core). */

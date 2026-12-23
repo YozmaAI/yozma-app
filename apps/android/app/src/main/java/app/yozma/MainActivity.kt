@@ -389,6 +389,8 @@ class MainActivity : ComponentActivity(), Actions {
 
     override fun openOverlaySettings() = open(Permissions.overlaySettings(this))
 
+    override fun openExactAlarmSettings() = open(Permissions.exactAlarmSettings(this))
+
     override fun openAccessibilitySettings() = open(Permissions.accessibilitySettings())
 
     override fun openKeyboardSettings() = open(Permissions.keyboardSettings())

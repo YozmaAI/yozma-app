@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,7 +63,9 @@ import app.yozma.R
 import app.yozma.core.AccountInfo
 import app.yozma.core.HistoryItem
 import app.yozma.core.InsightSummary
+import app.yozma.core.PhoneSettings
 import java.util.Calendar
+import kotlinx.coroutines.delay
 
 /** One card in the carousel at the top of the home screen. */
 private data class Card(
@@ -129,12 +134,12 @@ private fun problems(context: Context, state: AppState, actions: Actions): List<
 fun spaced(value: Long): String = "%,d".format(value).replace(',', ' ')
 
 /** Small figures under the banner: pace, time saved, streak, words on this phone. */
-private fun tiles(insights: InsightSummary?): List<Pair<String, String>> = buildList {
+private fun tiles(insights: InsightSummary?, bannerHasWords: Boolean): List<Pair<String, String>> = buildList {
     if (insights == null || insights.words == 0uL) return@buildList
     if (insights.pace > 0u) add(t("stats.pace", insights.pace) to t("stats.paceBody"))
     if (insights.savedMinutes > 0uL) add(t("stats.saved", insights.savedMinutes) to t("stats.savedBody"))
     if (insights.streakDays > 1u) add(t("stats.streak", insights.streakDays) to t("stats.streakBody"))
-    add(t("stats.words", spaced(insights.words.toLong())) to t("stats.wordsBody"))
+    if (!bannerHasWords) add(t("stats.words", spaced(insights.words.toLong())) to t("stats.wordsBody"))
 }
 
 /** The app after setup: four tabs, settings behind the gear, a note open over everything. */
@@ -153,7 +158,14 @@ fun Main(state: AppState, actions: Actions) {
         note != null || state.creatingNote -> Screen.NOTE
         else -> Screen.HOME
     }
-    AnimatedContent(
+    LaunchedEffect(state.toastCount) {
+        val said = state.toast ?: return@LaunchedEffect
+        // Long enough to read: the longer ones say what went wrong.
+        delay(if (said.length > 40) 5_000 else 3_000)
+        state.toast = null
+    }
+    Box(Modifier.fillMaxSize()) {
+      AnimatedContent(
         targetState = screen,
         transitionSpec = {
             val opening = targetState != Screen.HOME
@@ -164,7 +176,26 @@ fun Main(state: AppState, actions: Actions) {
             }
         },
         label = "screen",
-    ) { shown -> MainScreen(shown, state, actions) }
+      ) { shown -> MainScreen(shown, state, actions) }
+      // The home screen shows it over its tabs; the others, such as settings, at their foot.
+      if (screen != Screen.HOME) ToastLine(state, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+    }
+}
+
+@Composable
+private fun ToastLine(state: AppState, modifier: Modifier) {
+    val said = state.toast ?: return
+    Text(
+        said,
+        style = Yozma.Body.copy(color = Yozma.Cream, fontSize = 15.sp),
+        modifier = modifier
+            .padding(16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Yozma.BarGreen)
+            .clickable { state.toast = null }
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+    )
 }
 
 private const val SCREEN_MS = 300
@@ -190,9 +221,12 @@ private fun MainScreen(screen: Screen, state: AppState, actions: Actions) {
             key(last[0]?.id) { NoteEditor(state, actions, last[0]) }
         }
         else -> Backdrop {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.statusBarsPadding().padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+            // While a field on a tab is written in, the keyboard takes the place of the tabs' names.
+            val typing = keyboardUp()
+            val cramped = cramped()
+            Column(if (typing) Modifier.fillMaxSize().statusBarsPadding().imePadding() else Modifier.fillMaxSize().statusBarsPadding()) {
+                if (!cramped) Row(
+                    Modifier.padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Image(
@@ -225,22 +259,9 @@ private fun MainScreen(screen: Screen, state: AppState, actions: Actions) {
                             Tab.FILES -> FilesTab(state, actions)
                         }
                     }
-                    state.toast?.let {
-                        Text(
-                            it,
-                            style = Yozma.Body.copy(color = Yozma.Cream, fontSize = 15.sp),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(16.dp)
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Yozma.BarGreen)
-                                .clickable { state.toast = null }
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                        )
-                    }
+                    ToastLine(state, Modifier.align(Alignment.BottomCenter))
                 }
-                BottomTabs(state)
+                if (!typing) BottomTabs(state)
             }
         }
     }
@@ -269,6 +290,7 @@ private fun BottomTabs(state: AppState) {
 @Composable
 private fun RowScope.TabButton(state: AppState, tab: Tab, icon: ImageVector, label: String) {
     val chosen = state.tab == tab
+    val scale = LocalDensity.current.fontScale
     Column(
         Modifier
             .weight(1f)
@@ -288,7 +310,8 @@ private fun RowScope.TabButton(state: AppState, tab: Tab, icon: ImageVector, lab
         Spacer(Modifier.height(3.dp))
         Text(
             label,
-            style = Yozma.Small.copy(fontSize = 12.sp, color = if (chosen) Yozma.Green else Yozma.Muted),
+            // Five names share the width: past a point larger letters only run into each other.
+            style = Yozma.Small.copy(fontSize = 12.sp * (minOf(scale, 1.15f) / scale), color = if (chosen) Yozma.Green else Yozma.Muted),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -302,7 +325,8 @@ private fun HomeTab(state: AppState, actions: Actions) {
     state.tick
     val issues = problems(context, state, actions)
     var reporting by remember { mutableStateOf<HistoryItem?>(null) }
-    val days = state.library.history.groupBy { I18n.day(it.startedAtMs.toLong()) }
+    // One in which nothing was said has neither words nor a text to show: it is no entry.
+    val days = state.library.history.filter { it.text != null || it.wordCount > 0u }.groupBy { I18n.day(it.startedAtMs.toLong()) }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         item {
@@ -317,9 +341,9 @@ private fun HomeTab(state: AppState, actions: Actions) {
                 Spacer(Modifier.height(14.dp))
             }
             NoticeBanner(state.account)
-            UsageBanner(state.account)
+            UsageBanner(state.account, state.library.settings, state.library.insights)
             state.invite?.let { InviteCard(it) { actions.openInvite() } }
-            val figures = tiles(state.library.insights)
+            val figures = tiles(state.library.insights, bannerHasWords = state.account != null && heardOnPhone(state.account, state.library.settings))
             if (figures.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
                 figures.chunked(2).forEach { pair ->
@@ -392,11 +416,30 @@ private fun NoticeBanner(account: AccountInfo?) {
     }
 }
 
-/** Words used this period, on the home photo, with a bar when the plan has a limit. */
+/**
+ * Whether the phone itself turns this person's speech into text. That has no word limit on any plan:
+ * the plan's words are the cloud model's, which is for Plus and Pro.
+ */
+fun heardOnPhone(account: AccountInfo?, settings: PhoneSettings?): Boolean =
+    settings != null && settings.onDevice && !(settings.cloudModel && account != null && account.plan != "free")
+
+/** Words used this period, on the home photo, with a bar when the plan has a limit that counts here. */
 @Composable
-private fun UsageBanner(account: AccountInfo?) {
+private fun UsageBanner(account: AccountInfo?, settings: PhoneSettings?, insights: InsightSummary?) {
     if (account == null) {
         Banner(R.drawable.art_banner_home, t("stats.ready"), t("stats.readyBody"))
+        return
+    }
+    if (heardOnPhone(account, settings)) {
+        val words = insights?.words?.toLong() ?: 0
+        Banner(
+            R.drawable.art_banner_home,
+            if (words > 0) t("stats.words", spaced(words)) else t("stats.ready"),
+            t(if (words > 0) "stats.phoneNoLimit" else "stats.phoneReady"),
+        ) {
+            Spacer(Modifier.height(10.dp))
+            PlanBadge(account)
+        }
         return
     }
     val limit = account.limitWords
@@ -412,15 +455,20 @@ private fun UsageBanner(account: AccountInfo?) {
             )
         }
         Spacer(Modifier.height(10.dp))
-        Text(
-            t("settings.plan", planName(account.plan)),
-            style = Yozma.Small.copy(color = Yozma.Cream),
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(Yozma.Paper.copy(alpha = 0.14f))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-        )
+        PlanBadge(account)
     }
+}
+
+@Composable
+private fun PlanBadge(account: AccountInfo) {
+    Text(
+        t("settings.plan", planName(account.plan)),
+        style = Yozma.Small.copy(color = Yozma.Cream),
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Yozma.Paper.copy(alpha = 0.14f))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    )
 }
 
 @Composable

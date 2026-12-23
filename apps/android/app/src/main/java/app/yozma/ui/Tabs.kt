@@ -2,20 +2,16 @@ package app.yozma.ui
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
-import android.content.res.Configuration
 import android.text.InputType
+import android.view.View
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -388,6 +384,8 @@ private fun NoteMetaBar(
     heard: Pair<Long, String?>?,
     onChange: (Long?, String?, Boolean, Boolean) -> Unit,
     onDismissHeard: () -> Unit,
+    /** Set while the phone may ring a reminder late: opens the page that lets it ring on time. */
+    onExact: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
@@ -413,6 +411,11 @@ private fun NoteMetaBar(
                 NoteChoice(t("notes.repeatNone"), chosen = repeat == null) { onChange(remindAt, null, done, pinned) }
                 NoteChoice(t("notes.repeatDaily"), chosen = repeat == "daily") { onChange(remindAt, "daily", done, pinned) }
                 NoteChoice(t("notes.repeatWeekly"), chosen = repeat == "weekly") { onChange(remindAt, "weekly", done, pinned) }
+            }
+            if (onExact != null) {
+                Text(t("notes.late"), style = Yozma.Small)
+                Spacer(Modifier.height(6.dp))
+                FlowRow { NoteChoice(t("notes.exact")) { onExact() } }
             }
         }
         FlowRow {
@@ -481,12 +484,13 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
     LaunchedEffect(open) {
         if (!open) view.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(view.windowToken, 0)
     }
-    // On its side the phone has room for the words or for the reminder's choices, not both, once the keyboard is up.
-    val cramped = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE &&
-        WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // Asked again whenever the app comes back, as from the page where it is allowed.
+    val context = LocalContext.current
+    val exact = remember(state.tick) { app.yozma.Reminders.exact(context) }
+    val cramped = cramped()
     // The field ends above the keyboard, so the line being written stays in view.
     Column(Modifier.fillMaxSize().background(Yozma.Backdrop).systemBarsPadding().imePadding()) {
-        TopBar(if (note == null) t("notes.new") else t("tab.notes"), onBack = { state.closeNote() }) {
+        if (!cramped) TopBar(if (note == null) t("notes.new") else t("tab.notes"), onBack = { state.closeNote() }) {
             if (note != null) {
                 SmallAction(t("common.delete")) {
                     state.onLeave = null
@@ -504,10 +508,13 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
             heard = heard?.takeIf { it != dismissed },
             onChange = { remindAt, repeat, done, pinned -> meta = NoteMetaValue(remindAt, if (remindAt == null) null else repeat, done, pinned) },
             onDismissHeard = { dismissed = heard },
+            onExact = if (exact) null else ({ actions.openExactAlarmSettings() }),
         )
         AndroidView(
             factory = { context ->
                 EditText(context).apply {
+                    // Each note's field is its own to the keyboard: what was said for one never goes into another.
+                    id = View.generateViewId()
                     // Sentences start with a capital, as in the phone's own notes.
                     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                     gravity = Gravity.TOP or Gravity.START
@@ -528,13 +535,13 @@ fun NoteEditor(state: AppState, actions: Actions, note: NoteItem?) {
             },
             modifier = Modifier
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 16.dp)
+                .padding(bottom = if (cramped) 4.dp else 16.dp)
                 .fillMaxWidth()
                 .weight(1f)
                 .clip(RoundedCornerShape(16.dp))
                 .background(Yozma.Paper)
                 .border(1.dp, Yozma.Line, RoundedCornerShape(16.dp))
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = if (cramped) 4.dp else 16.dp),
         )
     }
 }
