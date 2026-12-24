@@ -100,6 +100,7 @@ unsafe extern "C" {
     pub static kCFTypeDictionaryKeyCallBacks: c_void;
     pub static kCFTypeDictionaryValueCallBacks: c_void;
     pub static kCFBooleanTrue: CFTypeRef;
+    pub static kCFBooleanFalse: CFTypeRef;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -168,16 +169,29 @@ pub fn is_accessible() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
 
+/// Whether that holds for every app and not only for some chosen in the settings. For macOS 27.3 and
+/// newer; an older one knows nothing of the question and answers as `is_accessible` does.
+pub fn controls_every_app() -> bool {
+    // The constants for these came with the 27.3 SDK; their values are what macOS reads.
+    let (option, every_app) = (CfString::new("AXTrustedCheckOptionTargetBundleIdentifier"), CfString::new("*"));
+    // Without a word on the prompt, macOS 15 and 26 crash the app that has no permission.
+    unsafe { is_trusted_with([option.0, kAXTrustedCheckOptionPrompt], [every_app.0, kCFBooleanFalse]) }
+}
+
 /// Asks macOS for permission to watch and send keys: it shows its own dialog when it has no answer yet.
 pub fn ask_for_accessibility() -> bool {
+    unsafe { is_trusted_with([kAXTrustedCheckOptionPrompt], [kCFBooleanTrue]) }
+}
+
+/// # Safety
+/// The options and their values have to be live CoreFoundation objects of the kinds macOS expects.
+unsafe fn is_trusted_with<const N: usize>(options: [CFTypeRef; N], values: [CFTypeRef; N]) -> bool {
     unsafe {
-        let keys = [kAXTrustedCheckOptionPrompt];
-        let values = [kCFBooleanTrue];
         let options = CFDictionaryCreate(
             kCFAllocatorDefault,
-            keys.as_ptr(),
+            options.as_ptr(),
             values.as_ptr(),
-            1,
+            N as isize,
             std::ptr::from_ref(&kCFTypeDictionaryKeyCallBacks),
             std::ptr::from_ref(&kCFTypeDictionaryValueCallBacks),
         );
@@ -186,5 +200,17 @@ pub fn ask_for_accessibility() -> bool {
             CFRelease(options);
         }
         trusted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asking_about_every_app_is_safe_with_and_without_the_permission() {
+        if !is_accessible() {
+            assert!(!controls_every_app());
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! Small things the app asks of Windows.
 
+use crate::access::Typing;
 use std::path::Path;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Registry::{
@@ -19,8 +20,13 @@ pub const KEYBOARD_SETTINGS: &str = "ms-settings:typing";
 /// Only a Mac asks before an app may type into others.
 pub const TYPING_SETTINGS: &str = KEYBOARD_SETTINGS;
 
-pub fn typing_allowed() -> bool {
-    true
+pub fn typing() -> Typing {
+    Typing::All
+}
+
+/// Only a Mac, and a new one, allows it app by app.
+pub fn gives_typing_app_by_app() -> bool {
+    false
 }
 
 pub fn ask_for_typing() {}

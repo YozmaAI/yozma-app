@@ -52,6 +52,7 @@ struct SessionDto {
     text: Option<String>,
     has_audio: bool,
     original: Option<String>,
+    hands_free: bool,
 }
 
 #[derive(Serialize)]
@@ -796,6 +797,7 @@ fn recent_sessions(app: State<'_, App>) -> Result<Vec<SessionDto>, String> {
             text: row.text,
             has_audio: row.has_audio,
             original: row.original,
+            hands_free: row.hands_free,
         })
         .collect())
 }
@@ -1242,8 +1244,10 @@ const BUILD_MARK: &str = "build_mark";
 
 #[derive(Serialize)]
 struct SystemAccessDto {
-    /// Yozma may type the text into other apps.
-    typing: bool,
+    /// Whether Yozma may type the text into other apps: `all`, `chosen` ones only, or `no`.
+    typing: &'static str,
+    /// This macOS gives that through a list of apps and the Mac's password, not one switch.
+    picker: bool,
     mic: &'static str,
     /// Opened from its disk image or from Downloads, where a Mac forgets what it allowed.
     misplaced: bool,
@@ -1253,7 +1257,8 @@ struct SystemAccessDto {
 #[tauri::command(async)]
 fn system_access() -> SystemAccessDto {
     SystemAccessDto {
-        typing: yozma_win::system::typing_allowed(),
+        typing: yozma_win::system::typing().as_str(),
+        picker: yozma_win::system::gives_typing_app_by_app(),
         mic: match mic_permission() {
             MicPermission::NotAsked => "not_asked",
             MicPermission::Blocked => "blocked",
@@ -1266,6 +1271,12 @@ fn system_access() -> SystemAccessDto {
 #[tauri::command(async)]
 fn ask_for_typing() {
     yozma_win::system::ask_for_typing();
+}
+
+/// The setup's page waits for the first sentence, or no longer does.
+#[tauri::command]
+fn first_try(app: State<'_, App>, on: bool) {
+    app.set_first_try(on);
 }
 
 /// For a permission a running app has not been told of.
@@ -1771,6 +1782,7 @@ fn main() {
             shortcut_capture_take,
             fn_key_free,
             system_access,
+            first_try,
             ask_for_typing,
             open_typing_settings,
             open_again,
@@ -1847,11 +1859,13 @@ fn main() {
             // and whoever has never been through the setup would not know it is there.
             let needs_login = core.cloud().is_some_and(|link| !link.is_signed_in());
             let needs_setup = !is_onboarded(&core);
+            #[cfg(target_os = "macos")]
+            yozma_win::hook::watch_modifiers();
             // Before anyone can have answered for this build. Never again after that.
             if let Some(mark) = yozma_win::system::build_mark()
                 && core.store().hub_setting(BUILD_MARK).ok().flatten().as_deref() != Some(&mark)
             {
-                if !yozma_win::system::typing_allowed() {
+                if yozma_win::system::typing() == yozma_win::access::Typing::No {
                     yozma_win::system::forget_older_build();
                 }
                 if let Err(error) = core.store().set_setting(BUILD_MARK, &mark) {
@@ -1882,6 +1896,7 @@ fn main() {
         RunEvent::WindowEvent { event: WindowEvent::Destroyed, .. } => {
             let core = handle.state::<App>();
             core.mic_test().stop();
+            core.set_first_try(false);
             core.hook().stop_key_test();
             core.hook().stop_capture();
         }

@@ -314,6 +314,7 @@ pub struct App {
     /// Told when a fix in a field taught the dictionary a word.
     word_learned: learn::LearnedListener,
     wants_plans: Arc<AtomicBool>,
+    first_try: Arc<AtomicBool>,
     _hook: KeyboardHook,
     _runtime: tokio::runtime::Runtime,
     _instance: SingleInstance,
@@ -399,6 +400,8 @@ impl App {
         let open_hub = HubOpener::default();
         let word_learned = learn::LearnedListener::default();
         let wants_plans = Arc::new(AtomicBool::new(false));
+        let first_try = Arc::new(AtomicBool::new(false));
+        let mic_test = MicTest::new(mic_choice.clone());
         let donor = cloud.as_ref().map(CloudLink::donor);
         let deps = Deps {
             limits,
@@ -412,8 +415,9 @@ impl App {
                 open_hub.clone(),
                 wants_plans.clone(),
                 learn::Learner::new(store.clone(), sender.clone(), donor.clone(), word_learned.clone()),
+                first_try.clone(),
             )),
-            bar: Box::new(bar),
+            bar: Box::new(mic_test.metered(bar)),
             store: Box::new(AnnouncingStore { store: store.clone(), engine: sender.clone(), donor }),
         };
         let engine = Engine::new(deps, events, sender.clone());
@@ -427,12 +431,13 @@ impl App {
             cloud,
             engine: Some(thread),
             hook_control: hook.control(),
-            mic_test: MicTest::new(mic_choice.clone()),
+            mic_test,
             mic_choice,
             open_hub,
             library_pulled,
             word_learned,
             wants_plans,
+            first_try,
             _hook: hook,
             _runtime: runtime,
             _instance: instance,
@@ -469,6 +474,12 @@ impl App {
     /// For the Hub's "Yozma learned" note, with its Undo (`Store::unlearn`).
     pub fn on_word_learned(&self, listener: impl Fn(&[LearnedWord]) + Send + Sync + 'static) {
         *self.word_learned.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    /// While the setup's page waits for the first sentence, it shows the text in its field itself
+    /// wherever typing it there is not allowed.
+    pub fn set_first_try(&self, on: bool) {
+        self.first_try.store(on, Ordering::SeqCst);
     }
 
     /// Whether the bar asked for the plans since the Hub last looked. Asking clears it.

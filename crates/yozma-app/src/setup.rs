@@ -4,9 +4,10 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use yozma_audio::{MicChoice, MicSource};
-use yozma_core::ErrorCode;
 use yozma_core::audio::{level_of, wipe_samples};
-use yozma_core::ports::{AudioCapture, AudioEvent, AudioSource};
+use yozma_core::ports::{AudioCapture, AudioEvent, AudioSource, BarSink, BarView};
+use yozma_core::settings::BarPosition;
+use yozma_core::{ErrorCode, Locale};
 
 #[derive(Default)]
 struct Reading {
@@ -22,7 +23,44 @@ pub struct MicTest {
     choice: MicChoice,
 }
 
+/// The Bar, with each level also kept for the setup's page, which draws it while the first sentence
+/// is said. The microphone is not opened a second time for that.
+pub(crate) struct Metered<B> {
+    bar: B,
+    reading: Arc<Reading>,
+}
+
+impl<B: BarSink> BarSink for Metered<B> {
+    fn show(&self, view: BarView) {
+        if !matches!(view, BarView::Listening { .. }) {
+            self.reading.level_bits.store(0, Ordering::SeqCst);
+        }
+        self.bar.show(view);
+    }
+
+    fn level(&self, level: f32) {
+        self.reading.level_bits.store(level.to_bits(), Ordering::SeqCst);
+        self.bar.level(level);
+    }
+
+    fn set_locale(&self, locale: Locale) {
+        self.bar.set_locale(locale);
+    }
+
+    fn set_position(&self, position: BarPosition, x: u16) {
+        self.bar.set_position(position, x);
+    }
+
+    fn live(&self, text: &str) {
+        self.bar.live(text);
+    }
+}
+
 impl MicTest {
+    pub(crate) fn metered<B: BarSink>(&self, bar: B) -> Metered<B> {
+        Metered { bar, reading: self.reading.clone() }
+    }
+
     /// Listens on the same microphone a dictation would.
     pub(crate) fn new(choice: MicChoice) -> Self {
         Self { choice, ..Self::default() }
@@ -95,6 +133,22 @@ mod tests {
 
         test.stop();
         assert!(!open.load(Ordering::SeqCst), "the microphone must not stay on");
+        assert_eq!(test.level(), 0.0);
+    }
+
+    #[test]
+    fn a_dictation_moves_the_meter_without_a_test_and_leaves_it_still() {
+        struct Quiet;
+        impl BarSink for Quiet {
+            fn show(&self, _view: BarView) {}
+            fn level(&self, _level: f32) {}
+        }
+        let test = MicTest::default();
+        let bar = test.metered(Quiet);
+        bar.show(BarView::Listening { hands_free: false, warning: None });
+        bar.level(0.5);
+        assert_eq!(test.level(), 0.5);
+        bar.show(BarView::Processing);
         assert_eq!(test.level(), 0.0);
     }
 
