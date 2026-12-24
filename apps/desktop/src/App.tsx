@@ -14,9 +14,10 @@ import { TransformsPage } from "./TransformsPage";
 import { NoticeCard, PlansDialog } from "./AccountPanel";
 import { WindowButtons } from "./WindowButtons";
 import { InviteDialog } from "./InviteDialog";
+import { factsFrom, inviteMayOpen, rememberBegun, rememberSetup, setupAt, setupBegun, showsSetup } from "./later";
 import { ensureInviteSnippet, inviteDue, lastInviteShown, loadReferral, rememberInviteShown } from "./invite";
 import { LEGAL_VERSION } from "../../../packages/shared/src/plans";
-import { type Referral, type SettingKey, type Settings, finishSetup, recordConsent, setSetting, settings, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
+import { type Referral, type SettingKey, type Settings, finishSetup, recentSessions, recordConsent, setSetting, settings, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
 import { LocaleContext, type MessageKey, translator } from "./i18n";
 import { useLibraryChanges } from "./library-events";
 import { type IncomingFile, nextIncoming } from "./files";
@@ -93,6 +94,18 @@ export function App() {
   // A voice message opened with Yozma or dropped on the window, for the Files page to take.
   const [incoming, setIncoming] = useState<IncomingFile | null>(null);
 
+  const [begun, setBegun] = useState(setupBegun);
+  const settingUp = current !== null && showsSetup(current.onboarded, begun);
+  useEffect(() => {
+    if (!settingUp) return;
+    rememberBegun(true);
+    setBegun(true);
+  }, [settingUp]);
+  const endSetup = useCallback(() => {
+    rememberBegun(false);
+    setBegun(false);
+  }, []);
+
   const locale = current?.locale ?? "uz-Latn";
   const t = translator(locale);
 
@@ -138,17 +151,17 @@ export function App() {
   const revealed = useCallback(() => setReminded(null), []);
 
   // Once set up and signed in: the invite phrase joins the snippets, and the invite window opens
-  // by itself on the first visit and then at most once a week.
-  const onboarded = current?.onboarded ?? false;
+  // by itself, once Yozma has been of some use, and then at most once a week.
+  const onboarded = current !== null && !settingUp;
   useEffect(() => {
     if (!onboarded) return;
     let gone = false;
-    void loadReferral().then((info) => {
+    void Promise.all([loadReferral(), recentSessions().catch(() => [])]).then(([info, sessions]) => {
       if (gone || !info) return;
       setInvite(info);
       void ensureInviteSnippet(info).catch(() => {});
       const now = Date.now();
-      if (!firstUse && inviteDue(info, lastInviteShown(), now)) {
+      if (inviteMayOpen(factsFrom(sessions).dictations, setupAt(), now) && inviteDue(info, lastInviteShown(), now)) {
         rememberInviteShown(now);
         setInviteOpen(true);
       }
@@ -156,7 +169,6 @@ export function App() {
     return () => {
       gone = true;
     };
-    // Only when setup finishes or the Hub opens; the first-use sheet waits for the next visit.
   }, [onboarded]);
 
   const showFile = useCallback((path: string) => {
@@ -190,15 +202,27 @@ export function App() {
   const finish = useCallback(async () => {
     try {
       await finishSetup();
+      rememberSetup(Date.now());
       // Written down where it can be shown later. Not getting through does not stop anyone.
       void recordConsent(LEGAL_VERSION).catch(() => {});
       setCurrent(await settings());
+      endSetup();
       setProblem(null);
-      setFirstUse(true);
+      return true;
     } catch {
-      setProblem("problem.save");
+      return false;
     }
-  }, []);
+  }, [endSetup]);
+
+  // The account went through it elsewhere, and the app has that written down by now.
+  const skipSetup = useCallback(
+    () =>
+      void settings().then((now) => {
+        setCurrent(now);
+        if (now.onboarded) endSetup();
+      }, () => {}),
+    [endSetup],
+  );
 
   if (!current) {
     return problem ? (
@@ -208,10 +232,10 @@ export function App() {
     ) : null;
   }
 
-  if (!current.onboarded) {
+  if (settingUp) {
     return (
       <LocaleContext.Provider value={locale}>
-        <Setup current={current} onChoose={(key, value) => void choose(key, value)} onFinish={() => void finish()} onSkip={rereadSettings} />
+        <Setup current={current} onChoose={(key, value) => void choose(key, value)} onFinish={finish} onSkip={skipSetup} />
       </LocaleContext.Provider>
     );
   }
@@ -296,7 +320,8 @@ export function App() {
             )}
             {page === "dictation" && (
               <DictationPage
-                hotkey={current.hotkey}
+                current={current}
+                onSettings={rereadSettings}
                 onFirstUse={() => setFirstUse(true)}
                 onOpenVoice={() => {
                   setInsightsTab("voice");

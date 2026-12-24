@@ -5,16 +5,14 @@ import { useT } from "./i18n";
 import { DEFAULT_HOTKEY, ESCAPE_CODE, IS_MAC, hotkeyFromHook, isUsableKey, shortcutLabel, virtualKey } from "./shortcut";
 
 const FN_HOTKEY = "vk:63";
+/** Right Option, on which macOS does nothing of its own. */
+export const FN_FREE_KEY = "vk:61";
 /** How macOS names the choice, as its Keyboard settings show it. */
 const FN_SETTING = "“Press 🌐 key to” → “Do Nothing”";
 const POLL_MS = 50;
 
-/**
- * On a Mac, Fn does a job of its own unless macOS is told to leave it alone. That setting is the
- * user's: it is only read here, and the button opens the page where they can change it.
- */
-export function FnHint({ hotkey, className = "" }: { hotkey: string; className?: string }) {
-  const t = useT();
+/** Whether Fn dictates while macOS also does a job of its own on it. */
+export function useFnBusy(hotkey: string): boolean {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -35,10 +33,16 @@ export function FnHint({ hotkey, className = "" }: { hotkey: string; className?:
       window.removeEventListener("focus", check);
     };
   }, [hotkey]);
+  return busy;
+}
 
+/** That setting is the user's: it is only read here, and the button opens the page where they can change it. */
+function FnHint({ hotkey }: { hotkey: string }) {
+  const t = useT();
+  const busy = useFnBusy(hotkey);
   if (!busy) return null;
   return (
-    <div className={`inline-problem shortcut-fn ${className}`.trim()} role="note">
+    <div className="inline-problem shortcut-fn" role="note">
       <p>{t("shortcut.fnBusy", { setting: FN_SETTING })}</p>
       <button type="button" className="btn" onClick={() => void openKeyboardSettings()}>
         {t("shortcut.openKeyboard")}

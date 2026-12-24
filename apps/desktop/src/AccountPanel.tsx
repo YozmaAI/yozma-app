@@ -5,6 +5,8 @@ import { type Account, type AuthState, type Provider, account, authState, cancel
 import { type Checkout, buyLabel, checkoutOptions, payable, needsUpgradeConfirmation, openCheckout, refreshProfiles } from "./billing";
 import { formatDate, formatNumber, formatQuota } from "./format";
 import { type Locale, LocaleContext, type Translate, useT } from "./i18n";
+import { setupAt } from "./later";
+import { ROLES, USES, answer, keptAnswers } from "./survey";
 
 /** Only reads local state, so it can run often. */
 const STATE_REFRESH_MS = 1500;
@@ -468,6 +470,49 @@ function PayRows({ plans, profile }: { plans: readonly PaidPlan[]; profile: Acco
   );
 }
 
+/** Two questions for whoever wants to answer them. They used to stand in the way of the first use. */
+function AboutYou() {
+  const t = useT();
+  const [answers, setAnswers] = useState(keptAnswers);
+  return (
+    <>
+      <h2 className="group-title">{t("about.section")}</h2>
+      <div className="group">
+        <div className="group-row stacked">
+          <h3>{t("about.usesTitle")}</h3>
+          <div className="chips" role="group" aria-label={t("about.usesTitle")}>
+            {USES.map((use) => {
+              const on = answers.uses.includes(use);
+              return (
+                <button
+                  key={use}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={on}
+                  className="chip"
+                  onClick={() => setAnswers(answer({ uses: on ? answers.uses.filter((one) => one !== use) : [...answers.uses, use] }))}
+                >
+                  {t(`about.use.${use}`)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="group-row stacked">
+          <h3>{t("about.roleTitle")}</h3>
+          <div className="chips" role="radiogroup" aria-label={t("about.roleTitle")}>
+            {ROLES.map((role) => (
+              <button key={role} type="button" role="radio" aria-checked={answers.role === role} className="chip" onClick={() => setAnswers(answer({ role }))}>
+                {t(`about.role.${role}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
 export function AccountPanel({ part = "account" }: { part?: "account" | "billing" }) {
   const t = useT();
   const locale = useContext(LocaleContext);
@@ -575,6 +620,8 @@ export function AccountPanel({ part = "account" }: { part?: "account" | "billing
         </div>
       </div>
       )}
+      {/* Whoever came through the older setup has answered these, and only the server knows what. */}
+      {part === "account" && setupAt() !== null && <AboutYou />}
     </>
   );
 }
