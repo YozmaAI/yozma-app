@@ -63,6 +63,7 @@ unsafe extern "C" {
     pub fn CGEventSetFlags(event: CGEventRef, flags: u64);
     pub fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     pub fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
+    pub fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     pub fn CGEventSourceCreate(state: i32) -> CGEventSourceRef;
     pub fn CGEventCreateKeyboardEvent(source: CGEventSourceRef, key: u16, down: bool) -> CGEventRef;
     pub fn CGEventKeyboardSetUnicodeString(event: CGEventRef, length: usize, text: *const u16);

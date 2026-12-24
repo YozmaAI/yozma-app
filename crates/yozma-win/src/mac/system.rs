@@ -8,7 +8,7 @@ use std::process::Command;
 
 pub const MIC_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 pub const SOUND_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.sound";
-pub const KEYS_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+pub const TYPING_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 /// Where "Press 🌐 key to" is chosen.
 pub const KEYBOARD_SETTINGS: &str = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension";
 
@@ -26,23 +26,32 @@ pub fn fn_key_is_free() -> bool {
 
 const BUNDLE_ID: &str = "app.yozma.desktop";
 
-/// Whether macOS lets Yozma hear the dictation key and type the text (its Accessibility permission).
-pub fn keys_allowed() -> bool {
-    is_accessible() || crate::hook::is_listening()
+/// Whether macOS lets Yozma type the text into other apps (its Accessibility permission). Hearing the
+/// dictation key does not need it.
+pub fn typing_allowed() -> bool {
+    is_accessible() || crate::hook::has_tap()
 }
 
-/// Has macOS show its question. A permission is tied to one build of an app without Apple's
-/// signature: after an update the list still shows Yozma switched on, and it counts for nothing.
-/// The old answer is therefore taken away first, or there would be no question at all.
-pub fn ask_for_keys() {
-    if keys_allowed() {
-        return;
-    }
-    match Command::new("tccutil").args(["reset", "Accessibility", BUNDLE_ID]).output() {
-        Ok(output) => log::info!("keys: an old Accessibility answer taken away: {}", output.status.success()),
-        Err(error) => log::warn!("keys: tccutil: {error}"),
-    }
-    log::info!("keys: asked macOS for Accessibility, allowed: {}", ask_for_accessibility());
+/// Has macOS show its question, which also puts Yozma on the list, and opens the list itself: the
+/// question comes only once, and whoever has seen it needs the switch. What was allowed is never taken
+/// away here: macOS may be late in telling of it.
+pub fn ask_for_typing() {
+    log::info!("typing: asked macOS for Accessibility, allowed: {}", ask_for_accessibility());
+    open_uri(TYPING_SETTINGS);
+}
+
+/// Tells one build from another. Without Apple's signature a permission belongs to one build alone.
+pub fn build_mark() -> Option<String> {
+    let file = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
+    let changed = file.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}-{}", file.len(), changed.as_secs()))
+}
+
+/// Once, as a new build is first opened: the list may still show an older Yozma switched on, which
+/// counts for nothing and would keep the new one off the list.
+pub fn forget_older_build() {
+    let done = Command::new("tccutil").args(["reset", "Accessibility", BUNDLE_ID]).output();
+    log::info!("typing: an older build's answer taken away: {}", done.is_ok_and(|output| output.status.success()));
 }
 
 /// Opens this app again once it has quit, which the caller does next. macOS may tell a running app of a

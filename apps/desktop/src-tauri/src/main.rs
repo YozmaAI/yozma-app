@@ -1608,10 +1608,13 @@ fn shortcut_capture_take(app: State<'_, App>) -> Option<u32> {
     app.hook().take_capture()
 }
 
+/// Which build was opened here last, see `forget_older_build`.
+const BUILD_MARK: &str = "build_mark";
+
 #[derive(Serialize)]
 struct SystemAccessDto {
-    /// Yozma may hear the dictation key and type the text.
-    keys: bool,
+    /// Yozma may type the text into other apps.
+    typing: bool,
     mic: &'static str,
     /// Opened from its disk image or from Downloads, where a Mac forgets what it allowed.
     misplaced: bool,
@@ -1621,7 +1624,7 @@ struct SystemAccessDto {
 #[tauri::command(async)]
 fn system_access() -> SystemAccessDto {
     SystemAccessDto {
-        keys: yozma_win::system::keys_allowed(),
+        typing: yozma_win::system::typing_allowed(),
         mic: match mic_permission() {
             MicPermission::NotAsked => "not_asked",
             MicPermission::Blocked => "blocked",
@@ -1632,8 +1635,8 @@ fn system_access() -> SystemAccessDto {
 }
 
 #[tauri::command(async)]
-fn ask_for_keys() {
-    yozma_win::system::ask_for_keys();
+fn ask_for_typing() {
+    yozma_win::system::ask_for_typing();
 }
 
 /// For a permission a running app has not been told of.
@@ -1645,8 +1648,8 @@ fn open_again(handle: AppHandle) {
 }
 
 #[tauri::command]
-fn open_keys_settings() {
-    yozma_win::system::open_uri(yozma_win::system::KEYS_SETTINGS);
+fn open_typing_settings() {
+    yozma_win::system::open_uri(yozma_win::system::TYPING_SETTINGS);
 }
 
 #[tauri::command]
@@ -2179,8 +2182,8 @@ fn main() {
             shortcut_capture_take,
             fn_key_free,
             system_access,
-            ask_for_keys,
-            open_keys_settings,
+            ask_for_typing,
+            open_typing_settings,
             open_again,
             open_keyboard_settings
         ])
@@ -2278,9 +2281,16 @@ fn main() {
             // and whoever has never been through the setup would not know it is there.
             let needs_login = core.cloud().is_some_and(|link| !link.is_signed_in());
             let needs_setup = !is_onboarded(&core);
-            // The setup asks where it explains what for. Later, an update may have cost the permission.
-            if !needs_setup && !yozma_win::system::keys_allowed() {
-                std::thread::spawn(yozma_win::system::ask_for_keys);
+            // Before anyone can have answered for this build. Never again after that.
+            if let Some(mark) = yozma_win::system::build_mark()
+                && core.store().hub_setting(BUILD_MARK).ok().flatten().as_deref() != Some(&mark)
+            {
+                if !yozma_win::system::typing_allowed() {
+                    yozma_win::system::forget_older_build();
+                }
+                if let Err(error) = core.store().set_setting(BUILD_MARK, &mark) {
+                    log::warn!("keeping the build's mark: {error}");
+                }
             }
             let file_waiting = app.state::<OpenedFile>().0.lock().unwrap().is_some();
             if needs_login || needs_setup || file_waiting || std::env::args().any(|arg| arg == "--hub" || arg.starts_with("yozma://")) {

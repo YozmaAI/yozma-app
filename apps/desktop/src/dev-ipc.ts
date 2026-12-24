@@ -366,7 +366,7 @@ if (query.has("notice")) {
 }
 
 mockWindows("hub");
-let keysGivenAt = Number.POSITIVE_INFINITY;
+let typingGivenAt = Number.POSITIVE_INFINITY;
 mockIPC((command, args) => {
   const payload = args as { key?: keyof Settings; value?: string; provider?: string; code?: string };
   if (command.startsWith("plugin:window|")) return undefined;
@@ -819,17 +819,16 @@ mockIPC((command, args) => {
       return undefined;
     case "shortcut_capture_take":
       return null;
-    // `?mac` shows the Mac's windows; `=keys`, `=mic`, `=asking` or `=misplaced` what stands in the way.
+    // `?mac` shows the Mac's windows; `=typing`, `=mic`, `=asking` or `=misplaced` what stands in the way.
     case "system_access":
       return {
-        keys: query.get("mac") !== "keys" || Date.now() > keysGivenAt,
+        typing: query.get("mac") !== "typing" || Date.now() > typingGivenAt,
         mic: query.get("mac") === "mic" ? "blocked" : query.get("mac") === "asking" ? "not_asked" : "given",
         misplaced: query.get("mac") === "misplaced",
       };
-    case "ask_for_keys":
-      keysGivenAt = Date.now() + 2500;
+    case "ask_for_typing":
+      typingGivenAt = Date.now() + 2500;
       return undefined;
-    case "open_keys_settings":
     case "open_again":
       return undefined;
     case "fn_key_free":

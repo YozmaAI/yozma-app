@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { accessProblem } from "./SystemAccess";
 
 describe("what stands in the way on a Mac", () => {
-  const fine = { keys: true, mic: "given", misplaced: false } as const;
+  const fine = { typing: true, mic: "given", misplaced: false } as const;
 
   it("is nothing when all is allowed, or on another system", () => {
     expect(accessProblem(null)).toBeNull();
@@ -11,8 +11,8 @@ describe("what stands in the way on a Mac", () => {
   });
 
   it("is said one at a time, starting with what makes the others pointless", () => {
-    expect(accessProblem({ keys: false, mic: "blocked", misplaced: true })).toBe("misplaced");
-    expect(accessProblem({ keys: false, mic: "blocked", misplaced: false })).toBe("keys");
-    expect(accessProblem({ ...fine, mic: "blocked" })).toBe("mic");
+    expect(accessProblem({ typing: false, mic: "blocked", misplaced: true })).toBe("misplaced");
+    expect(accessProblem({ typing: false, mic: "blocked", misplaced: false })).toBe("mic");
+    expect(accessProblem({ ...fine, typing: false })).toBe("typing");
   });
 });

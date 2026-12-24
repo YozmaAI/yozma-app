@@ -33,3 +33,10 @@ Kotib suhbatdoshlarni ovozidan ajratadi (`crates/yozma-voices`), hammasi qurilma
 - Modellarni ishga tushiruvchi kutubxona: [RTen](https://github.com/robertknight/rten), MIT yoki Apache-2.0
 
 Boshqa Rust va npm kutubxonalari o'z litsenziyalari bilan `Cargo.lock` va `pnpm-lock.yaml` da ko'rsatilgan.
+
+## OpenWhispr va Hex (Mac tugmasi)
+
+Mac'da Fn tugmasini eshitish va ruxsatlar qoidasi (`crates/yozma-win/src/mac/hook.rs`, `system.rs`) shu ikki loyihaning yo'lini o'rganib yozilgan:
+
+- [OpenWhispr](https://github.com/OpenWhispr/openwhispr), MIT, Copyright (c) 2024 OpenWhispr Team
+- [Hex](https://github.com/kitlangton/Hex), MIT, Copyright (c) 2025 Kit Langton
