@@ -1,7 +1,8 @@
-import { Code, FileText, Lock, type LucideIcon, Mail, MessageSquare, NotebookPen, Sparkles } from "lucide-react";
+import { Code, FileText, HeartHandshake, Lock, type LucideIcon, Mail, MessageSquare, NotebookPen, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type Settings, openLegalPage, setVoiceDonation } from "./api";
 import { type MessageKey, useT } from "./i18n";
+import { rememberVoiceKept, voiceKept } from "./later";
 import { ROLE_GROUPS, SOURCE_GROUPS, groupOf } from "./setup-flow";
 import { Chest, Colleagues, Desk, StringPhone } from "./SetupPictures";
 import { USES, answer, keptAnswers } from "./survey";
@@ -185,16 +186,17 @@ export function UsesStep({ nav, onNext }: StepProps) {
 }
 
 /**
- * The voice donation question. Nothing is given beforehand: the voice staying here is what is chosen
- * from the start, and giving it takes choosing the other, with all of its terms in sight, and "I agree".
+ * The voice donation question. Helping is chosen to begin with, and the card says what is kept and what
+ * for. Nothing is given before "I agree" is pressed, and a no said here stays a no.
  */
 export function DataStep({ nav, current, onNext }: StepProps & { current: Settings }) {
   const t = useT();
-  const [gives, setGives] = useState(current.voice_donation === "on");
+  const [gives, setGives] = useState(() => !voiceKept());
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(false);
 
   const proceed = async () => {
+    rememberVoiceKept(!gives);
     if (gives === (current.voice_donation === "on")) return onNext();
     setBusy(true);
     setProblem(false);
@@ -210,25 +212,19 @@ export function DataStep({ nav, current, onNext }: StepProps & { current: Settin
   return (
     <Split nav={nav} title={t("data.title")} picture={<Chest />} footer={<NextButton label={gives ? t("donate.agree") : undefined} disabled={busy} onNext={() => void proceed()} />}>
       <div className="data-cards" role="radiogroup" aria-label={t("data.title")}>
+        <button type="button" role="radio" aria-checked={gives} className="data-card" onClick={() => setGives(true)}>
+          <b>
+            {t("data.give")}
+            <HeartHandshake size={16} strokeWidth={1.7} />
+          </b>
+          <span>{t("data.giveBody")}</span>
+        </button>
         <button type="button" role="radio" aria-checked={!gives} className="data-card" onClick={() => setGives(false)}>
           <b>
             {t("data.keep")}
             <Lock size={14} strokeWidth={1.7} />
           </b>
           <span>{t("data.keepBody")}</span>
-        </button>
-        <button type="button" role="radio" aria-checked={gives} className="data-card" onClick={() => setGives(true)}>
-          <b>{t("data.give")}</b>
-          {gives ? (
-            <ul>
-              <li>{t("donate.what")}</li>
-              <li>{t("donate.why")}</li>
-              <li>{t("donate.where")}</li>
-              <li>{t("data.control")}</li>
-            </ul>
-          ) : (
-            <span>{t("data.giveBody")}</span>
-          )}
         </button>
       </div>
       <p className="ask-note">

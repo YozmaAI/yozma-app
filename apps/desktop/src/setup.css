@@ -416,23 +416,12 @@
   font-weight: 600;
 }
 
-.data-card span,
-.data-card li {
-  color: var(--ink-soft);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
 .data-card span {
+  color: var(--ink-soft);
   display: block;
   margin-top: 5px;
-}
-
-.data-card ul {
-  display: grid;
-  gap: 6px;
-  margin: 9px 0 0;
-  padding-left: 15px;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 /* ---- The two permissions ---------------------------------------------------------------------- */

@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Session } from "./api";
-import { type CardFacts, daysBetween, factsFrom, inviteMayOpen, nextCard, readCards, showsSetup } from "./later";
+import { type CardFacts, daysBetween, factsFrom, inviteMayOpen, nextCard, readCards, rememberVoiceKept, showsSetup, voiceKept } from "./later";
 
 const DAY = 24 * 60 * 60 * 1000;
 const everything: CardFacts = { dictations: 9, daysSince: 9, longestHoldMs: 60_000, copiedPastes: 9, typing: "no", voiceOpen: true, seen: [], shownToday: false };
@@ -87,5 +87,18 @@ describe("the invite window", () => {
     expect(inviteMayOpen(4, noon - DAY, noon)).toBe(false);
     expect(inviteMayOpen(5, noon - DAY, noon)).toBe(true);
     expect(inviteMayOpen(5, null, noon), "set up before this version").toBe(true);
+  });
+});
+
+describe("the voice question in the setup", () => {
+  it("does not choose giving again for someone who said no", () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value) });
+    expect(voiceKept()).toBe(false);
+    rememberVoiceKept(true);
+    expect(voiceKept()).toBe(true);
+    rememberVoiceKept(false);
+    expect(voiceKept()).toBe(false);
+    vi.unstubAllGlobals();
   });
 });

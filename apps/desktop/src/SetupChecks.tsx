@@ -1,4 +1,4 @@
-import { Pencil, Plus } from "lucide-react";
+import { ArrowLeftRight, Pencil } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { type SettingKey, type Settings, type SystemAccess, keyState, keyTestStart, keyTestStop, micLevel, micTestStart, micTestStop, openMicSettings } from "./api";
 import { withKeycap } from "./Keycap";
@@ -124,7 +124,7 @@ export function LanguagesStep({ nav, current, onChoose, onNext }: CheckProps) {
         <div className="well">
           <button type="button" className="lang-pill" onClick={() => setChoosing(true)}>
             {t(LANGUAGE_NAME[language])}
-            <Plus size={13} strokeWidth={2} />
+            <ArrowLeftRight size={13} strokeWidth={2} />
           </button>
         </div>
         <div className="float-actions">
