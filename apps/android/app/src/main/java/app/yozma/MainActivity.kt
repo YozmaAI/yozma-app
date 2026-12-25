@@ -81,8 +81,7 @@ class MainActivity : ComponentActivity(), Actions {
         if (id < 0) return
         intent.removeExtra(Reminders.EXTRA_NOTE)
         state.settingsOpen = false
-        state.creatingNote = false
-        state.editingNote = null
+        state.closeNote()
         state.tab = app.yozma.ui.Tab.NOTES
         state.revealNote = id
     }
@@ -120,16 +119,20 @@ class MainActivity : ComponentActivity(), Actions {
         intent.action = null
         when (SharedAudio.route(state.onboarded, state.account?.files)) {
             SharedAudio.Route.WAIT -> waitingAudio = uri
-            SharedAudio.Route.PLANS -> {
-                state.settingsOpen = false
-                state.tab = app.yozma.ui.Tab.FILES
-            }
+            SharedAudio.Route.PLANS -> showFiles()
             SharedAudio.Route.TRANSCRIBE -> {
-                state.settingsOpen = false
-                state.tab = app.yozma.ui.Tab.FILES
+                showFiles()
                 transcribe(uri)
             }
         }
+    }
+
+    /** The Files tab, with nothing left open over it: not settings, a note or the invite screen. */
+    private fun showFiles() {
+        state.settingsOpen = false
+        state.inviteOpen = false
+        state.closeNote()
+        state.tab = app.yozma.ui.Tab.FILES
     }
 
     /** The voice message shared during setup, now that setup is over. */
@@ -386,6 +389,8 @@ class MainActivity : ComponentActivity(), Actions {
 
     override fun openOverlaySettings() = open(Permissions.overlaySettings(this))
 
+    override fun openExactAlarmSettings() = open(Permissions.exactAlarmSettings(this))
+
     override fun openAccessibilitySettings() = open(Permissions.accessibilitySettings())
 
     override fun openKeyboardSettings() = open(Permissions.keyboardSettings())
@@ -465,8 +470,11 @@ class MainActivity : ComponentActivity(), Actions {
     }
 
     override fun stopBubble() {
-        startService(Intent(this, BubbleService::class.java).setAction(BubbleService.ACTION_STOP))
+        // Off also when it never came on, its permissions refused: then there is no service to tell.
+        Prefs(this).wanted = false
+        if (BubbleService.instance != null) startService(Intent(this, BubbleService::class.java).setAction(BubbleService.ACTION_STOP))
         state.bubbleOn = false
+        state.tick++
     }
 
     override fun finishSetup() {

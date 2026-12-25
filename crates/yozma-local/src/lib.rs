@@ -312,7 +312,7 @@ fn listen(
                     heard.take(session.finish());
                     // Never the words: only how long it took.
                     log::info!("tinyasr: {seconds:.1} s of audio, {} ms after the key", finishing.elapsed().as_millis());
-                    return Some(heard.committed);
+                    return Some((heard.committed, seconds));
                 }
                 // Abandoned: nobody wants the text.
                 Err(_) => return None,
@@ -320,10 +320,24 @@ fn listen(
         }
     }));
     match outcome {
-        Ok(Some(words)) => events(SttEvent::Final(text_of(&words, voice))),
+        Ok(Some((words, seconds))) => {
+            let text = text_of(&words, voice);
+            events(SttEvent::Final(if is_noise_tag(&text, seconds) { String::new() } else { text }));
+        }
         Ok(None) => {}
         Err(_) => failed(events, "tinyasr stopped on an internal error"),
     }
+}
+
+/// Seconds in which a person says far more than one word.
+const TAG_AFTER_SECONDS: f64 = 4.0;
+
+/// The model learned from captioned videos, where a stretch with nobody speaking is marked `Musiqa`.
+/// Over noise or a tune it writes that mark as if it were said. The word alone for so long a recording
+/// is the mark; said by a person, it takes a second.
+fn is_noise_tag(text: &str, seconds: f64) -> bool {
+    let word: String = text.chars().filter(|ch| ch.is_alphabetic()).flat_map(char::to_lowercase).collect();
+    seconds >= TAG_AFTER_SECONDS && matches!(word.as_str(), "musiqa" | "мусиқа" | "музыка" | "music")
 }
 
 /// How often the words heard so far are sent while the person speaks: often enough to look live,
@@ -490,6 +504,16 @@ mod tests {
 
     fn word(text: &str, join: bool) -> tinyasr::Word {
         tinyasr::Word { text: text.into(), start: 0.0, end: 0.0, join }
+    }
+
+    #[test]
+    fn a_caption_mark_over_noise_is_no_dictation() {
+        assert!(is_noise_tag("Musiqa.", 8.8));
+        assert!(is_noise_tag("Музыка", 5.0));
+        // Said on its own, or within a sentence, it is a word like any other.
+        assert!(!is_noise_tag("Musiqa.", 1.2));
+        assert!(!is_noise_tag("Musiqa yoqdi.", 8.8));
+        assert!(!is_noise_tag("", 8.8));
     }
 
     #[test]

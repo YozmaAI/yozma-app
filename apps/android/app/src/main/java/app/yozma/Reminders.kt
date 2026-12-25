@@ -42,6 +42,10 @@ object Reminders {
         }
     }
 
+    /** Whether a reminder rings to the minute. Since Android 14 that waits for the person's word. */
+    fun exact(context: Context): Boolean =
+        Build.VERSION.SDK_INT < 31 || context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+
     private fun show(context: Context, item: ReminderItem) {
         if (!Permissions.notifications(context)) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -82,7 +86,7 @@ object Reminders {
             alarms.cancel(ring)
             return
         }
-        val exact = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
+        val exact = exact(context)
         try {
             if (exact) alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, ring)
             else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, ring)

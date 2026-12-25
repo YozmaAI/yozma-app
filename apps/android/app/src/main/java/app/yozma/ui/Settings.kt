@@ -5,12 +5,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -30,8 +32,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -43,26 +47,38 @@ private fun Group(title: String, content: @Composable () -> Unit) {
 
 @Composable
 private fun Options(options: List<Pair<String, String>>, chosen: String, onChoose: (String) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .clip(RoundedCornerShape(50))
-            .background(Yozma.Backdrop)
-            .padding(3.dp),
-    ) {
-        options.forEach { (value, label) ->
-            val selected = value == chosen
-            Box(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(50))
-                    .background(if (selected) Yozma.Green else Color.Transparent)
-                    .clickable { onChoose(value) }
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(label, style = Yozma.Small.copy(color = if (selected) Yozma.Cream else Yozma.Ink))
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        // In one row while every name fits in its share; otherwise two by two, as with large letters
+        // or in Cyrillic, where a name broke in the middle and lost its second line.
+        val share = with(LocalDensity.current) { ((maxWidth - 6.dp) / options.size - 10.dp).toPx() }
+        val fits = options.all { (_, label) -> measurer.measure(label, Yozma.Small, softWrap = false, maxLines = 1).size.width <= share }
+        val rows = if (fits || options.size < 3) listOf(options) else options.chunked(2)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(if (rows.size == 1) RoundedCornerShape(50) else RoundedCornerShape(24.dp))
+                .background(Yozma.Backdrop)
+                .padding(3.dp),
+        ) {
+            rows.forEach { row ->
+                Row(Modifier.fillMaxWidth()) {
+                    row.forEach { (value, label) ->
+                        val selected = value == chosen
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (selected) Yozma.Green else Color.Transparent)
+                                .clickable { onChoose(value) }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(label, style = Yozma.Small.copy(color = if (selected) Yozma.Cream else Yozma.Ink), maxLines = 1)
+                        }
+                    }
+                    if (row.size < 2 && rows.size > 1) Spacer(Modifier.weight(1f))
+                }
             }
         }
     }
@@ -90,7 +106,8 @@ fun Settings(state: AppState, actions: Actions) {
         Modifier
             .fillMaxSize()
             .background(Yozma.Backdrop)
-            .systemBarsPadding(),
+            .systemBarsPadding()
+            .imePadding(),
     ) {
       TopBar(t("settings.title"), onBack = { state.settingsOpen = false })
       Column(
@@ -140,6 +157,13 @@ fun Settings(state: AppState, actions: Actions) {
                 modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
             )
             Text(t("settings.keyboardHint"), style = Yozma.Small, modifier = Modifier.padding(bottom = 4.dp))
+            Text(t("settings.keyboardLanguages"), style = Yozma.Small, modifier = Modifier.padding(bottom = 4.dp))
+            val keys = remember { app.yozma.keyboard.KeyboardPrefs(context) }
+            var vibrate by remember { mutableStateOf(keys.vibrate) }
+            Toggle(t("settings.keyVibrate"), vibrate) { on ->
+                keys.vibrate = on
+                vibrate = on
+            }
             if (!chosen) {
                 if (app.yozma.Permissions.keyboardEnabled(context)) {
                     Link(t("keyboard.choose")) { actions.pickKeyboard() }

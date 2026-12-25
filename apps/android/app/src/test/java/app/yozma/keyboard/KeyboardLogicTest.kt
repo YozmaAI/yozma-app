@@ -95,6 +95,56 @@ class LayoutsTest {
         assertEquals(KeyboardLanguage.EN, KeyboardLanguage.from("en-US"))
         assertEquals(KeyboardLanguage.UZ_LATN, KeyboardLanguage.from(null))
     }
+
+    @Test
+    fun theGlobeGoesRoundUzbekRussianAndEnglish() {
+        val round = generateSequence(KeyboardLanguage.UZ_LATN) { it.next() }.take(4).toList()
+        assertEquals(listOf(KeyboardLanguage.UZ_LATN, KeyboardLanguage.RU, KeyboardLanguage.EN, KeyboardLanguage.UZ_LATN), round)
+        // Cyrillic, chosen in Android's list, is not a dead end.
+        assertEquals(KeyboardLanguage.UZ_LATN, KeyboardLanguage.UZ_CYRL.next())
+    }
+
+    @Test
+    fun theGlobesChoiceStaysUntilAndroidNamesAnotherLanguage() {
+        val russian = LanguageChoice(KeyboardLanguage.UZ_LATN, "uz-Latn").next()
+        assertEquals(KeyboardLanguage.RU, russian.language)
+        // The keyboard opens again, or comes back from another one: Android still says Uzbek.
+        assertEquals(russian, russian.named("uz-Latn"))
+        assertEquals(russian, russian.named(null))
+        // Chosen in Android's own list: that one counts.
+        assertEquals(LanguageChoice(KeyboardLanguage.EN, "en-US"), russian.named("en-US"))
+    }
+}
+
+class ChoiceRowTest {
+    private val width = 1000f
+
+    @Test
+    fun theFirstChoiceStandsOverTheFinger() {
+        val middle = ChoiceRow.over(center = 400f, options = listOf("é", "ë", "3"), cell = 100f, width = width)
+        assertEquals("é", middle.options[middle.first])
+        // A finger that trembles within the key still gives it; one cell along is the next.
+        for (x in listOf(360f, 400f, 440f)) assertEquals(middle.first, middle.at(x))
+        assertEquals("ë", middle.options[middle.at(500f)])
+        assertEquals("3", middle.options[middle.at(5_000f)])
+    }
+
+    @Test
+    fun atTheEdgesTheRowStaysOnScreenAndTheFirstChoiceUnderTheFinger() {
+        val left = ChoiceRow.over(center = 40f, options = listOf("à", "ä"), cell = 100f, width = width)
+        assertEquals(0f, left.left)
+        assertEquals("à", left.options[left.at(40f)])
+
+        val signs = listOf("!", "?", ",", ":", ";", "-", "…")
+        val right = ChoiceRow.over(center = 850f, options = signs, cell = 100f, width = width)
+        assertTrue(right.left >= 0f && right.left + right.cell * signs.size <= width)
+        assertEquals("!", right.options[right.first])
+        assertEquals("!", right.options[right.at(850f)])
+        assertEquals("?", right.options[right.at(750f)])
+
+        val last = ChoiceRow.over(center = 960f, options = listOf("'", "‘", "’"), cell = 100f, width = width)
+        assertEquals("'", last.options[last.at(960f)])
+    }
 }
 
 class ShiftTest {
@@ -282,14 +332,43 @@ class TypingTest {
     @Test
     fun suggestionsAreTheMostUsedWordsThatStartWithWhatIsTyped() {
         val memory = WordMemory()
-        repeat(3) { memory.learn("salom") }
-        memory.learn("sabr")
-        memory.learn("Salomat")
+        repeat(4) { memory.learn("salom") }
+        repeat(3) { memory.learn("sabr") }
+        repeat(2) { memory.learn("Salomat") }
         assertEquals(listOf("salom", "sabr", "salomat"), memory.suggest("sa"))
         assertEquals(listOf("Salom", "Salomat"), memory.suggest("Sal"))
         // The typed word itself is no suggestion, and nothing is suggested before a letter.
         assertEquals(listOf("salomat"), memory.suggest("salom"))
         assertEquals(emptyList<String>(), memory.suggest(""))
+    }
+
+    @Test
+    fun aSlipTypedOnceIsNoSuggestionAndOneTakenOffStaysOff() {
+        val memory = WordMemory()
+        memory.learn("salo")
+        assertEquals(emptyList<String>(), memory.suggest("sa"))
+        // The language's common words fill the room, after the person's own.
+        val common = listOf("salom", "savol", "sayt", "sana")
+        assertEquals(listOf("salom", "savol", "sayt"), memory.suggest("sa", common))
+        repeat(2) { memory.learn("sabr") }
+        assertEquals(listOf("sabr", "salom", "savol"), memory.suggest("sa", common))
+        // Held to be rid of it: not from either list, not after it is typed again, not after a restart.
+        memory.hide("salom")
+        repeat(3) { memory.learn("salom") }
+        val again = WordMemory().apply { load(memory.saved()) }
+        assertEquals(listOf("sabr", "savol", "sayt"), again.suggest("sa", common))
+    }
+
+    @Test
+    fun theCommonWordsCanBeTypedOnTheirOwnKeys() {
+        for (language in KeyboardLanguage.GLOBE) {
+            val keys = Layouts.rows(language, Page.LETTERS).flatMap { it.keys }.filter { it.kind == KeyKind.CHAR }
+                .flatMap { listOf(it.text) + it.more }.toSet()
+            val words = CommonWords.of(language)
+            assertTrue("$language has too few words", words.size > 100)
+            assertEquals("$language repeats a word", words.size, words.toSet().size)
+            for (word in words) for (ch in word) assertTrue("$language: $ch in $word", ch.toString() in keys)
+        }
     }
 
     @Test
