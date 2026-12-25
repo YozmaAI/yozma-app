@@ -1,7 +1,7 @@
-//! A small card in the corner of the screen: a meeting is about to begin, a call has begun, shall
+//! A small card that comes out of the bar: a meeting is about to begin, a call has begun, shall
 //! Kotib write it down, or it is over and written down. It never takes the keyboard from the call.
 
-use crate::{MeetingToOpen, corner_window, open_hub};
+use crate::{MeetingToOpen, bar_card, open_hub};
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, LogicalSize, Manager, State};
@@ -98,7 +98,7 @@ fn show(handle: &AppHandle) {
         let _ = window.eval("location.reload()");
         return;
     }
-    if let Err(error) = corner_window::open(handle, LABEL, "Yozma Kotib", "yozmaCallCard", SIZE) {
+    if let Err(error) = bar_card::open(handle, LABEL, "Yozma Kotib", "yozmaCallCard", SIZE) {
         log::error!("could not show the call card: {error}");
     }
 }

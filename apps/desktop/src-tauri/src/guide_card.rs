@@ -1,13 +1,13 @@
 //! The steps of the Mac's permission, in a small window that stays over the system's settings: those
 //! open right on top of the Hub and would hide the steps just when they are needed.
 
-use crate::corner_window;
+use crate::bar_card;
 use tauri::{AppHandle, LogicalSize, Manager};
 
 const LABEL: &str = "guide";
-/// Six steps on macOS 27.3 and newer, one line on an older one.
-const LIST: LogicalSize<f64> = LogicalSize { width: 380.0, height: 318.0 };
-const SWITCH: LogicalSize<f64> = LogicalSize { width: 380.0, height: 128.0 };
+/// Six steps on macOS 27.3 and newer, side by side to stay low, and one line on an older one.
+const LIST: LogicalSize<f64> = LogicalSize { width: 660.0, height: 206.0 };
+const SWITCH: LogicalSize<f64> = LogicalSize { width: 548.0, height: 60.0 };
 
 /// There is nothing to show on Windows, which asks for no such permission.
 #[tauri::command]
@@ -37,7 +37,7 @@ fn show(handle: &AppHandle) {
         return;
     }
     let size = if yozma_win::system::gives_typing_app_by_app() { LIST } else { SWITCH };
-    match corner_window::open(handle, LABEL, "Yozma", "yozmaGuide", size) {
+    match bar_card::open(handle, LABEL, "Yozma", "yozmaGuide", size) {
         Ok(_) => log::info!("typing: the guide is shown"),
         Err(error) => log::error!("could not show the guide: {error}"),
     }

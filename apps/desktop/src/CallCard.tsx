@@ -1,6 +1,6 @@
-import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { type CallCard as Card, type Settings, callCard, callCardAccept, callCardClose, settings } from "./api";
+import { BarCard, useFold } from "./BarCard";
 import { type MessageKey, translator } from "./i18n";
 import { startProblem } from "./meetings";
 
@@ -9,13 +9,14 @@ const GONE_AFTER_MS = 20_000;
 /** A reminder is of use until the meeting begins, and nobody is in a call yet. */
 const SOON_GONE_AFTER_MS = 75_000;
 
-/** The whole of the small window in the corner of the screen. It looks like the bar, in either theme. */
+/** What there is to say about a call, out of the bar. */
 export function CallCard() {
   const [card, setCard] = useState<Card | null>(null);
   const [current, setCurrent] = useState<Settings | null>(null);
   const [busy, setBusy] = useState(false);
   const [held, setHeld] = useState(false);
   const [problem, setProblem] = useState<MessageKey | null>(null);
+  const { folding, fold } = useFold(callCardClose);
 
   useEffect(() => {
     void Promise.all([callCard(), settings()]).then(
@@ -31,9 +32,9 @@ export function CallCard() {
 
   useEffect(() => {
     if (!card || held || busy) return;
-    const timer = setTimeout(() => void callCardClose(), card.kind === "soon" ? SOON_GONE_AFTER_MS : GONE_AFTER_MS);
+    const timer = setTimeout(fold, card.kind === "soon" ? SOON_GONE_AFTER_MS : GONE_AFTER_MS);
     return () => clearTimeout(timer);
-  }, [card, held, busy]);
+  }, [card, held, busy, fold]);
 
   if (!card || !current) return null;
   const t = translator(current.locale);
@@ -54,7 +55,7 @@ export function CallCard() {
   } as const;
   const { first, second, button } = says[card.kind];
   return (
-    <div className="corner-card call-card" role="alert" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}>
+    <BarCard className="line" role="alert" folding={folding} closeLabel={t("kotib.callClose")} onClose={fold} onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}>
       <div>
         {problem ? (
           <p>{t(problem)}</p>
@@ -66,13 +67,10 @@ export function CallCard() {
         )}
       </div>
       {(card.kind !== "soon" || card.canJoin) && (
-        <button type="button" className="corner-button" disabled={busy} onClick={() => void accept()}>
+        <button type="button" className="bar-card-button" disabled={busy} onClick={() => void accept()}>
           {t(busy && card.kind !== "soon" ? "kotib.starting" : button)}
         </button>
       )}
-      <button type="button" className="corner-close" aria-label={t("kotib.callClose")} onClick={() => void callCardClose()}>
-        <X size={14} strokeWidth={1.7} />
-      </button>
-    </div>
+    </BarCard>
   );
 }

@@ -4998,37 +4998,84 @@ button.meeting-who:hover {
   margin-top: 8px;
 }
 
-/* The small windows in the corner of the screen: the bar's own colours and round corners. The window is
-   see-through and a little larger than the card, which leaves room for the shadow. */
-:root[data-window="corner"],
-:root[data-window="corner"] body {
+/* The cards that come out of the bar. The window is see-through and stands where the bar does; the card
+   lies along the bar's edge of the screen and unfolds from the shape the bar has during a dictation. */
+:root[data-window="card"],
+:root[data-window="card"] body {
   background: transparent;
 }
 
-.corner-card {
-  --corner-raised: #27604a;
-  --corner-soft: rgb(253 251 247 / 0.72);
+.bar-card {
+  --card-raised: #27604a;
+  --card-soft: rgb(253 251 247 / 0.72);
+  --round: 30px;
+  --folded: inset(calc(100% - 22px) calc(50% - 25px) 0 round 11px);
   position: absolute;
-  right: 14px;
-  bottom: 14px;
-  left: 14px;
+  right: 0;
+  bottom: 0;
+  left: 0;
   box-sizing: border-box;
   border: 1px solid rgb(253 251 247 / 0.14);
-  border-radius: 22px;
+  border-radius: var(--round);
   background: rgb(21 58 42 / 0.98);
-  box-shadow: 0 4px 13px rgb(17 17 17 / 0.28);
   color: #fdfbf7;
-  animation: corner-in 200ms cubic-bezier(0.2, 0.8, 0.3, 1);
+  clip-path: inset(0 round var(--round));
+  transition: clip-path 180ms cubic-bezier(0.5, 0, 0.8, 0.4), opacity 180ms 1200ms;
+  animation: unfold 360ms cubic-bezier(0.12, 0.85, 0.2, 1);
 }
 
-@keyframes corner-in {
+:root[data-dock="top"] .bar-card {
+  --folded: inset(0 calc(50% - 25px) calc(100% - 22px) round 11px);
+  top: 0;
+  bottom: auto;
+}
+
+:root[data-dock="left"] .bar-card {
+  --folded: inset(calc(50% - 25px) calc(100% - 22px) calc(50% - 25px) 0 round 11px);
+}
+
+:root[data-dock="right"] .bar-card {
+  --folded: inset(calc(50% - 25px) 0 calc(50% - 25px) calc(100% - 22px) round 11px);
+}
+
+.bar-card > * {
+  transition: opacity 90ms;
+  animation: card-words 200ms 130ms ease-out backwards;
+}
+
+.bar-card.folding {
+  clip-path: var(--folded);
+}
+
+.bar-card.folding > * {
+  opacity: 0;
+}
+
+/* A dictation shows in the same place. The card is back once its text is written. */
+.bar-card.aside {
+  opacity: 0;
+  transition-delay: 0ms;
+}
+
+@keyframes unfold {
   from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.97);
+    clip-path: var(--folded);
   }
 }
 
-.corner-close {
+@keyframes card-words {
+  from {
+    opacity: 0;
+  }
+}
+
+.bar-card img {
+  flex: none;
+  width: 19px;
+  border-radius: 5px;
+}
+
+.bar-card-close {
   display: grid;
   flex: none;
   place-items: center;
@@ -5042,11 +5089,11 @@ button.meeting-who:hover {
   cursor: pointer;
 }
 
-.corner-close:hover {
+.bar-card-close:hover {
   background: #3c6f5b;
 }
 
-.corner-button {
+.bar-card-button {
   flex: none;
   height: 30px;
   padding: 0 14px;
@@ -5058,47 +5105,47 @@ button.meeting-who:hover {
   cursor: pointer;
 }
 
-.corner-button:hover {
+.bar-card-button:hover {
   background: #f5f2ea;
 }
 
-.corner-button:disabled {
+.bar-card-button:disabled {
   opacity: 0.6;
   cursor: default;
 }
 
-.call-card {
+/* One line of words, a button and the cross. */
+.bar-card.line {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   height: 60px;
-  padding: 0 14px 0 22px;
-  border-radius: 30px;
+  padding: 0 15px 0 22px;
 }
 
-.call-card > div {
+.bar-card.line > div {
   display: grid;
   flex: 1;
   gap: 2px;
   min-width: 0;
 }
 
-.call-card strong {
+.bar-card.line strong {
   overflow: hidden;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.call-card p {
+.bar-card.line p {
   margin: 0;
   font-size: 12px;
   line-height: 1.35;
 }
 
-.call-card span {
+.bar-card.line span {
   overflow: hidden;
-  color: var(--corner-soft);
+  color: var(--card-soft);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
