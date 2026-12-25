@@ -214,26 +214,3 @@ export function Chest({ done = false }: { done?: boolean }) {
     </Drawing>
   );
 }
-
-/** Faster than a horse: a flying carpet with a microphone for a rider. On the dark slide. */
-export function Carpet() {
-  return (
-    <Drawing name="carpet" box="0 0 220 150">
-      <g stroke={PAPER} strokeWidth={3} strokeLinecap="round" opacity={0.55} className="trail">
-        <path d="M4 84 h26 M14 100 h22 M2 116 h20" />
-      </g>
-      <g className="fly">
-        <path d="M46 92 q34 -26 74 -4 t84 -14 l-16 32 q-40 26 -78 8 t-76 14 z" fill={CLAY} stroke={PAPER} strokeWidth={3} strokeLinejoin="round" />
-        <path d="M62 97 q28 -15 58 1 t66 -8 l-6 11 q-34 16 -66 2 t-58 6 z" fill={GREEN} stroke={PAPER} strokeWidth={2} strokeLinejoin="round" />
-        <path d="M84 102 l5 -4 l5 4 l-5 4 z M122 105 l5 -4 l5 4 l-5 4 z M156 101 l5 -4 l5 4 l-5 4 z" fill={PAPER} />
-        <path d="M34 128 l-8 5 M38 119 l-10 3 M42 109 l-10 0 M206 76 l10 -4 M201 86 l11 -1 M196 97 l10 3" stroke={PAPER} strokeWidth={3} strokeLinecap="round" />
-        <g>
-          <path d="M126 76 v17 M112 95 h28" stroke={PAPER} strokeWidth={4} strokeLinecap="round" />
-          <path d="M107 46 v7 a19 19 0 0 0 38 0 v-7" stroke={PAPER} strokeWidth={4} strokeLinecap="round" />
-          <rect x={114} y={18} width={24} height={45} rx={12} fill={PAPER} />
-          <path d="M119 32 h9 M119 41 h9" stroke={GREEN} strokeWidth={3} strokeLinecap="round" />
-        </g>
-      </g>
-    </Drawing>
-  );
-}

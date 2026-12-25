@@ -1015,12 +1015,7 @@
 /* ---- The same steps, over the system's settings ----------------------------------------------- */
 
 .guide-window {
-  position: relative;
-  height: 100vh;
-  padding: 15px 17px 13px;
-  overflow: hidden;
-  border: 1px solid var(--line-strong);
-  background: var(--page);
+  padding: 15px 18px 14px;
 }
 
 .guide-window header {
@@ -1038,10 +1033,10 @@
   border-radius: 5px;
 }
 
-.guide-window > .icon-btn {
+.guide-window > .corner-close {
   position: absolute;
   top: 10px;
-  right: 9px;
+  right: 10px;
 }
 
 .guide-window .guide-steps {
@@ -1060,6 +1055,8 @@
 .guide-window .guide-steps li::before {
   width: 20px;
   height: 20px;
+  background: var(--corner-raised);
+  color: inherit;
   font-size: 11px;
 }
 
@@ -1071,7 +1068,7 @@
 
 .guide-window footer {
   margin-top: 11px;
-  color: var(--ink-soft);
+  color: var(--corner-soft);
   font-size: 11.5px;
 }
 
@@ -1878,7 +1875,6 @@
   bottom: 118px;
   width: 42%;
   text-align: center;
-  animation: times-in 640ms 940ms var(--ease) backwards;
 }
 
 @keyframes times-in {
@@ -1888,8 +1884,54 @@
   }
 }
 
-.times .drawing {
-  width: 190px;
+.dial {
+  width: min(320px, 100%);
+  margin-bottom: 14px;
+  animation: appear 420ms 380ms ease-out backwards;
+}
+
+.dial path {
+  stroke: rgb(253 251 247 / 0.15);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+}
+
+.dial .typing,
+.dial .speaking {
+  animation: light-up 240ms ease-out backwards;
+}
+
+.dial .typing {
+  stroke: #f5f2ea;
+}
+
+.dial .speaking {
+  stroke: var(--clay);
+}
+
+@keyframes light-up {
+  from {
+    stroke: rgb(253 251 247 / 0.15);
+  }
+}
+
+.dial text {
+  fill: #fdfbf7;
+  font: 600 56px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  text-anchor: middle;
+}
+
+.dial .unit {
+  fill: #bdbcb7;
+  font: 500 14px var(--font-ui);
+  letter-spacing: 0;
+}
+
+.times strong,
+.times > span {
+  animation: times-in 560ms 1650ms var(--ease) backwards;
 }
 
 .times strong {
@@ -1909,44 +1951,6 @@
   margin-top: 9px;
   color: #bdbcb7;
   font-size: 15px;
-}
-
-.carpet .fly {
-  animation: fly 3.4s ease-in-out infinite;
-}
-
-.carpet .trail path {
-  animation: trail 1.1s linear infinite;
-}
-
-.carpet .trail path:nth-child(2) {
-  animation-delay: 220ms;
-}
-
-.carpet .trail path:nth-child(3) {
-  animation-delay: 430ms;
-}
-
-@keyframes fly {
-  50% {
-    transform: translate(4px, -8px) rotate(-2deg);
-  }
-}
-
-@keyframes trail {
-  from {
-    opacity: 0;
-    transform: translateX(16px);
-  }
-
-  40% {
-    opacity: 1;
-  }
-
-  to {
-    opacity: 0;
-    transform: translateX(-10px);
-  }
 }
 
 .savings {
@@ -2442,6 +2446,10 @@
 
   .times strong {
     font-size: 42px;
+  }
+
+  .result .swoop {
+    width: 150px;
   }
 
   .saved {

@@ -3,14 +3,13 @@ import { useEffect, useState } from "react";
 import { type CallCard as Card, type Settings, callCard, callCardAccept, callCardClose, settings } from "./api";
 import { type MessageKey, translator } from "./i18n";
 import { startProblem } from "./meetings";
-import { applyTheme } from "./theme";
 
 /** Long enough to notice in the middle of a call; after that it is in the way. */
 const GONE_AFTER_MS = 20_000;
 /** A reminder is of use until the meeting begins, and nobody is in a call yet. */
 const SOON_GONE_AFTER_MS = 75_000;
 
-/** The whole of the small window in the corner of the screen. */
+/** The whole of the small window in the corner of the screen. It looks like the bar, in either theme. */
 export function CallCard() {
   const [card, setCard] = useState<Card | null>(null);
   const [current, setCurrent] = useState<Settings | null>(null);
@@ -22,7 +21,6 @@ export function CallCard() {
     void Promise.all([callCard(), settings()]).then(
       ([found, chosen]) => {
         if (!found) return void callCardClose();
-        applyTheme(chosen.theme);
         document.documentElement.lang = chosen.locale;
         setCurrent(chosen);
         setCard(found);
@@ -56,7 +54,7 @@ export function CallCard() {
   } as const;
   const { first, second, button } = says[card.kind];
   return (
-    <div className="call-card" role="alert" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}>
+    <div className="corner-card call-card" role="alert" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}>
       <div>
         {problem ? (
           <p>{t(problem)}</p>
@@ -68,12 +66,12 @@ export function CallCard() {
         )}
       </div>
       {(card.kind !== "soon" || card.canJoin) && (
-        <button type="button" className="btn solid" disabled={busy} onClick={() => void accept()}>
+        <button type="button" className="corner-button" disabled={busy} onClick={() => void accept()}>
           {t(busy && card.kind !== "soon" ? "kotib.starting" : button)}
         </button>
       )}
-      <button type="button" className="call-card-close" aria-label={t("kotib.callClose")} onClick={() => void callCardClose()}>
-        <X size={14} strokeWidth={1.6} />
+      <button type="button" className="corner-close" aria-label={t("kotib.callClose")} onClick={() => void callCardClose()}>
+        <X size={14} strokeWidth={1.7} />
       </button>
     </div>
   );

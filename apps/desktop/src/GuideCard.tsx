@@ -5,19 +5,16 @@ import { type Settings, guideHide, settings } from "./api";
 import { Art } from "./Art";
 import { LocaleContext, useT } from "./i18n";
 import { useSystemAccess } from "./SystemAccess";
-import { applyTheme } from "./theme";
 
 /**
  * The steps of the Mac's permission in a small window over the system's settings, which open right on
- * top of Yozma's own. It takes nothing but a press on its cross, and the app closes it when all is done.
+ * top of Yozma's own. It looks like the bar, in either theme. It takes nothing but a press on its cross,
+ * and the app closes it when all is done.
  */
 export function GuideCard() {
   const [current, setCurrent] = useState<Settings | null>(null);
   useEffect(() => {
-    settings().then((kept) => {
-      applyTheme(kept.theme);
-      setCurrent(kept);
-    }, () => undefined);
+    settings().then(setCurrent, () => undefined);
   }, []);
   if (current === null) return null;
   return (
@@ -36,13 +33,13 @@ function Steps() {
   }, [done]);
   if (access === null) return null;
   return (
-    <main className="guide-window">
+    <main className="corner-card guide-window">
       <header>
         <Art name="logo.png" />
         {t(access.picker ? "typing.guideTitle" : "typing.switchTitle")}
       </header>
-      <button type="button" className="icon-btn" aria-label={t("window.close")} onClick={() => void guideHide().catch(() => undefined)}>
-        <X size={15} strokeWidth={1.7} />
+      <button type="button" className="corner-close" aria-label={t("window.close")} onClick={() => void guideHide().catch(() => undefined)}>
+        <X size={14} strokeWidth={1.7} />
       </button>
       {access.picker ? (
         <ol className="guide-steps">

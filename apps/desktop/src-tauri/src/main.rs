@@ -6,6 +6,7 @@
 //! megabytes, so it exists only while the Hub is open and is destroyed when it closes.
 
 mod call_card;
+mod corner_window;
 mod guide_card;
 mod updates;
 

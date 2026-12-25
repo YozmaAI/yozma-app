@@ -4998,15 +4998,82 @@ button.meeting-who:hover {
   margin-top: 8px;
 }
 
+/* The small windows in the corner of the screen: the bar's own colours and round corners. The window is
+   see-through and a little larger than the card, which leaves room for the shadow. */
+:root[data-window="corner"],
+:root[data-window="corner"] body {
+  background: transparent;
+}
+
+.corner-card {
+  --corner-raised: #27604a;
+  --corner-soft: rgb(253 251 247 / 0.72);
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  left: 14px;
+  box-sizing: border-box;
+  border: 1px solid rgb(253 251 247 / 0.14);
+  border-radius: 22px;
+  background: rgb(21 58 42 / 0.98);
+  box-shadow: 0 4px 13px rgb(17 17 17 / 0.28);
+  color: #fdfbf7;
+  animation: corner-in 200ms cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+@keyframes corner-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+
+.corner-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--pill);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.corner-close:hover {
+  background: #3c6f5b;
+}
+
+.corner-button {
+  flex: none;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--pill);
+  background: #fdfbf7;
+  color: #111;
+  font: 600 12.5px var(--font-ui);
+  cursor: pointer;
+}
+
+.corner-button:hover {
+  background: #f5f2ea;
+}
+
+.corner-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .call-card {
   display: flex;
   align-items: center;
   gap: 10px;
-  box-sizing: border-box;
-  height: 100vh;
-  padding: 0 10px 0 16px;
-  border: 1px solid var(--line-strong);
-  background: var(--card);
+  height: 60px;
+  padding: 0 14px 0 22px;
+  border-radius: 30px;
 }
 
 .call-card > div {
@@ -5024,35 +5091,17 @@ button.meeting-who:hover {
 }
 
 .call-card p {
+  margin: 0;
   font-size: 12px;
   line-height: 1.35;
 }
 
 .call-card span {
   overflow: hidden;
-  color: var(--ink-soft);
+  color: var(--corner-soft);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.call-card-close {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--pill);
-  background: none;
-  color: var(--ink-faint);
-  cursor: pointer;
-}
-
-.call-card-close:hover {
-  background: var(--button-soft);
-  color: var(--ink);
 }
 
 /* What to ask about a meeting: always at the bottom of its page, the answers open above it. */

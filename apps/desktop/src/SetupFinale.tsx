@@ -7,31 +7,68 @@ import { LocaleContext, useT } from "./i18n";
 import { withEmphasis } from "./Keycap";
 import { correctLength, hoursSaved, timesFaster, typingRate } from "./setup-flow";
 import { NextButton, Split, type StepProps } from "./SetupAbout";
-import { Carpet } from "./SetupPictures";
 
 const TYPING_TEST_SECONDS = 30;
 const COUNT_UP_MS = 900;
 const COPIED_MS = 2000;
+const DIAL_TICKS = 53;
+/** Where the scale ends, unless someone speaks or types faster still. */
+const DIAL_TOP = 200;
+const DIAL_WAIT_MS = 650;
+const DIAL_MS = 1400;
 
 /** A number that runs up to its value, and from the last one to the next when that changes. */
-function useCountUp(value: number): number {
+function useCountUp(value: number, wait = 0, lasts = COUNT_UP_MS): number {
   const [shown, setShown] = useState(0);
   const from = useRef(0);
   useEffect(() => {
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return setShown(value);
-    const start = performance.now();
+    const start = performance.now() + wait;
     const first = from.current;
     let frame = 0;
     const step = (now: number) => {
-      const part = Math.min((now - start) / COUNT_UP_MS, 1);
+      const part = Math.min(Math.max((now - start) / lasts, 0), 1);
       from.current = Math.round(first + (value - first) * (1 - (1 - part) ** 3));
       setShown(from.current);
       if (part < 1) frame = requestAnimationFrame(step);
     };
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
-  }, [value]);
+  }, [value, wait, lasts]);
   return shown;
+}
+
+/** How fast this person speaks, on a dial: light up to where typing gets, and in clay from there on. */
+function SpeedDial({ speaking, typing }: { speaking: number; typing: number }) {
+  const t = useT();
+  const shown = useCountUp(speaking, DIAL_WAIT_MS, DIAL_MS);
+  const fastest = Math.max(speaking, typing);
+  const top = Math.max(DIAL_TOP, fastest * 1.15);
+  return (
+    <svg className="dial" viewBox="0 0 320 168" fill="none" aria-hidden="true">
+      {Array.from({ length: DIAL_TICKS }, (_, index) => {
+        const part = index / (DIAL_TICKS - 1);
+        const rate = part * top;
+        // Each lights just as the number in the middle, which slows down in the same way, passes it.
+        const delay = DIAL_WAIT_MS + DIAL_MS * (1 - Math.cbrt(1 - Math.min(rate / fastest, 1)));
+        return (
+          <path
+            key={index}
+            d="M160 8 v19"
+            transform={`rotate(${part * 180 - 90} 160 158)`}
+            className={rate <= typing ? "typing" : rate <= speaking ? "speaking" : undefined}
+            style={rate <= fastest ? { animationDelay: `${Math.round(delay)}ms` } : undefined}
+          />
+        );
+      })}
+      <text x={160} y={126}>
+        {shown}
+      </text>
+      <text x={160} y={150} className="unit">
+        {t("setup.resultUnit", { count: "" }).trim()}
+      </text>
+    </svg>
+  );
 }
 
 interface ResultProps extends StepProps {
@@ -70,7 +107,7 @@ export function ResultStep({ nav, onNext, speaking, typing, spokeForReal, typedF
           </div>
         </div>
         <div className="times">
-          <Carpet />
+          <SpeedDial speaking={speaking} typing={typing} />
           <strong>{withEmphasis(t("setup.resultTimes", { times: formatDecimal(timesFaster(speaking, typing), locale) }))}</strong>
           <span>{t("setup.resultThan")}</span>
         </div>

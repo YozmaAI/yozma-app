@@ -21,4 +21,8 @@ if (IS_MAC) document.documentElement.dataset.platform = "mac";
 // The app marks its small windows; in a plain browser `?card=call` and `?card=guide` show them.
 const shows = (mark: string, card: string) => mark in window || (import.meta.env.DEV && new URLSearchParams(location.search).get("card") === card);
 
-createRoot(root).render(<StrictMode>{shows("yozmaCallCard", "call") ? <CallCard /> : shows("yozmaGuide", "guide") ? <GuideCard /> : <App />}</StrictMode>);
+const page = shows("yozmaCallCard", "call") ? <CallCard /> : shows("yozmaGuide", "guide") ? <GuideCard /> : null;
+// Nothing behind the card: its window is see-through, so that the corners are round.
+if (page) document.documentElement.dataset.window = "corner";
+
+createRoot(root).render(<StrictMode>{page ?? <App />}</StrictMode>);
