@@ -84,14 +84,19 @@ jobs:
         with:
           key: test-build-windows
       - run: pnpm install --frozen-lockfile
+      # Speech is heard on the device, as in a release, but no model is built in: the app reads them
+      # from a `tinyasr` folder beside Yozma.exe, so another model can be tried without a new build.
+      # Without that folder dictation goes through the backend.
+      # "-sinov" sorts after the live version and before the next one, so this copy does not replace
+      # itself with the live version and still takes the next release when it comes.
       - name: Build the installer
         working-directory: apps/desktop
         shell: bash
         env:
-          VERSION: ${{ needs.version.outputs.desktop }}
+          VERSION: ${{ needs.version.outputs.desktop }}-sinov
         run: |
           export YOZMA_VERSION="$VERSION"
-          pnpm exec tauri build --config "{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":false}}"
+          pnpm exec tauri build --features local-stt --config "{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":false}}"
       # dev-ipc.ts holds made-up data and must never reach a real build.
       - name: No dev data in the build
         shell: bash
