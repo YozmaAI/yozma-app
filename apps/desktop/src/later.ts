@@ -61,6 +61,7 @@ const SETUP_KEY = "yozma.setup-at";
 const OPEN_KEY = "yozma.setup-open";
 const CARDS_KEY = "yozma.cards";
 const TYPING_KEY = "yozma.typing-wanted";
+const VOICE_KEY = "yozma.voice-kept";
 
 function read(key: string): string | null {
   try {
@@ -112,6 +113,13 @@ export function rememberTyping(wanted: boolean) {
   write(TYPING_KEY, wanted ? "1" : "0");
 }
 
+/**
+ * Whether this person has said their voice stays with them. The setup has giving chosen to begin
+ * with, and must not choose it again for someone who comes back to the page after saying no.
+ */
+export const voiceKept = () => read(VOICE_KEY) === "1";
+export const rememberVoiceKept = (kept: boolean) => write(VOICE_KEY, kept ? "1" : "0");
+
 export interface ShownCards {
   seen: Card[];
   /** The one on the page, until it is closed or its day is over. */
@@ -134,3 +142,9 @@ export function readCards(kept: string | null, setUpBefore: boolean): ShownCards
 
 export const shownCards = () => readCards(read(CARDS_KEY), setupAt() === null);
 export const keepCards = (cards: ShownCards) => write(CARDS_KEY, JSON.stringify(cards));
+
+/** The setup has asked these: whatever was said there, the first page does not ask again. */
+export function rememberAsked(cards: readonly Card[]) {
+  const now = readCards(read(CARDS_KEY), false);
+  keepCards({ ...now, seen: [...new Set([...now.seen, ...cards])] });
+}

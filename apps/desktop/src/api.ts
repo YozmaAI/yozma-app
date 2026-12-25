@@ -128,6 +128,14 @@ export type LoginCheck = { status: "verified"; account: Account } | { status: "n
 export interface MicLevel {
   level: number;
   failure: string | null;
+  /** Whether a dictation is being said right now, and how: with the key held down, or without. */
+  listening: "no" | "held" | "handsFree";
+}
+
+/** The dictation key while it is only being tried: nothing is recorded. */
+export interface KeyState {
+  held: boolean;
+  presses: number;
 }
 
 export interface MicDevice {
@@ -352,6 +360,9 @@ export const micTestStart = () => invoke<void>("mic_test_start");
 export const micTestStop = () => invoke<void>("mic_test_stop");
 export const micLevel = () => invoke<MicLevel>("mic_level");
 export const openMicSettings = () => invoke<void>("open_mic_settings");
+export const keyTestStart = () => invoke<void>("key_test_start");
+export const keyTestStop = () => invoke<void>("key_test_stop");
+export const keyState = () => invoke<KeyState>("key_state");
 export const shortcutCaptureStart = () => invoke<void>("shortcut_capture_start");
 export const shortcutCaptureStop = () => invoke<void>("shortcut_capture_stop");
 /** The key pressed since capturing began, as the keyboard hook numbers it. */
@@ -369,6 +380,11 @@ export interface SystemAccess {
 export const systemAccess = () => invoke<SystemAccess>("system_access");
 /** Opens the Mac's list, and where macOS still does so puts Yozma on it. */
 export const askForTyping = () => invoke<void>("ask_for_typing");
+/** The steps in a small window that stays over the system's settings, which would cover Yozma's own. */
+export const guideShow = () => invoke<void>("guide_show");
+export const guideHide = () => invoke<void>("guide_hide");
+/** Yozma's window comes to the front again, once the settings have done their part. */
+export const hubToFront = () => invoke<void>("hub_to_front");
 /** Yozma quits and opens anew: a Mac may tell a running app of a permission late. */
 export const openAgain = () => invoke<void>("open_again");
 /** While the setup waits for the first sentence, its page shows the text by itself. */

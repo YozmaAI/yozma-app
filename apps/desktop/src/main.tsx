@@ -2,8 +2,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { CallCard } from "./CallCard";
+import { GuideCard } from "./GuideCard";
 import "./fonts.css";
 import "./styles.css";
+import "./setup.css";
 import { IS_MAC } from "./shortcut";
 
 const root = document.getElementById("root");
@@ -16,11 +18,11 @@ if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
 
 if (IS_MAC) document.documentElement.dataset.platform = "mac";
 
-// The app marks the small window in the corner; in a plain browser, `?card=call` shows it.
-const isCallCard = "yozmaCallCard" in window || (import.meta.env.DEV && new URLSearchParams(location.search).get("card") === "call");
+// The app marks its small windows; in a plain browser `?card=call` and `?card=guide` show them.
+const shows = (mark: string, card: string) => mark in window || (import.meta.env.DEV && new URLSearchParams(location.search).get("card") === card);
 
-createRoot(root).render(
-  <StrictMode>
-    {isCallCard ? <CallCard /> : <App />}
-  </StrictMode>,
-);
+const page = shows("yozmaCallCard", "call") ? <CallCard /> : shows("yozmaGuide", "guide") ? <GuideCard /> : null;
+// Nothing behind the card: its window is see-through, so that the corners are round.
+if (page) document.documentElement.dataset.window = "corner";
+
+createRoot(root).render(<StrictMode>{page ?? <App />}</StrictMode>);

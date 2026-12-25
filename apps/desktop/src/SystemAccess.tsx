@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { type SystemAccess, askForTyping, openAgain, openMicSettings, systemAccess } from "./api";
+import { LIST_STEPS } from "./AccessDemo";
+import { type SystemAccess, askForTyping, guideHide, guideShow, openAgain, openMicSettings, systemAccess } from "./api";
 import { type MessageKey, useT } from "./i18n";
 import { rememberTyping, wantsTyping } from "./later";
 import { IS_MAC } from "./shortcut";
@@ -25,50 +26,24 @@ export function useSystemAccess(): SystemAccess | null {
   return access;
 }
 
-type Way = "copy" | "auto";
-
-/** The setup's last question on a Mac. Copying asks for nothing, so it is never a dead end. */
-export function TypingChoice({ access, onCopy, onOpenAgain }: { access: SystemAccess; onCopy: () => void; onOpenAgain: () => void }) {
-  const t = useT();
-  // With one switch to turn on, typing is the better start; with a long list to go through, copying is.
-  const ways: Way[] = access.picker ? ["copy", "auto"] : ["auto", "copy"];
-  const [chosen, setChosen] = useState<Way>(ways[0]!);
-  const [helping, setHelping] = useState(false);
-  if (helping || access.typing === "chosen") {
-    return <TypingHelp access={access} onLater={onCopy} onOpenAgain={onOpenAgain} />;
-  }
-  return (
-    <>
-      <h1>{t("typing.title")}</h1>
-      <p className="lead">{t("typing.lead")}</p>
-      <div className="way-options" role="radiogroup" aria-label={t("typing.title")}>
-        {ways.map((way) => (
-          <button key={way} type="button" role="radio" aria-checked={chosen === way} className="way-option" onClick={() => setChosen(way)}>
-            <i aria-hidden="true" />
-            <span>
-              <b>{t(way === "copy" ? "typing.copy" : "typing.auto")}</b>
-              <small>{t(way === "copy" ? "typing.copyNote" : autoNote(access))}</small>
-            </span>
-          </button>
-        ))}
-      </div>
-      <button type="button" className="btn solid big way-go" data-action="next" onClick={chosen === "copy" ? onCopy : () => setHelping(true)}>
-        {t(chosen === "copy" ? "typing.start" : askLabel(access))}
-      </button>
-    </>
-  );
+/** While `on`, the steps stay over the system's settings, which open right on top of this window. */
+export function useGuide(on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    void guideShow().catch(() => undefined);
+    return () => void guideHide().catch(() => undefined);
+  }, [on]);
 }
 
 /** What it takes on this macOS, in the same words everywhere. */
 export const autoNote = (access: SystemAccess): MessageKey => (access.picker ? "typing.autoList" : "typing.autoSwitch");
 export const askLabel = (access: SystemAccess): MessageKey => (access.picker ? "typing.together" : "mac.typingAsk");
 
-const GUIDE: MessageKey[] = ["typing.step1", "typing.step2", "typing.step3", "typing.step4", "typing.step5", "typing.step6"];
-
 /** Beside the settings it opens. Whoever shows it goes on by itself once `typing` is `all`. */
 export function TypingHelp({ access, onLater, onOpenAgain }: { access: SystemAccess; onLater: () => void; onOpenAgain: () => void }) {
   const t = useT();
   const [late, setLate] = useState(false);
+  useGuide(true);
   useEffect(() => {
     askForTyping().catch(() => undefined);
     const timer = setTimeout(() => setLate(true), LATE_MS);
@@ -81,7 +56,7 @@ export function TypingHelp({ access, onLater, onOpenAgain }: { access: SystemAcc
       <p className={chosen ? "problem guide-chosen" : "lead"}>{t(chosen ? "typing.chosen" : access.picker ? "typing.guideLead" : "typing.switchBody")}</p>
       {access.picker && (
         <ol className="guide-steps">
-          {GUIDE.map((step) => (
+          {LIST_STEPS.map((step) => (
             <li key={step}>{t(step)}</li>
           ))}
         </ol>

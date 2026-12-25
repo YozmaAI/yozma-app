@@ -6,6 +6,8 @@
 //! megabytes, so it exists only while the Hub is open and is destroyed when it closes.
 
 mod call_card;
+mod corner_window;
+mod guide_card;
 mod updates;
 
 use serde::{Deserialize, Serialize};
@@ -260,6 +262,7 @@ impl From<Transform> for TransformDto {
 struct MicLevelDto {
     level: f32,
     failure: Option<&'static str>,
+    listening: &'static str,
 }
 
 #[derive(Serialize)]
@@ -1575,7 +1578,7 @@ fn mic_test_stop(app: State<'_, App>) {
 
 #[tauri::command]
 fn mic_level(app: State<'_, App>) -> MicLevelDto {
-    MicLevelDto { level: app.mic_test().level(), failure: app.mic_test().failure() }
+    MicLevelDto { level: app.mic_test().level(), failure: app.mic_test().failure(), listening: app.mic_test().listening() }
 }
 
 #[tauri::command]
@@ -1648,6 +1651,13 @@ fn ask_for_typing() {
 #[tauri::command]
 fn first_try(app: State<'_, App>, on: bool) {
     app.set_first_try(on);
+}
+
+/// The system's settings were in front, and have done their part.
+#[tauri::command]
+fn hub_to_front(handle: AppHandle) {
+    let for_main = handle.clone();
+    let _ = handle.run_on_main_thread(move || open_hub(&for_main));
 }
 
 /// For a permission a running app has not been told of.
@@ -2197,6 +2207,9 @@ fn main() {
             ask_for_typing,
             open_typing_settings,
             open_again,
+            hub_to_front,
+            guide_card::guide_show,
+            guide_card::guide_hide,
             open_keyboard_settings
         ])
         .setup(|app| {
@@ -2333,6 +2346,7 @@ fn main() {
             core.set_first_try(false);
             core.hook().stop_key_test();
             core.hook().stop_capture();
+            guide_card::hide(handle);
         }
         // Managed state is not dropped on exit, so what must not be lost is finished here.
         RunEvent::Exit => {

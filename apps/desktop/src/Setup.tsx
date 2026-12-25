@@ -1,45 +1,60 @@
-import { ArrowLeft, Keyboard, Mic, SendHorizontal } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ChevronRight, CircleHelp } from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CONTACT_EMAIL } from "../../../packages/shared/src/plans";
 import { SignInButtons, useAuthState } from "./AccountPanel";
 import { Art } from "./Art";
-import { withKeycap } from "./Keycap";
-import { MicDialog } from "./MicDialog";
-import { Select } from "./Select";
-import { FN_FREE_KEY, ShortcutDialog, useFnBusy } from "./ShortcutDialog";
-import { IS_MAC, shortcutLabel } from "./shortcut";
-import { AccessNotice, TypingChoice, useSystemAccess } from "./SystemAccess";
-import { WindowButtons } from "./WindowButtons";
 import {
   type AuthState,
   type LoginCheck,
+  type Referral,
   type Session,
   type SettingKey,
   type Settings,
-  type SystemAccess,
   checkLogin,
+  copyText,
   firstTryWaits,
-  micLevel,
-  micTestStart,
-  micTestStop,
   openAgain,
   openLegalPage,
-  openMicSettings,
-  recentSessions,
   signOut,
 } from "./api";
 import { LOCALES, LOCALE_NAMES, type Locale, useT } from "./i18n";
-import { rememberTyping } from "./later";
-import { type SignIn, type Step, firstTry, isSkippable, keepStep, micProblem, setupDoneElsewhere, signInStatus, speechFor, stepsFor, takeKeptStep } from "./setup-flow";
+import { loadReferral, rememberInviteShown } from "./invite";
+import { rememberAsked, rememberTyping } from "./later";
+import { Select } from "./Select";
+import {
+  STAGES,
+  type SignIn,
+  type Step,
+  TYPICAL_SPEAKING_RATE,
+  TYPICAL_TYPING_RATE,
+  firstName,
+  isSkippable,
+  keepStep,
+  languageOf,
+  progressOf,
+  setupDoneElsewhere,
+  signInStatus,
+  speakingRate,
+  speechFor,
+  stageState,
+  stepsFor,
+  takeKeptStep,
+} from "./setup-flow";
+import { DataStep, RoleStep, SourceStep, UsesStep } from "./SetupAbout";
+import { AccessStep } from "./SetupAccess";
+import { KeyStep, LanguagesStep, MicStep } from "./SetupChecks";
+import { PlanStep, ResultStep, SavingsStep, ShareStep } from "./SetupFinale";
+import { EmailStep, ListStep, MessageStep } from "./SetupLearn";
+import { IS_MAC } from "./shortcut";
+import { AccessNotice, useSystemAccess } from "./SystemAccess";
+import { WindowButtons } from "./WindowButtons";
 
-const POLL_MS = 100;
-const SESSION_POLL_MS = 500;
-const KEY_HELP_AFTER_MS = 8000;
-/** The text typed into the field gets there first, wherever it is typed. */
-const FILL_AFTER_MS = 400;
-/** On Windows a blocked microphone only shows when one is opened: for this long, and again while it is blocked. */
-const MIC_LOOK_MS = 1200;
-const MIC_LOOK_AGAIN_MS = 2500;
-const METER_BARS = 13;
+/** Never so short that it only flashes by. */
+const PREPARING_MS = 1100;
+const LEARNING: Step[] = ["message", "email", "list"];
+const NIGHT: Step[] = ["result", "savings"];
+
+type Lesson = "message" | "email" | "list";
 
 interface SetupProps {
   current: Settings;
@@ -55,43 +70,62 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
   const [problem, setProblem] = useState<string | null>(null);
   const { state, read } = useAuthState(setProblem, t);
   const access = useSystemAccess();
-  // `?step=try` opens one step directly when looking at the page in a browser. Never in a build.
+  // `?step=key` opens one step directly when looking at the page in a browser. Never in a build.
   const [kept] = useState(takeKeptStep);
   const [step, setStep] = useState<Step>(() => (import.meta.env.DEV ? (new URLSearchParams(location.search).get("step") as Step | null) : null) ?? kept ?? "signIn");
-  const [said, setSaid] = useState<Session | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [lessons, setLessons] = useState<Partial<Record<Lesson, Session>>>({});
   const [check, setCheck] = useState<LoginCheck | null>(null);
+  const [invite, setInvite] = useState<Referral | null>(null);
+  // Measured in the typing race, if anyone runs it.
+  const [typedRate, setTypedRate] = useState<number | null>(null);
   // The speech language follows the language of the screens until it is chosen by itself.
   const [speechChosen, setSpeechChosen] = useState(false);
 
   const keptLogin = state?.signedIn;
   const signIn = signInStatus(keptLogin, check);
   const profile = check?.status === "verified" ? check.account : null;
-  const typing = access?.typing ?? null;
-  const steps = useMemo(() => stepsFor(state?.available ?? true, { mac: IS_MAC, typing }), [state?.available, typing]);
+  // The question stays on the screen while its answer is being written down.
+  const askVoice = (profile?.voiceDonationEnabled === true && current.voice_donation !== "on") || step === "data";
+  const steps = useMemo(() => stepsFor(state?.available ?? true, { askVoice, invites: invite !== null || step === "invite" }), [state?.available, askVoice, invite, step]);
   const index = Math.max(steps.indexOf(step), 0);
 
-  // A build without a backend has no first step to wait on.
+  // A build without a backend has no first steps to wait on.
   useEffect(() => {
-    if (state && step === "signIn" && !steps.includes(step)) setStep("try");
+    if (state && !steps.includes(step)) setStep("access");
   }, [state, steps, step]);
+
+  const signedIn = signIn === "verified";
+  useEffect(() => {
+    if (!signedIn) return;
+    let live = true;
+    void loadReferral().then((info) => live && setInvite(info));
+    return () => {
+      live = false;
+    };
+  }, [signedIn]);
+
+  // While there is something to say, the page takes the text by itself where typing is not allowed.
+  const learning = LEARNING.includes(step);
+  useEffect(() => {
+    if (!learning) return;
+    void firstTryWaits(true).catch(() => undefined);
+    return () => void firstTryWaits(false).catch(() => undefined);
+  }, [learning]);
 
   const finishing = useRef(false);
   const finish = useCallback(async () => {
     if (finishing.current) return;
     finishing.current = true;
+    if (IS_MAC) rememberTyping(access?.typing === "all");
+    // Asked here, answered or passed over: not asked again on the first page.
+    rememberAsked(profile?.voiceDonationEnabled ? ["source", "handsFree", "voice"] : ["source", "handsFree"]);
+    if (invite) rememberInviteShown(Date.now());
     if (!(await onFinish())) {
       finishing.current = false;
       setProblem(t("problem.save"));
     }
-  }, [onFinish, t]);
-
-  // Allowed while the question was on the screen, or before it: nothing is left to ask.
-  const typed = step === "typing" && typing === "all";
-  useEffect(() => {
-    if (!typed) return;
-    rememberTyping(true);
-    void finish();
-  }, [typed, finish]);
+  }, [onFinish, t, access?.typing, profile?.voiceDonationEnabled, invite]);
 
   const back = () => {
     setProblem(null);
@@ -99,10 +133,10 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
   };
   const forward = () => {
     setProblem(null);
+    if (step === "signIn") setPreparing(true);
     const next = steps[index + 1];
-    if (next) return setStep(next);
-    if (IS_MAC) rememberTyping(typing === "all");
-    void finish();
+    if (next) setStep(next);
+    else void finish();
   };
 
   const verify = useCallback(() => {
@@ -146,16 +180,27 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
     onChoose("locale", locale);
     if (!speechChosen) onChoose("language_hints", speechFor(locale));
   };
+  const choose = (key: SettingKey, value: string) => {
+    if (key === "language_hints") setSpeechChosen(true);
+    onChoose(key, value);
+  };
 
+  const keepLesson = useCallback((lesson: Lesson, said: Session | null) => setLessons((now) => ({ ...now, [lesson]: said ?? undefined })), []);
+  const saidMessage = useCallback((said: Session | null) => keepLesson("message", said), [keepLesson]);
+  const saidEmail = useCallback((said: Session | null) => keepLesson("email", said), [keepLesson]);
+  const saidList = useCallback((said: Session | null) => keepLesson("list", said), [keepLesson]);
+
+  const lesson = step === "message" || step === "email" || step === "list" ? lessons[step] : undefined;
+  const backButton = index > 0 && (
+    <button type="button" className="setup-back" data-action="back" onClick={back}>
+      <ArrowLeft size={13} strokeWidth={1.6} />
+      {t("setup.back")}
+    </button>
+  );
   const nav = (
     <>
-      {index > 0 && (
-        <button type="button" className="setup-back" data-action="back" onClick={back}>
-          <ArrowLeft size={13} strokeWidth={1.6} />
-          {t("setup.back")}
-        </button>
-      )}
-      {isSkippable(step) && step !== "typing" && !said && (
+      {backButton}
+      {isSkippable(step) && !lesson && (
         <button type="button" className="setup-skip" data-action="skip" onClick={forward}>
           {t("setup.skip")}
         </button>
@@ -163,14 +208,23 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
     </>
   );
 
+  const measured = speakingRate(Object.values(lessons).filter((said): said is Session => said !== undefined));
+  const speaking = measured ?? TYPICAL_SPEAKING_RATE;
+  const typing = typedRate ?? TYPICAL_TYPING_RATE;
+  const learn = { nav, onNext: forward, hotkey: current.hotkey, language: languageOf(current.language_hints), locale: current.locale };
+  const checks = { nav, onNext: forward, current, onChoose: choose };
+
   return (
-    <main className="setup" data-step={step}>
+    <main className={NIGHT.includes(step) ? "setup dark" : "setup"} data-step={step}>
       <header className="setup-top" data-tauri-drag-region>
-        <div className="intro-dots setup-dots" aria-hidden="true" data-tauri-drag-region>
-          {steps.map((name, position) => (
-            <i key={name} className={position <= index ? "on" : ""} />
+        <ol className="setup-steps" aria-hidden="true" data-tauri-drag-region>
+          {STAGES.filter((stage) => stage.steps.some((name) => steps.includes(name))).map((stage, position) => (
+            <Fragment key={stage.label}>
+              {position > 0 && <ChevronRight size={14} strokeWidth={stageState(stage, step) === "later" ? 1.4 : 2} className={stageState(stage, step)} />}
+              <li className={stageState(stage, step)}>{t(stage.label)}</li>
+            </Fragment>
           ))}
-        </div>
+        </ol>
         <Select className="setup-locale" aria-label={t("settings.locale")} value={current.locale} onChange={(event) => chooseLocale(event.target.value as Locale)}>
           {LOCALES.map((locale) => (
             <option key={locale} value={locale}>
@@ -182,6 +236,9 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
           <WindowButtons />
         </div>
       </header>
+      <div className="setup-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressOf(step, steps)}>
+        <div style={{ width: `${progressOf(step, steps)}%` }} />
+      </div>
 
       {problem && (
         <p className="problem setup-problem" role="alert">
@@ -191,52 +248,114 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
 
       <AccessNotice only="misplaced" />
 
-      {step === "signIn" && (
-        <SignInStep
-          signIn={signIn}
-          name={profile?.displayName ?? profile?.email ?? t("account.fallbackName")}
-          email={profile?.displayName ? profile.email : null}
-          loginProblem={state?.loginProblem ?? null}
-          next={
-            <button type="button" className="btn solid big" data-action="next" onClick={forward}>
-              {t("setup.next")}
-            </button>
-          }
-          onRetry={verify}
-          onOtherAccount={() => void otherAccount()}
-        />
-      )}
-      {step === "try" && (
-        <TryStep
-          nav={nav}
-          current={current}
-          onChoose={(key, value) => {
-            if (key === "language_hints") setSpeechChosen(true);
-            onChoose(key, value);
-          }}
-          mic={access?.mic ?? null}
-          said={said}
-          onSaid={setSaid}
-          isLast={index === steps.length - 1}
-          onNext={forward}
-        />
-      )}
-      {step === "typing" && access && (
-        <div className="setup-body ribbons">
-          <div className="center-screen">
-            {nav}
-            <TypingChoice
+      {preparing ? (
+        <Preparing ready={invite !== null} onDone={() => setPreparing(false)} />
+      ) : (
+        // Each step starts anew, and comes in as a page does.
+        <Fragment key={step}>
+          {step === "signIn" && (
+            <SignInStep
+              signIn={signIn}
+              name={profile?.displayName ?? profile?.email ?? t("account.fallbackName")}
+              email={profile?.displayName ? profile.email : null}
+              loginProblem={state?.loginProblem ?? null}
+              next={
+                <button type="button" className="btn solid big" data-action="next" onClick={forward}>
+                  {t("setup.next")}
+                </button>
+              }
+              onRetry={verify}
+              onOtherAccount={() => void otherAccount()}
+            />
+          )}
+          {step === "source" && <SourceStep nav={nav} onNext={forward} name={firstName(profile?.displayName)} />}
+          {step === "role" && <RoleStep nav={nav} onNext={forward} />}
+          {step === "uses" && <UsesStep nav={nav} onNext={forward} />}
+          {step === "data" && <DataStep nav={nav} onNext={forward} current={current} />}
+          {step === "access" && (
+            <AccessStep
+              nav={nav}
+              backOnly={backButton}
+              onNext={forward}
               access={access}
-              onCopy={forward}
               onOpenAgain={() => {
-                keepStep("typing");
+                keepStep("access");
                 void openAgain();
               }}
             />
-          </div>
+          )}
+          {step === "mic" && <MicStep {...checks} mic={access?.mic ?? null} />}
+          {step === "languages" && <LanguagesStep {...checks} />}
+          {step === "key" && <KeyStep {...checks} />}
+          {step === "message" && <MessageStep {...learn} said={lessons.message ?? null} onSaid={saidMessage} />}
+          {step === "email" && <EmailStep {...learn} said={lessons.email ?? null} onSaid={saidEmail} />}
+          {step === "list" && <ListStep {...learn} said={lessons.list ?? null} onSaid={saidList} />}
+          {step === "result" && <ResultStep nav={nav} onNext={forward} speaking={speaking} typing={typing} spokeForReal={measured !== null} typedForReal={typedRate !== null} />}
+          {step === "savings" && <SavingsStep nav={nav} onNext={forward} speaking={speaking} typing={typing} onMeasured={setTypedRate} />}
+          {step === "plan" && <PlanStep nav={nav} onNext={forward} account={profile} onDevice={current.on_device} />}
+          {step === "invite" && invite && <ShareStep nav={nav} onNext={forward} info={invite} />}
+        </Fragment>
+      )}
+
+      {!preparing && <Help />}
+    </main>
+  );
+}
+
+/** The moment between signing in and the first question, in which the account's own things arrive. */
+function Preparing({ ready, onDone }: { ready: boolean; onDone: () => void }) {
+  const t = useT();
+  const done = useRef(onDone);
+  done.current = onDone;
+  useEffect(() => {
+    const timer = setTimeout(() => done.current(), PREPARING_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div className="setup-body preparing" role="status">
+      <Art name="logo.png" />
+      <h1>{t("setup.preparing")}</h1>
+      <div className={ready ? "preparing-bar ready" : "preparing-bar"} aria-hidden="true">
+        <i />
+      </div>
+    </div>
+  );
+}
+
+/** Where to turn, on every step, without leaving it. */
+function Help() {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return setCopied(false);
+    const close = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener("keydown", close);
+    window.addEventListener("pointerdown", close);
+    return () => {
+      window.removeEventListener("keydown", close);
+      window.removeEventListener("pointerdown", close);
+    };
+  }, [open]);
+  return (
+    <div className="setup-help" ref={box}>
+      {open && (
+        <div className="help-box" role="dialog" aria-label={t("setup.help")}>
+          <p>{t("setup.helpBody")}</p>
+          <b>{CONTACT_EMAIL}</b>
+          <button type="button" className="btn" onClick={() => void copyText(CONTACT_EMAIL).then(() => setCopied(true), () => undefined)}>
+            {t(copied ? "invite.copied" : "setup.helpCopy")}
+          </button>
         </div>
       )}
-    </main>
+      <button type="button" className="help-pill" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <CircleHelp size={13} strokeWidth={1.8} />
+        {t("setup.help")}
+      </button>
+    </div>
   );
 }
 
@@ -316,237 +435,6 @@ function SignInStep({ signIn, name, email, loginProblem, next, onRetry, onOtherA
       <div className="split-right hero">
         <Art name="logo.png" />
       </div>
-    </div>
-  );
-}
-
-/** Pale pills at rest. With sound they light up from the middle out, as a voice would. */
-function Bars({ level }: { level: number }) {
-  const middle = (METER_BARS - 1) / 2;
-  return (
-    <div className="bars" aria-hidden="true">
-      {Array.from({ length: METER_BARS }, (_, index) => {
-        const closeness = 1 - Math.abs(index - middle) / (middle + 1);
-        const reach = Math.min(level * 1.6, 1);
-        const on = reach > 0.05 && closeness >= 1 - reach;
-        return <i key={index} className={on ? "on" : undefined} style={on ? { transform: `scaleY(${0.55 + 0.45 * closeness * reach})` } : undefined} />;
-      })}
-    </div>
-  );
-}
-
-/** Why Windows keeps the microphone from Yozma, found by opening it for a moment. Nothing is kept of it. */
-function useMicLook(active: boolean): { failure: string | null; looking: boolean } {
-  const [failure, setFailure] = useState<string | null>(null);
-  const [looking, setLooking] = useState(false);
-  useEffect(() => {
-    if (!active) return;
-    let timer: ReturnType<typeof setTimeout>;
-    let live = true;
-    const look = () => {
-      setLooking(true);
-      void micTestStart().catch(() => undefined);
-      timer = setTimeout(() => {
-        void micLevel()
-          .then((reading) => {
-            void micTestStop().catch(() => undefined);
-            if (!live) return;
-            setLooking(false);
-            setFailure(reading.failure);
-            if (reading.failure) timer = setTimeout(look, MIC_LOOK_AGAIN_MS);
-          })
-          .catch(() => undefined);
-      }, MIC_LOOK_MS);
-    };
-    look();
-    return () => {
-      live = false;
-      clearTimeout(timer);
-      setLooking(false);
-      void micTestStop().catch(() => undefined);
-    };
-  }, [active]);
-  return { failure, looking };
-}
-
-interface TryStepProps {
-  nav: React.ReactNode;
-  current: Settings;
-  onChoose: (key: SettingKey, value: string) => void;
-  /** Null where nobody asks, as on Windows. */
-  mic: SystemAccess["mic"] | null;
-  said: Session | null;
-  onSaid: (session: Session | null) => void;
-  isLast: boolean;
-  onNext: () => void;
-}
-
-/**
- * The first sentence, said into Yozma's own field: a real dictation, which proves the microphone and
- * the key at once and needs no other permission.
- */
-function TryStep({ nav, current, onChoose, mic, said, onSaid, isLast, onNext }: TryStepProps) {
-  const t = useT();
-  const [text, setText] = useState(said?.text ?? "");
-  const [level, setLevel] = useState(0);
-  const [heard, setHeard] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [waited, setWaited] = useState(false);
-  const [dialog, setDialog] = useState<"mic" | "key" | null>(null);
-  const since = useRef(Date.now());
-  const field = useRef<HTMLTextAreaElement>(null);
-  const label = shortcutLabel(current.hotkey);
-  const fnBusy = useFnBusy(current.hotkey);
-
-  useEffect(() => {
-    void firstTryWaits(true).catch(() => undefined);
-    return () => void firstTryWaits(false).catch(() => undefined);
-  }, []);
-
-  // macOS asks as the page opens: in the middle of the first press its question would cut it short.
-  const asking = mic === "not_asked";
-  useEffect(() => {
-    if (!asking) return;
-    void micTestStart().catch(() => undefined);
-    return () => void micTestStop().catch(() => undefined);
-  }, [asking]);
-  const { failure: looked, looking } = useMicLook(!IS_MAC && dialog === null && said === null);
-
-  useEffect(() => {
-    // What the look at the microphone hears is the room, not a dictation.
-    if (said || dialog !== null || looking) return;
-    const levels = setInterval(() => {
-      void micLevel().then((reading) => {
-        setLevel(reading.level);
-        if (reading.level > 0) setHeard(true);
-      }, () => undefined);
-    }, POLL_MS);
-    const results = setInterval(() => {
-      void recentSessions().then((sessions) => {
-        const now = firstTry(sessions, since.current);
-        setFailure(now.failure);
-        if (now.said) onSaid(now.said);
-      }, () => undefined);
-    }, SESSION_POLL_MS);
-    return () => {
-      clearInterval(levels);
-      clearInterval(results);
-      setLevel(0);
-    };
-  }, [said, dialog, looking, onSaid]);
-
-  // Where typing is not allowed the text comes through the history and not into the field.
-  useEffect(() => {
-    if (!said?.text) return;
-    const words = said.text;
-    const timer = setTimeout(() => setText((now) => (now === "" ? words : now)), FILL_AFTER_MS);
-    return () => clearTimeout(timer);
-  }, [said]);
-
-  const problem = mic === "blocked" ? "denied" : micProblem(looked ?? (failure?.startsWith("MIC_") ? failure : null));
-
-  useEffect(() => {
-    if (heard || asking || problem || dialog !== null) return;
-    const timer = setTimeout(() => setWaited(true), KEY_HELP_AFTER_MS);
-    return () => {
-      clearTimeout(timer);
-      setWaited(false);
-    };
-  }, [heard, asking, problem, dialog, current.hotkey]);
-
-  const again = () => {
-    since.current = Date.now();
-    setText("");
-    setFailure(null);
-    onSaid(null);
-    field.current?.focus();
-  };
-
-  return (
-    <div className="setup-body ribbons">
-      <div className="center-screen try-screen">
-        {nav}
-        <h1>{said ? t("try.saidTitle") : withKeycap(t("try.title"), "plain", label)}</h1>
-        <p className="lead">{t(said ? "try.saidLead" : "try.lead")}</p>
-        {/* An ordinary field in an ordinary window: this is a real dictation, not a pretend one. */}
-        <section className="app-card" onClick={() => field.current?.focus()}>
-          <div className="app-card-head">Telegram</div>
-          <div className="app-card-body">
-            <div className="chat-line">
-              <span className="avatar">
-                <Art name="avatar-aziza.png" />
-              </span>
-              <p>
-                <b>{t("setup.practiceFrom")}</b>
-                {t("setup.practiceAsk")}
-              </p>
-            </div>
-            <div className="chat-field">
-              <textarea ref={field} aria-label={t("setup.practicePlaceholder")} placeholder=" " autoFocus value={text} onChange={(event) => setText(event.target.value)} />
-              <SendHorizontal className="chat-send" size={14} strokeWidth={1.6} />
-            </div>
-          </div>
-        </section>
-
-        {said ? (
-          <div className="try-actions">
-            <button type="button" className="btn solid big" data-action="next" onClick={onNext}>
-              {t(isLast ? "try.open" : "setup.next")}
-            </button>
-            <button type="button" className="btn link" onClick={again}>
-              {t("try.again")}
-            </button>
-          </div>
-        ) : problem ? (
-          <div className="problem try-problem" role="alert">
-            <p>{t(problem === "missing" ? "setup.micMissing" : problem === "busy" ? "setup.micBusy" : IS_MAC ? "mac.micBlocked" : "setup.micDenied")}</p>
-            <div className="try-problem-actions">
-              {(problem === "denied" || problem === "other") && (
-                <button type="button" className="btn" onClick={() => void openMicSettings()}>
-                  {t("setup.micOpenSettings")}
-                </button>
-              )}
-              <button type="button" className="btn link" onClick={onNext}>
-                {t("mac.later")}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="try-hold">
-              <span className={level > 0 ? "big-key lit" : "big-key"}>{label}</span>
-              <Bars level={level} />
-            </div>
-            <p className="under-card" role="status">
-              {asking ? t("mac.micAsking") : failure ? t("setup.practiceFailed") : waited ? t(IS_MAC ? "mac.keyHelp" : "setup.keyHelp") : " "}
-            </p>
-            {fnBusy && !asking && (
-              <p className="try-fn">
-                {t("try.fnBusy")}{" "}
-                <button type="button" className="btn link" onClick={() => onChoose("hotkey", FN_FREE_KEY)}>
-                  {t("try.fnSwitch")}
-                </button>
-              </p>
-            )}
-            <div className="try-chips">
-              <Select aria-label={t("settings.speech")} value={current.language_hints} onChange={(event) => onChoose("language_hints", event.target.value)}>
-                <option value="uz-UZ,en-US">{t("settings.speechUzbek")}</option>
-                <option value="ru-RU,en-US">{t("settings.speechRussian")}</option>
-              </Select>
-              <button type="button" className="chip" onClick={() => setDialog("mic")}>
-                <Mic size={13} strokeWidth={1.6} />
-                {t("settings.microphone")}
-              </button>
-              <button type="button" className="chip" onClick={() => setDialog("key")}>
-                <Keyboard size={13} strokeWidth={1.6} />
-                {t("setup.keyEdit")}
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-      {dialog === "mic" && <MicDialog current={current} onChoose={onChoose} onClose={() => setDialog(null)} />}
-      {dialog === "key" && <ShortcutDialog current={current} onChoose={onChoose} onClose={() => setDialog(null)} />}
     </div>
   );
 }

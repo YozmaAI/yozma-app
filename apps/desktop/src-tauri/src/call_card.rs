@@ -1,15 +1,14 @@
 //! A small card in the corner of the screen: a meeting is about to begin, a call has begun, shall
 //! Kotib write it down, or it is over and written down. It never takes the keyboard from the call.
 
-use crate::{MeetingToOpen, open_hub};
+use crate::{MeetingToOpen, corner_window, open_hub};
 use serde::Serialize;
 use std::sync::Mutex;
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, LogicalSize, Manager, State};
 use yozma_app::{App, CalendarNews, CallNews, MeetingError};
 
 const LABEL: &str = "call";
-const SIZE: LogicalSize<f64> = LogicalSize { width: 372.0, height: 72.0 };
-const MARGIN: f64 = 8.0;
+const SIZE: LogicalSize<f64> = LogicalSize { width: 372.0, height: 60.0 };
 /// On unless someone turns it off on the Kotib page.
 pub const SETTING: &str = "kotib_detect";
 
@@ -99,33 +98,7 @@ fn show(handle: &AppHandle) {
         let _ = window.eval("location.reload()");
         return;
     }
-    let built = WebviewWindowBuilder::new(handle, LABEL, WebviewUrl::App("index.html".into()))
-        .initialization_script("window.yozmaCallCard = true;")
-        .title("Yozma Kotib")
-        .inner_size(SIZE.width, SIZE.height)
-        .decorations(false)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        // Whoever is typing goes on typing: a click works, the keyboard stays where it is.
-        .focusable(false)
-        .focused(false)
-        .visible(false)
-        .build();
-    let window = match built {
-        Ok(window) => window,
-        Err(error) => return log::error!("could not show the call card: {error}"),
-    };
-    // Bottom right, above the taskbar or the Dock: out of the way of the call and of the bar.
-    if let (Ok(Some(monitor)), Ok(size)) = (window.primary_monitor(), window.outer_size()) {
-        let (area, margin) = (monitor.work_area(), (MARGIN * monitor.scale_factor()) as i32);
-        let from_end = |start: i32, length: u32, size: u32| start + length as i32 - size as i32 - margin;
-        let _ = window.set_position(PhysicalPosition::new(
-            from_end(area.position.x, area.size.width, size.width),
-            from_end(area.position.y, area.size.height, size.height),
-        ));
-    }
-    if let Err(error) = window.show() {
+    if let Err(error) = corner_window::open(handle, LABEL, "Yozma Kotib", "yozmaCallCard", SIZE) {
         log::error!("could not show the call card: {error}");
     }
 }
