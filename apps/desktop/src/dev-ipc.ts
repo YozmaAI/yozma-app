@@ -4,7 +4,9 @@
 //   http://localhost:1420/?setup            the first-run steps
 //   http://localhost:1420/?setup&signedout  the same, not signed in yet
 //   http://localhost:1420/?setup&step=signIn&login=expired   or offline, or restricted
-//   http://localhost:1420/?setup&step=try&said   the first sentence, heard; &mac=new for a Mac on 27.3
+//   http://localhost:1420/?setup&step=message&said   a dictation, heard; &step=email and &step=list too
+//   http://localhost:1420/?setup&step=access&mac=new   the permissions as on macOS 27.3; &mac=old, &slow to stay on them
+//   http://localhost:1420/?card=guide&mac=new   the steps that stay over the system's settings
 //   http://localhost:1420/?cards=voice      a card on the first page, or typing (with &mac=new), handsFree, source
 //   http://localhost:1420/?empty            a window with no dictations yet
 //   http://localhost:1420/?locale=ru&theme=dark
@@ -22,7 +24,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { withMerged, withName } from "./meetings";
-import type { Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, SystemAccess, Transform } from "./api";
+import type { Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, SystemAccess, Transform } from "./api";
 
 const query = new URLSearchParams(location.search);
 const now = Date.now();
@@ -373,6 +375,28 @@ if (query.has("notice")) {
 
 mockWindows("hub");
 let typingGivenAt = Number.POSITIVE_INFINITY;
+let testing = 0;
+let [sayingFrom, sayingTo] = [0, 0];
+let sayingHow: MicLevel["listening"] = "held";
+const SAYINGS: Record<string, { text: string; original: string | null; handsFree: boolean }> = {
+  message: { text: "Yaxşi, rahmat! Özingçi?", original: null, handsFree: false },
+  email: { text: "Salom Bobur! Ertaga uçraşamizmi? Menga soat törtda qulay. Rahmat.", original: "Eee, salom Bobur! Ertaga uçraşamizmi? Menga soat törtda qulay. Rahmat.", handsFree: true },
+  list: { text: "Bozordan olib kelaman: non, sabzi, qatiq.", original: null, handsFree: false },
+};
+const saidSteps = new Set<string>();
+/** With `?said` each lesson hears its dictation: begun 1.5 seconds after the page listens, 3 seconds long. */
+function say() {
+  const step = document.querySelector<HTMLElement>(".setup")?.dataset.step ?? "";
+  const saying = SAYINGS[step];
+  if (!saying || !query.has("said") || saidSteps.has(step)) return;
+  saidSteps.add(step);
+  sayingFrom = Date.now() + 1500;
+  sayingTo = sayingFrom + 3000;
+  sayingHow = saying.handsFree ? "handsFree" : "held";
+  setTimeout(() => {
+    sessions = [{ id: `first-${Date.now()}`, state: "done", startedAtMs: sayingFrom, wordCount: saying.text.split(" ").length, appCategory: "other", errorCode: null, releaseToTextMs: 700, durationMs: 2900, text: saying.text, hasAudio: true, original: saying.original, handsFree: saying.handsFree }, ...sessions];
+  }, 5000);
+}
 mockIPC((command, args) => {
   const payload = args as { key?: keyof Settings; value?: string; provider?: string; code?: string };
   if (command.startsWith("plugin:window|")) return undefined;
@@ -629,7 +653,19 @@ mockIPC((command, args) => {
       }
       return undefined;
     case "mic_level":
-      return { level: 0.25 + 0.25 * Math.sin(Date.now() / 160), failure: query.get("micfail") } satisfies MicLevel;
+      say();
+      return { level: 0.25 + 0.25 * Math.sin(Date.now() / 160), failure: query.get("micfail"), listening: Date.now() > sayingFrom && Date.now() < sayingTo ? sayingHow : "no" } satisfies MicLevel;
+    case "key_state": {
+      testing += 1;
+      const phase = testing % 30;
+      return { held: phase > 10 && phase < 22, presses: testing > 10 && !query.has("nokey") ? 1 : 0 } satisfies KeyState;
+    }
+    case "key_test_start":
+    case "key_test_stop":
+    case "guide_show":
+    case "guide_hide":
+    case "hub_to_front":
+      return undefined;
     case "plugin:app|version":
       return "0.3.2";
     case "file_transcribe_path":
@@ -830,12 +866,7 @@ mockIPC((command, args) => {
         misplaced: mac === "misplaced",
       } satisfies SystemAccess;
     }
-    // With `?said` the first sentence is heard a moment after the page asks for it.
     case "first_try":
-      if ((args as { on: boolean }).on && query.has("said"))
-        setTimeout(() => {
-          sessions = [{ id: `first-${Date.now()}`, state: "done", startedAtMs: Date.now(), wordCount: 3, appCategory: "other", errorCode: null, releaseToTextMs: 700, durationMs: 2400, text: "Yaxşi, rahmat! Özingçi?", hasAudio: true, original: null, handsFree: false }, ...sessions];
-        }, 1500);
       return undefined;
     case "ask_for_typing":
       // `&slow` leaves the help on the screen.

@@ -1,42 +1,113 @@
 import { describe, expect, it } from "vitest";
 import type { Account, Session } from "./api";
-import { LOCALES } from "./i18n";
-import { firstTry, isSkippable, micProblem, setupDoneElsewhere, signInStatus, speechFor, stepFromKept, stepsFor, timesFaster, writingSample } from "./setup-flow";
+import { LOCALES, MESSAGES } from "./i18n";
+import {
+  ROLE_GROUPS,
+  SOURCE_GROUPS,
+  STAGES,
+  correctLength,
+  firstName,
+  firstTry,
+  groupOf,
+  hintsFor,
+  hoursSaved,
+  isClean,
+  isSkippable,
+  languageOf,
+  micProblem,
+  progressOf,
+  setupDoneElsewhere,
+  signInStatus,
+  speakingRate,
+  speechFor,
+  stageState,
+  stepFromKept,
+  stepsFor,
+  timesFaster,
+  typingRate,
+  writingSample,
+} from "./setup-flow";
+import { ROLES, SOURCES } from "./survey";
 
-const WINDOWS = { mac: false, typing: null };
+const ALL = stepsFor(true, { askVoice: true, invites: true });
 
 describe("the steps", () => {
-  it("are two on Windows and three on a Mac", () => {
-    expect(stepsFor(true, WINDOWS)).toEqual(["signIn", "try"]);
-    expect(stepsFor(true, { mac: true, typing: "no" })).toEqual(["signIn", "try", "typing"]);
-    expect(stepsFor(true, { mac: true, typing: "chosen" }), "a few apps are not all of them").toContain("typing");
-    expect(stepsFor(true, { mac: true, typing: null }), "not known yet").toContain("typing");
+  it("run from signing in to the invitation", () => {
+    expect(ALL).toEqual(["signIn", "source", "role", "uses", "data", "access", "mic", "languages", "key", "message", "email", "list", "result", "savings", "plan", "invite"]);
   });
 
-  it("do not ask how the text gets into other apps where macOS allows it already", () => {
-    expect(stepsFor(true, { mac: true, typing: "all" })).toEqual(["signIn", "try"]);
+  it("ask about giving voices only while there is something to ask", () => {
+    expect(stepsFor(true, { askVoice: false, invites: true })).not.toContain("data");
   });
 
-  it("leave out signing in when there is no backend to sign in to", () => {
-    expect(stepsFor(false, WINDOWS)).toEqual(["try"]);
+  it("show the invitation only where inviting is switched on", () => {
+    expect(stepsFor(true, { askVoice: true, invites: false }).at(-1)).toBe("plan");
   });
 
-  it("can all be put off, but for signing in", () => {
-    expect(isSkippable("signIn")).toBe(false);
-    expect(isSkippable("try")).toBe(true);
-    expect(isSkippable("typing")).toBe(true);
+  it("leave out all that is about the account in a build without a backend", () => {
+    expect(stepsFor(false, { askVoice: true, invites: true })).toEqual(["access", "mic", "languages", "key", "message", "email", "list", "result", "savings"]);
+  });
+
+  it("can all be got past: with their own button, or by skipping what waits for something", () => {
+    expect(isSkippable("signIn"), "nothing can be dictated without an account").toBe(false);
+    for (const step of ["source", "role", "uses", "access", "mic", "key", "message", "email", "list"] as const) expect(isSkippable(step), step).toBe(true);
+    for (const step of ["data", "languages", "result", "savings", "plan", "invite"] as const) expect(isSkippable(step), step).toBe(false);
+  });
+
+  it("each belong to one stage of the strip, in the same order", () => {
+    expect(STAGES.flatMap((stage) => stage.steps)).toEqual(ALL);
+  });
+
+  it("move the strip and its line forward, never back", () => {
+    expect(STAGES.map((stage) => stageState(stage, "mic"))).toEqual(["past", "past", "now", "later", "later"]);
+    const line = ALL.map((step) => progressOf(step, ALL));
+    expect(line).toEqual([...line].sort((a, b) => a - b));
+    expect(line.at(-1)).toBe(100);
   });
 
   it("go on from a step an older version kept, never to an empty window", () => {
     expect(stepFromKept(null)).toBeNull();
-    expect(stepFromKept("typing")).toBe("typing");
-    for (const old of ["practice", "handsFree", "savings", "anything"]) expect(stepFromKept(old), old).toBe("try");
+    expect(stepFromKept("access")).toBe("access");
+    for (const old of ["try", "typing", "practice", "anything"]) expect(stepFromKept(old), old).toBe("access");
   });
 });
 
-describe("the speech language to start from", () => {
-  it("is Russian for the Russian screens and Uzbek for the rest", () => {
+describe("the wider answers", () => {
+  it("open into answers the server knows, and every one of those can be given", () => {
+    const given = (groups: Record<string, readonly string[]>, alone: string[]) => [...Object.values(groups).flat(), ...alone].sort();
+    expect(given(SOURCE_GROUPS, ["friend", "search", "event", "other"])).toEqual([...SOURCES].sort());
+    expect(given(ROLE_GROUPS, ["business", "other"])).toEqual([...ROLES].sort());
+  });
+
+  it("are found again from what was kept", () => {
+    expect(groupOf(SOURCE_GROUPS, "instagram")).toBe("social");
+    expect(groupOf(SOURCE_GROUPS, "friend")).toBe("friend");
+    expect(groupOf(SOURCE_GROUPS, null)).toBeNull();
+  });
+});
+
+describe("the speech language", () => {
+  it("starts as Russian for the Russian screens and Uzbek for the rest", () => {
     expect(LOCALES.map(speechFor)).toEqual(["uz-UZ,en-US", "uz-UZ,en-US", "ru-RU,en-US", "uz-UZ,en-US"]);
+  });
+
+  it("goes to the setting and back unchanged", () => {
+    for (const language of ["uz", "ru"] as const) expect(languageOf(hintsFor(language))).toBe(language);
+  });
+});
+
+describe("the greeting", () => {
+  it("is by the first name, if there is a name", () => {
+    expect(firstName("Aziza Karimova")).toBe("Aziza");
+    expect(firstName("  ")).toBeNull();
+    expect(firstName(null)).toBeNull();
+  });
+});
+
+describe("what is praised", () => {
+  it("is a text the hesitation is really gone from", () => {
+    for (const text of ["Eee, salom Bobur!", "Salom, hmm, Bobur", "Эээ, привет", "Umm hi"]) expect(isClean(text), text).toBe(false);
+    for (const text of ["Salom Bobur! Ertaga uçraşamizmi?", "Kemma emas, mehmon", "Привет, это я"]) expect(isClean(text), text).toBe(true);
   });
 });
 
@@ -62,12 +133,34 @@ describe("the first sentence", () => {
   });
 });
 
-describe("how many times faster", () => {
-  it("is to one decimal, and never less than once", () => {
+describe("the measures at the end", () => {
+  it("are to one decimal, and never less than once", () => {
     expect(timesFaster(160, 40)).toBe(4);
     expect(timesFaster(130, 40)).toBe(3.3);
     expect(timesFaster(30, 90)).toBe(1);
     expect(timesFaster(130, 0)).toBe(1);
+  });
+
+  it("take the pace from all that was said, and none from a word or two", () => {
+    expect(speakingRate([{ wordCount: 3, durationMs: 2000 }, { wordCount: 9, durationMs: 4000 }])).toBe(120);
+    expect(speakingRate([{ wordCount: 3, durationMs: 900 }])).toBeNull();
+    expect(speakingRate([])).toBeNull();
+  });
+
+  it("count the hours of a working week, never below none", () => {
+    expect(hoursSaved(4, 130, 40)).toBe(14);
+    expect(hoursSaved(4, 40, 80)).toBe(0);
+    expect(hoursSaved(4, 0, 40)).toBe(0);
+  });
+
+  it("count typing up to the first mistake, whatever sign stands for the apostrophe", () => {
+    expect(correctLength("maʼno", "ma'no")).toBe(5);
+    expect(typingRate("salom dunyo xato", "salom dunyo bugun", 30)).toBe(4);
+    expect(typingRate("", "salom", 30)).toBe(0);
+  });
+
+  it("have a text long enough to type for half a minute in every language", () => {
+    for (const locale of LOCALES) expect(MESSAGES[locale]["setup.typingText"].length, locale).toBeGreaterThan(120);
   });
 });
 

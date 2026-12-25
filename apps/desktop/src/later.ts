@@ -134,3 +134,9 @@ export function readCards(kept: string | null, setUpBefore: boolean): ShownCards
 
 export const shownCards = () => readCards(read(CARDS_KEY), setupAt() === null);
 export const keepCards = (cards: ShownCards) => write(CARDS_KEY, JSON.stringify(cards));
+
+/** The setup has asked these: whatever was said there, the first page does not ask again. */
+export function rememberAsked(cards: readonly Card[]) {
+  const now = readCards(read(CARDS_KEY), false);
+  keepCards({ ...now, seen: [...new Set([...now.seen, ...cards])] });
+}

@@ -1525,56 +1525,6 @@ input[type="text"] {
   user-select: text;
 }
 
-/* Centered title, then one card floating over the ribbons. */
-.center-screen {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  min-height: 100%;
-  padding: 76px 24px 28px;
-  text-align: center;
-}
-
-.center-screen h1 {
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-
-.center-screen h1 em {
-  font-style: italic;
-}
-
-.center-screen .lead {
-  max-width: 400px;
-  margin-top: 8px;
-  font-size: 14px;
-  line-height: 1.6;
-}
-
-.bars {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  width: 100%;
-  height: 38px;
-}
-
-.bars i {
-  flex: 1;
-  max-width: 12px;
-  height: 100%;
-  border-radius: 6px;
-  background: var(--bar-idle);
-  transition: background-color 90ms, transform 90ms;
-}
-
-.bars i.on {
-  background: var(--lit);
-}
-
 /* The big key on the key step, which lights up while held. */
 .big-key {
   display: inline-flex;
@@ -1646,11 +1596,6 @@ input[type="text"] {
   border-radius: 4px;
 }
 
-.app-card-body {
-  padding: 71px 10px 10px;
-  font-size: 12.5px;
-}
-
 .chat-line {
   display: flex;
   gap: 9px;
@@ -1709,7 +1654,6 @@ input[type="text"] {
   color: #8b8a85;
 }
 
-/* ---- The dark slides at the end --------------------------------------------------------- */
 
 /* ---- Smaller parts of the screens above ------------------------------------------------- */
 
@@ -1771,15 +1715,6 @@ input[type="text"] {
 
 .split-right.hero img {
   width: min(420px, 86%);
-}
-
-.under-card {
-  position: relative;
-  max-width: 424px;
-  min-height: 18px;
-  margin-top: 14px;
-  color: var(--ink-soft);
-  font-size: 12.5px;
 }
 
 @keyframes tap {
@@ -3398,7 +3333,6 @@ input[type="text"] {
   margin-top: 12px;
 }
 
-/* ---- The setup questions ------------------------------------------------------------------- */
 
 /* ---- Trying a transform --------------------------------------------------------------------- */
 
@@ -4292,7 +4226,6 @@ input[type="text"] {
   user-select: all;
 }
 
-/* ---- Setup: the languages one speaks ------------------------------------------------------- */
 
 /* ---- Kotib: meetings, who said what ------------------------------------------------------------ */
 
@@ -5397,162 +5330,7 @@ button.meeting-who:hover {
   margin: 16px auto 0;
 }
 
-/* ---- The short setup: the first sentence, then how the text gets out on a Mac --------------- */
-
-.setup-dots {
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  align-self: stretch;
-  padding-left: 230px;
-}
-
-.try-screen {
-  padding-top: 48px;
-}
-
-.try-screen h1 kbd {
-  font-size: 0.8em;
-}
-
-.try-screen .app-card {
-  flex: none;
-  margin-top: 22px;
-}
-
-.try-screen .app-card-body {
-  padding-top: 18px;
-}
-
-.try-hold {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  width: 300px;
-  max-width: 100%;
-  margin-top: 20px;
-}
-
-.try-hold .bars {
-  flex: 1;
-}
-
-.try-fn {
-  max-width: 424px;
-  margin: 6px 0 0;
-  color: var(--ink-soft);
-  font-size: 12.5px;
-}
-
-.try-chips {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-.try-chips .chip {
-  gap: 6px;
-}
-
-.try-chips select {
-  height: 100%;
-  min-height: 32px;
-  border-radius: var(--pill);
-  padding-left: 14px;
-  background: var(--page);
-}
-
-.try-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  margin-top: 24px;
-}
-
-.try-problem {
-  width: 378px;
-  max-width: 100%;
-  margin-top: 20px;
-  text-align: left;
-}
-
-.try-problem p {
-  margin: 0;
-}
-
-.try-problem-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 12px;
-}
-
-.way-options {
-  display: grid;
-  gap: 10px;
-  width: 460px;
-  max-width: 100%;
-  margin-top: 28px;
-}
-
-.way-option {
-  display: flex;
-  gap: 13px;
-  padding: 15px 16px;
-  border: 1.5px solid var(--line);
-  border-radius: 14px;
-  background: var(--page);
-  color: var(--ink);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background 170ms ease, border-color 170ms ease;
-}
-
-.way-option[aria-checked="true"] {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-}
-
-.way-option i {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin-top: 1px;
-  border: 2px solid var(--line-strong);
-  border-radius: 50%;
-}
-
-.way-option[aria-checked="true"] i {
-  border: 5px solid var(--accent);
-}
-
-.way-option b {
-  display: block;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.way-option small {
-  display: block;
-  margin-top: 3px;
-  color: var(--ink-soft);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.btn.way-go,
-.try-actions .btn.solid {
-  width: auto;
-  min-width: 190px;
-}
-
-.way-go {
-  margin-top: 22px;
-}
+/* ---- The Mac's permission, step by step ------------------------------------------------------- */
 
 .guide-chosen {
   max-width: 460px;

@@ -1,7 +1,7 @@
 //! What first-run setup needs from the machine: hearing the microphone, with nothing dictated and
 //! nothing kept. It stops when the Hub closes. Seeing the key is the hook's own job.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use yozma_audio::{MicChoice, MicSource};
 use yozma_core::audio::{level_of, wipe_samples};
@@ -12,8 +12,14 @@ use yozma_core::{ErrorCode, Locale};
 #[derive(Default)]
 struct Reading {
     level_bits: AtomicU32,
+    /// Whether a dictation is being said, and how: one of the constants below.
+    listening: AtomicU8,
     failure: Mutex<Option<ErrorCode>>,
 }
+
+const NOT_LISTENING: u8 = 0;
+const HELD: u8 = 1;
+const HANDS_FREE: u8 = 2;
 
 /// A level meter. The samples are measured and wiped on the spot, and the device closes on `stop`.
 #[derive(Default)]
@@ -32,7 +38,13 @@ pub(crate) struct Metered<B> {
 
 impl<B: BarSink> BarSink for Metered<B> {
     fn show(&self, view: BarView) {
-        if !matches!(view, BarView::Listening { .. }) {
+        let listening = match view {
+            BarView::Listening { hands_free: true, .. } => HANDS_FREE,
+            BarView::Listening { .. } => HELD,
+            _ => NOT_LISTENING,
+        };
+        self.reading.listening.store(listening, Ordering::SeqCst);
+        if listening == NOT_LISTENING {
             self.reading.level_bits.store(0, Ordering::SeqCst);
         }
         self.bar.show(view);
@@ -100,6 +112,16 @@ impl MicTest {
         f32::from_bits(self.reading.level_bits.load(Ordering::SeqCst))
     }
 
+    /// Whether a dictation is being said right now: `no`, `held` or `handsFree`. The meter alone, with
+    /// nothing dictated, is `no`.
+    pub fn listening(&self) -> &'static str {
+        match self.reading.listening.load(Ordering::SeqCst) {
+            HELD => "held",
+            HANDS_FREE => "handsFree",
+            _ => "no",
+        }
+    }
+
     pub fn failure(&self) -> Option<&'static str> {
         self.reading.failure.lock().unwrap().map(ErrorCode::as_str)
     }
@@ -145,11 +167,14 @@ mod tests {
         }
         let test = MicTest::default();
         let bar = test.metered(Quiet);
+        assert_eq!(test.listening(), "no");
         bar.show(BarView::Listening { hands_free: false, warning: None });
         bar.level(0.5);
-        assert_eq!(test.level(), 0.5);
+        assert_eq!((test.level(), test.listening()), (0.5, "held"));
+        bar.show(BarView::Listening { hands_free: true, warning: None });
+        assert_eq!(test.listening(), "handsFree");
         bar.show(BarView::Processing);
-        assert_eq!(test.level(), 0.0);
+        assert_eq!((test.level(), test.listening()), (0.0, "no"));
     }
 
     #[test]
