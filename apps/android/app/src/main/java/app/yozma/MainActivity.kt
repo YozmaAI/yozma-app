@@ -811,6 +811,6 @@ class MainActivity : ComponentActivity(), Actions {
         private const val PENDING = "pending"
 
         /** Must match LEGAL_VERSION in packages/shared/src/plans.ts. */
-        const val LEGAL_VERSION = "2026-12-23"
+        const val LEGAL_VERSION = "2026-12-25"
     }
 }
