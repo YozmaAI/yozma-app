@@ -379,6 +379,12 @@ impl CloudLink {
         self.runtime.spawn(async move { cloud.title_meeting(&words).await }).await.expect("the request for a name panicked")
     }
 
+    /// Whether its last summary was of use, by the meeting's own uuid.
+    pub async fn rate_summary(&self, id: String, useful: bool) -> Result<(), yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.rate_summary(&id, useful).await }).await.expect("the rating request panicked")
+    }
+
     /// The same for a question about it.
     pub async fn ask_meeting(
         &self,

@@ -606,6 +606,8 @@ export const takeOpenedMeeting = () => invoke<number | null>("take_opened_meetin
 export const meetingSummarize = (id: number, template: MeetingTemplate) => invoke<void>("meeting_summarize", { id, template });
 /** For a meeting without a name. Fails as `meetingSummarize` does. */
 export const meetingName = (id: number) => invoke<void>("meeting_name", { id });
+/** Whether the summary was of use, and nothing else. Fails as `meetingSummarize` does. */
+export const meetingRate = (id: number, useful: boolean) => invoke<void>("meeting_rate", { id, useful });
 /** Also while the meeting goes on. A command takes the question's place; without either: what was missed. Fails as `meetingSummarize` does. */
 export const meetingAsk = (id: number, question: string, command: MeetingCommand | null = null) => invoke<void>("meeting_ask", { id, question, command });
 export const meetingDelete = (id: number) => invoke<void>("meeting_delete", { id });

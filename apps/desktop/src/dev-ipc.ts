@@ -697,6 +697,9 @@ mockIPC((command, args) => {
       meetingLive = null;
       meetingsNews();
       return undefined;
+    case "meeting_rate":
+      if (query.has("fail")) throw query.get("fail");
+      return undefined;
     case "meeting_name":
       if (query.get("naming") === "fail") throw "failed";
       return nameMeeting((args as { id: number }).id);

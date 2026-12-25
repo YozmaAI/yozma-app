@@ -651,6 +651,11 @@ impl App {
         self.calendars.remove_all()
     }
 
+    /// Tells whether the summary of a meeting was of use. Fails as `summarize_meeting` does.
+    pub async fn rate_summary(&self, id: i64, useful: bool) -> Result<(), &'static str> {
+        talks::rate(&self.store, self.signed_in()?, id, useful).await
+    }
+
     /// Asks for a name for a meeting that has none and keeps it. Fails as `summarize_meeting` does.
     pub async fn name_meeting(&self, id: i64, locale: yozma_core::Locale, news: impl Fn()) -> Result<(), &'static str> {
         let link = self.signed_in()?;

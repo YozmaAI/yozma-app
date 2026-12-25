@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, Copy, Sparkles, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, Copy, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2 } from "lucide-react";
 import { type CSSProperties, type FocusEvent, Fragment, type ReactElement, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useAppEvent } from "./app-event";
 import {
@@ -21,13 +21,14 @@ import {
   meetingSetNotes,
   meetingSetTitle,
   meetingStop,
+  meetingRate,
   meetingSummarize,
 } from "./api";
 import { clock } from "./files";
 import { dayKey, formatDay, formatTimeOfDay } from "./format";
 import { LocaleContext, useT } from "./i18n";
 import { MeetingQuestions } from "./MeetingQuestions";
-import { TEMPLATE_NAMES, answerKey, blocksOf, freeGuests, givenName, meetingText, nameProblem, numbersOf, speakerNames, stepNote, summaryProblem, withMerged, withName, withTurn } from "./meetings";
+import { TEMPLATE_NAMES, answerKey, blocksOf, freeGuests, givenName, meetingText, nameProblem, numbersOf, speakerNames, stepNote, summaryProblem, traceOf, withMerged, withName, withTurn } from "./meetings";
 import { Tabs } from "./PageHead";
 import { Reveal, type Seen, Skeleton, Waves, pacer, useFresh } from "./Reveal";
 import { Select } from "./Select";
@@ -414,6 +415,7 @@ function Summary({ meeting, ready, writing, seen, onPlans, onMade, onJump }: { m
           {t(problem)}
         </p>
       )}
+      {summary && !summary.draft && !busy && <Rating key={`rating-${summaryKey(summary)}`} id={meeting.id} trace={traceOf(summaryKey(summary))} />}
       <div className="meeting-make" hidden={busy}>
         <Select aria-label={t("kotib.kind")} title={t("kotib.kind")} value={chosen} disabled={busy} onChange={(event) => setTemplate(event.target.value as MeetingTemplate)}>
           {MEETING_TEMPLATES.map((kind) => (
@@ -433,6 +435,49 @@ function Summary({ meeting, ready, writing, seen, onPlans, onMade, onJump }: { m
         )}
         {!summary && !busy && <span className="muted">{t(ready ? "kotib.summaryNote" : "kotib.summaryNotReady")}</span>}
       </div>
+    </div>
+  );
+}
+
+const RATED_KEY = "yozma.kotib-rated";
+const RATED_KEPT = 50;
+
+/** What was said of each summary, so that nobody is asked twice. By a trace: this is kept in the open. */
+function ratings(): Record<string, boolean> {
+  try {
+    return JSON.parse(localStorage.getItem(RATED_KEY) ?? "{}") as Record<string, boolean>;
+  } catch {
+    return {};
+  }
+}
+
+/** One press, and it can be changed. Only yes or no goes out, never the meeting. */
+function Rating({ id, trace }: { id: number; trace: number }) {
+  const t = useT();
+  const key = `${id}:${trace}`;
+  const [said, setSaid] = useState<boolean | null>(() => ratings()[key] ?? null);
+  const [failed, setFailed] = useState(false);
+  const say = (useful: boolean) => {
+    const before = said;
+    setSaid(useful);
+    setFailed(false);
+    meetingRate(id, useful).then(
+      () => localStorage.setItem(RATED_KEY, JSON.stringify(Object.fromEntries([...Object.entries(ratings()).filter(([one]) => one !== key), [key, useful]].slice(-RATED_KEPT)))),
+      () => {
+        setSaid(before);
+        setFailed(true);
+      },
+    );
+  };
+  return (
+    <div className="meeting-rating" role="group" aria-label={t("kotib.rate")}>
+      <span role="status">{t(failed ? "kotib.rateFailed" : said === null ? "kotib.rate" : "kotib.rateThanks")}</span>
+      <button type="button" className="icon-btn" aria-label={t("kotib.rateYes")} title={t("kotib.rateYes")} aria-pressed={said === true} onClick={() => say(true)}>
+        <ThumbsUp size={14} strokeWidth={1.6} />
+      </button>
+      <button type="button" className="icon-btn" aria-label={t("kotib.rateNo")} title={t("kotib.rateNo")} aria-pressed={said === false} onClick={() => say(false)}>
+        <ThumbsDown size={14} strokeWidth={1.6} />
+      </button>
     </div>
   );
 }

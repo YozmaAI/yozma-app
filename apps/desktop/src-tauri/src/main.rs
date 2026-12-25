@@ -840,6 +840,12 @@ async fn meeting_summarize(handle: AppHandle, app: State<'_, App>, id: i64, temp
     done
 }
 
+/// Fails as `meeting_summarize` does. Whether its summary was of use, and nothing else.
+#[tauri::command]
+async fn meeting_rate(app: State<'_, App>, id: i64, useful: bool) -> Result<(), &'static str> {
+    app.rate_summary(id, useful).await
+}
+
 /// Fails as `meeting_summarize` does. For a meeting without a name; one it has is left alone.
 #[tauri::command]
 async fn meeting_name(handle: AppHandle, app: State<'_, App>, id: i64) -> Result<(), &'static str> {
@@ -2158,6 +2164,7 @@ fn main() {
             calendar_join,
             meeting_summarize,
             meeting_name,
+            meeting_rate,
             meeting_ask,
             meeting_delete,
             call_card::call_card,
