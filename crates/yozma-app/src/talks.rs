@@ -155,6 +155,12 @@ fn keep_name(store: &Store, id: i64, title: &str) -> Result<(), &'static str> {
 }
 
 /// Asks for a name and keeps it.
+/// Fails as `summarize` does, and with "failed" when the backend has no summary to rate.
+pub async fn rate(store: &Store, link: &CloudLink, id: i64, useful: bool) -> Result<(), &'static str> {
+    let meeting = with_words(store, id)?;
+    link.rate_summary(meeting.uid, useful).await.map_err(refused)
+}
+
 pub async fn name(store: &Store, link: &CloudLink, id: i64, locale: Locale) -> Result<(), &'static str> {
     let meeting = with_words(store, id)?;
     let ended = meeting.ended_at_ms.ok_or("not_ready")?;

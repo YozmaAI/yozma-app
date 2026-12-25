@@ -41,6 +41,11 @@ env:
   UZ_MODEL_SHA256: 525696fb30a35ca5adb5615faec55553f451b9c2aa5401b33fa15bec2ae833b6
   RU_MODEL_SHA256: 5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53
   VAD_MODEL_SHA256: 4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13
+  # Who speaks in a meeting (Kotib): pyannote segmentation 3.0 (MIT) and CAM++ (Apache-2.0), also inside.
+  SEGMENTATION_URL: https://huggingface.co/onnx-community/pyannote-segmentation-3.0/resolve/main/onnx/model.onnx
+  SEGMENTATION_SHA256: 057ee564753071c0b09b5b611648b50ac188d50846bff5f01e9f7bbf1591ea25
+  VOICE_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+  VOICE_SHA256: 53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b
 
 jobs:
   version:
@@ -93,6 +98,13 @@ jobs:
           echo "$VAD_MODEL_SHA256  $dir/silero_vad.onnx.gz" | sha256sum -c -
           gunzip "$dir/uz.tzf.gz" "$dir/en-ru-uk.tzf.gz" "$dir/silero_vad.onnx.gz"
           echo "YOZMA_TINYASR_DIR=$dir" >> "$GITHUB_ENV"
+          voices="$RUNNER_TEMP/voices"
+          mkdir -p "$voices"
+          curl -fsSL --retry 5 -o "$voices/segmentation.onnx" "$SEGMENTATION_URL"
+          curl -fsSL --retry 5 -o "$voices/voice.onnx" "$VOICE_URL"
+          echo "$SEGMENTATION_SHA256  $voices/segmentation.onnx" | sha256sum -c -
+          echo "$VOICE_SHA256  $voices/voice.onnx" | sha256sum -c -
+          echo "YOZMA_VOICES_DIR=$voices" >> "$GITHUB_ENV"
       - name: Set the version
         shell: bash
         env:
@@ -154,6 +166,13 @@ jobs:
           echo "$VAD_MODEL_SHA256  $dir/silero_vad.onnx.gz" | shasum -a 256 -c -
           gunzip "$dir/uz.tzf.gz" "$dir/en-ru-uk.tzf.gz" "$dir/silero_vad.onnx.gz"
           echo "YOZMA_TINYASR_DIR=$dir" >> "$GITHUB_ENV"
+          voices="$RUNNER_TEMP/voices"
+          mkdir -p "$voices"
+          curl -fsSL --retry 5 -o "$voices/segmentation.onnx" "$SEGMENTATION_URL"
+          curl -fsSL --retry 5 -o "$voices/voice.onnx" "$VOICE_URL"
+          echo "$SEGMENTATION_SHA256  $voices/segmentation.onnx" | shasum -a 256 -c -
+          echo "$VOICE_SHA256  $voices/voice.onnx" | shasum -a 256 -c -
+          echo "YOZMA_VOICES_DIR=$voices" >> "$GITHUB_ENV"
       - name: Set the version
         env:
           VERSION: ${{ needs.version.outputs.desktop }}

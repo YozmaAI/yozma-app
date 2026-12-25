@@ -30,9 +30,12 @@ interface DictationPageProps {
   onSettings: () => void;
   onFirstUse: () => void;
   onOpenVoice: () => void;
+  /** Kotib was opened to this account and has not been looked at yet. */
+  kotibNew: boolean;
+  onKotib: () => void;
 }
 
-export function DictationPage({ current, onSettings, onFirstUse, onOpenVoice }: DictationPageProps) {
+export function DictationPage({ current, onSettings, onFirstUse, onOpenVoice, kotibNew, onKotib }: DictationPageProps) {
   const t = useT();
   const locale = useContext(LocaleContext);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -110,7 +113,7 @@ export function DictationPage({ current, onSettings, onFirstUse, onOpenVoice }: 
               </button>
             </section>
           )}
-          <LaterCard sessions={sessions} current={current} onSettings={onSettings} />
+          <LaterCard sessions={sessions} current={current} kotibNew={kotibNew} onKotib={onKotib} onSettings={onSettings} />
           <section className="history-section" aria-label={t("dictation.history")}>
             <div className="history-head">
               <span className="overline">{groups[0]?.day ? formatDay(groups[0].day, locale, t) : t("dictation.history")}</span>

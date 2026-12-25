@@ -218,6 +218,9 @@ pub struct Account {
     /// Whether the backend takes donated voices at all right now.
     #[serde(default)]
     pub voice_donation_enabled: bool,
+    /// Whether Kotib is shown to this account. An older backend has no Kotib to show.
+    #[serde(default)]
+    pub kotib_open: bool,
     /// A short note from the owner, already in the person's language.
     #[serde(default)]
     pub announcement: Option<Announcement>,

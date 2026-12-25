@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use yozma_audio::meeting::{Ear, Side, Speech};
 use yozma_audio::{InStep, MicChoice, MicSource, SystemSound};
+use yozma_bar::MeetingSign;
 use yozma_core::ErrorCode;
 use yozma_core::audio::wipe_samples;
 use yozma_core::ports::{AudioCapture, AudioEvent, AudioSource, SessionStore};
@@ -103,6 +104,8 @@ struct Shared {
     /// When the computer last played something.
     others_heard: Mutex<Option<Instant>>,
     listener: Mutex<Option<Listener>>,
+    /// The clock on the bar.
+    sign: Option<MeetingSign>,
 }
 
 #[derive(Clone)]
@@ -125,7 +128,13 @@ enum Heard {
 }
 
 impl Meetings {
-    pub(crate) fn new(device: Option<Device>, store: Store, mic_choice: MicChoice, calendars: Calendars) -> Self {
+    pub(crate) fn new(
+        device: Option<Device>,
+        store: Store,
+        mic_choice: MicChoice,
+        calendars: Calendars,
+        sign: Option<MeetingSign>,
+    ) -> Self {
         Self(Arc::new(Shared {
             device,
             store,
@@ -137,6 +146,7 @@ impl Meetings {
             mic_problem: Mutex::default(),
             others_heard: Mutex::default(),
             listener: Mutex::default(),
+            sign,
         }))
     }
 
@@ -253,6 +263,7 @@ impl Meetings {
         }
         *recording = Some(Recording { id, mic, system, to_worker });
         drop(recording);
+        self.0.show_clock(Some(began));
         log::info!("meeting: started{}", if only_mic { ", microphone only" } else { "" });
         self.0.tell(&MeetingNews::Changed);
         Ok(id)
@@ -264,6 +275,7 @@ impl Meetings {
         let Some(Recording { id, mic, system, to_worker }) = current.take() else { return };
         *self.0.finishing.lock().unwrap() = Some(id);
         drop(current);
+        self.0.show_clock(None);
         drop(mic);
         drop(system);
         // Whatever the devices sent goes first.
@@ -289,6 +301,12 @@ impl Shared {
         let kept = self.store.set_meeting_title(id, &event.title).and_then(|()| self.store.set_meeting_guests(id, &guests));
         if let Err(error) = kept {
             log::error!("meeting: {error}");
+        }
+    }
+
+    fn show_clock(&self, since: Option<Instant>) {
+        if let Some(sign) = &self.sign {
+            sign.set(since);
         }
     }
 
@@ -501,7 +519,7 @@ mod tests {
         };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let calendars = Calendars::with(store.clone(), runtime.handle().clone(), vec![event]);
-        let meetings = Meetings::new(None, store.clone(), MicChoice::default(), calendars);
+        let meetings = Meetings::new(None, store.clone(), MicChoice::default(), calendars, None);
         let id = store.start_meeting().unwrap().unwrap();
         meetings.0.name(id);
         let meeting = store.meeting(id).unwrap().unwrap();

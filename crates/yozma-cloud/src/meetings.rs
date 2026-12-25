@@ -175,6 +175,12 @@ impl Cloud {
         })
     }
 
+    /// Whether the last summary of the meeting was of use. The meeting itself is not sent.
+    pub async fn rate_summary(&self, id: &str, useful: bool) -> Result<(), CloudError> {
+        let body = serde_json::json!({ "useful": useful }).to_string();
+        self.about_meeting(id, "rating", body, ANSWER_TIMEOUT).await.map(drop)
+    }
+
     async fn about_meeting(&self, id: &str, what: &str, body: String, timeout: Duration) -> Result<Vec<u8>, CloudError> {
         let url = self.url(&format!("/v1/kotib/meetings/{id}/{what}"));
         self.authorized(|http| http.post(&url).header("content-type", "application/json").body(body.clone()).timeout(timeout)).await

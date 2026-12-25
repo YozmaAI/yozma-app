@@ -4738,6 +4738,24 @@ button.meeting-who:hover {
   text-decoration: underline;
 }
 
+.meeting-rating {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 18px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+.meeting-rating span {
+  margin-right: 6px;
+}
+
+.meeting-rating [aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .meeting-make {
   display: flex;
   flex-wrap: wrap;

@@ -544,8 +544,10 @@ mockIPC((command, args) => {
     }
     case "call_card":
       if (query.get("card") !== "call") return null;
-      if (query.has("soon")) return { kind: "soon", app: null, title: query.get("title") ?? "Jamoa yiğilişi", canJoin: !query.has("nolink") };
-      return { kind: query.has("over") ? "over" : "began", app: query.has("over") ? null : "Google Chrome", title: query.get("title") || null, canJoin: false };
+      if (query.has("started")) return { kind: "started", app: null, title: null, canJoin: false, problem: null };
+      if (query.has("failed")) return { kind: "failed", app: null, title: null, canJoin: false, problem: query.get("failed") || "no_sound" };
+      if (query.has("soon")) return { kind: "soon", app: null, title: query.get("title") ?? "Jamoa yiğilişi", canJoin: !query.has("nolink"), problem: null };
+      return { kind: query.has("over") ? "over" : "began", app: query.has("over") ? null : "Google Chrome", title: query.get("title") || null, canJoin: false, problem: null };
     case "call_card_accept":
       if (query.has("fail")) throw query.get("fail");
       return undefined;
@@ -694,6 +696,9 @@ mockIPC((command, args) => {
       if (meetingLive !== null) void nameMeeting(meetingLive);
       meetingLive = null;
       meetingsNews();
+      return undefined;
+    case "meeting_rate":
+      if (query.has("fail")) throw query.get("fail");
       return undefined;
     case "meeting_name":
       if (query.get("naming") === "fail") throw "failed";

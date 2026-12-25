@@ -315,6 +315,8 @@ pub enum BarAction {
     FinishDictation,
     /// The cross while dictating hands-free.
     CancelDictation,
+    /// A click on the clock of the meeting being written down. Not about dictating.
+    OpenMeeting,
 }
 
 pub trait BarSink: Send {

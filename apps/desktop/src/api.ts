@@ -584,14 +584,16 @@ export const meetingPersonName = (id: number, person: number, name: string) => i
 export const meetingPeopleMerge = (id: number, from: number, into: number) => invoke<void>("meeting_people_merge", { id, from, into });
 /** What the small card in the corner of the screen says. */
 export interface CallCard {
-  /** `soon` comes a minute before a meeting in the calendar. */
-  kind: "began" | "over" | "soon";
+  /** `soon` comes a minute before a meeting in the calendar; `started` and `failed` answer the keys. */
+  kind: "began" | "over" | "soon" | "started" | "failed";
   /** The app the call is in. */
   app: string | null;
   /** The meeting's name in the calendar. */
   title: string | null;
   /** The calendar has a link to the meeting. */
   canJoin: boolean;
+  /** Why a meeting did not begin, as `meetingStart` fails. */
+  problem: string | null;
 }
 export const callCard = () => invoke<CallCard | null>("call_card");
 /** Fails as `meetingStart` does. For what is `soon`, opens its link. */
@@ -604,6 +606,8 @@ export const takeOpenedMeeting = () => invoke<number | null>("take_opened_meetin
 export const meetingSummarize = (id: number, template: MeetingTemplate) => invoke<void>("meeting_summarize", { id, template });
 /** For a meeting without a name. Fails as `meetingSummarize` does. */
 export const meetingName = (id: number) => invoke<void>("meeting_name", { id });
+/** Whether the summary was of use, and nothing else. Fails as `meetingSummarize` does. */
+export const meetingRate = (id: number, useful: boolean) => invoke<void>("meeting_rate", { id, useful });
 /** Also while the meeting goes on. A command takes the question's place; without either: what was missed. Fails as `meetingSummarize` does. */
 export const meetingAsk = (id: number, question: string, command: MeetingCommand | null = null) => invoke<void>("meeting_ask", { id, question, command });
 export const meetingDelete = (id: number) => invoke<void>("meeting_delete", { id });

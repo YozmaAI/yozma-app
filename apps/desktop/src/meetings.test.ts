@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeetingTurn } from "./api";
 import { translator } from "./i18n";
-import { blocksOf, connectProblem, eventWhen, freeGuests, goingOn, guestsShort, meetingText, speakerNames, summaryProblem, summaryText, withMerged, withName, withTurn } from "./meetings";
+import { blocksOf, connectProblem, eventWhen, freeGuests, goingOn, guestsShort, meetingText, speakerNames, summaryProblem, summaryText, withMerged, withName, withTurn, traceOf } from "./meetings";
 
 const said = (side: MeetingTurn["side"], startMs: number, text: string, person?: number): MeetingTurn => ({ side, startMs, text, person });
 
@@ -154,5 +154,13 @@ describe("summaryProblem", () => {
   it("has words for what the app says, and for anything else", () => {
     expect(summaryProblem("quota")).toBe("kotib.summaryQuota");
     expect(summaryProblem(new Error("x"))).toBe("kotib.summaryFailed");
+  });
+});
+
+describe("the trace of a summary", () => {
+  it("tells two apart and holds nothing of what they say", () => {
+    expect(traceOf("Narx kelishildi")).toBe(traceOf("Narx kelishildi"));
+    expect(traceOf("Narx kelishildi")).not.toBe(traceOf("Narx kelişildi"));
+    expect(Number.isInteger(traceOf("x".repeat(5_000)))).toBe(true);
   });
 });

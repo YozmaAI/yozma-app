@@ -8,7 +8,7 @@ use tauri::{AppHandle, LogicalSize, Manager, State};
 use yozma_app::{App, CalendarNews, CallNews, MeetingError};
 
 const LABEL: &str = "call";
-const SIZE: LogicalSize<f64> = LogicalSize { width: 372.0, height: 60.0 };
+const SIZE: LogicalSize<f64> = LogicalSize { width: 440.0, height: 60.0 };
 /// On unless someone turns it off on the Kotib page.
 pub const SETTING: &str = "kotib_detect";
 
@@ -28,6 +28,9 @@ enum Card {
         title: String,
         can_join: bool,
     },
+    /// Begun with the keys: the others are still to be told.
+    Started,
+    Failed(MeetingError),
 }
 
 #[derive(Default)]
@@ -36,11 +39,33 @@ pub struct CallCard(Mutex<Option<Card>>);
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallCardDto {
-    /// `began`, `over` or `soon`.
+    /// `began`, `over`, `soon`, `started` or `failed`.
     kind: &'static str,
     app: Option<String>,
     title: Option<String>,
     can_join: bool,
+    /// Why it did not begin, as `meeting_start` says it.
+    problem: Option<&'static str>,
+}
+
+/// Alt+Shift+K: begins a meeting, or ends the one going on.
+pub fn toggle(handle: &AppHandle) {
+    let handle = handle.clone();
+    // Opening the devices can take a second, and the keyboard does not wait.
+    let spawned = std::thread::Builder::new().name("yozma-meeting-key".into()).spawn(move || {
+        let meetings = handle.state::<App>().meetings().clone();
+        let card = match meetings.state().recording {
+            Some(meeting) => {
+                meetings.stop();
+                Card::Over { meeting }
+            }
+            None => meetings.start().map_or_else(Card::Failed, |_| Card::Started),
+        };
+        put(&handle, card);
+    });
+    if let Err(error) = spawned {
+        log::error!("meeting: no thread for the keys: {error}");
+    }
 }
 
 /// On the watching thread.
@@ -115,10 +140,13 @@ fn hide(handle: &AppHandle) {
 
 #[tauri::command]
 pub fn call_card(card: State<'_, CallCard>) -> Option<CallCardDto> {
+    let plain = |kind| CallCardDto { kind, app: None, title: None, can_join: false, problem: None };
     card.0.lock().unwrap().as_ref().map(|card| match card {
-        Card::Began { app, title } => CallCardDto { kind: "began", app: Some(app.clone()), title: title.clone(), can_join: false },
-        Card::Over { .. } => CallCardDto { kind: "over", app: None, title: None, can_join: false },
-        Card::Soon { title, can_join, .. } => CallCardDto { kind: "soon", app: None, title: Some(title.clone()), can_join: *can_join },
+        Card::Began { app, title } => CallCardDto { app: Some(app.clone()), title: title.clone(), ..plain("began") },
+        Card::Over { .. } => plain("over"),
+        Card::Soon { title, can_join, .. } => CallCardDto { title: Some(title.clone()), can_join: *can_join, ..plain("soon") },
+        Card::Started => plain("started"),
+        Card::Failed(error) => CallCardDto { problem: Some(error.as_str()), ..plain("failed") },
     })
 }
 
@@ -137,7 +165,8 @@ pub fn call_card_accept(handle: AppHandle, app: State<'_, App>, card: State<'_, 
             hide(&handle);
             return Ok(());
         }
-        None => return Ok(()),
+        // Nothing to open: the page does by itself what these have to do.
+        Some(Card::Started | Card::Failed(_)) | None => return Ok(()),
     };
     handle.state::<MeetingToOpen>().0.set(id);
     hide(&handle);

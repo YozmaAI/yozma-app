@@ -8,6 +8,8 @@ use std::borrow::Cow;
 pub enum Label {
     /// Shown when hovering the idle bar.
     Hint,
+    /// Shown when hovering the clock of a meeting.
+    Meeting,
     Undo,
     Original,
     Cancelled,
@@ -17,7 +19,7 @@ pub enum Label {
 }
 
 impl Label {
-    pub const ALL: [Label; 6] = [Label::Hint, Label::Undo, Label::Original, Label::Cancelled, Label::Restore, Label::Close];
+    pub const ALL: [Label; 7] = [Label::Hint, Label::Meeting, Label::Undo, Label::Original, Label::Cancelled, Label::Restore, Label::Close];
 
     pub fn text(self, locale: Locale) -> &'static str {
         match (self, locale) {
@@ -25,6 +27,10 @@ impl Label {
             (Label::Hint, Locale::UzCyrillic) => "Босинг ёки тугмани босиб туриб гапиринг",
             (Label::Hint, Locale::Russian) => "Нажмите или удерживайте клавишу и говорите",
             (Label::Hint, Locale::English) => "Click, or hold the key and speak",
+            (Label::Meeting, Locale::UzLatin) => "Uçraşuv yozilyapti. Oçiş uçun bosing",
+            (Label::Meeting, Locale::UzCyrillic) => "Учрашув ёзиляпти. Очиш учун босинг",
+            (Label::Meeting, Locale::Russian) => "Встреча записывается. Нажмите, чтобы открыть",
+            (Label::Meeting, Locale::English) => "Writing down the meeting. Click to open",
             (Label::Undo, Locale::UzLatin) => "Bekor qiliş",
             (Label::Undo, Locale::UzCyrillic) => "Бекор қилиш",
             (Label::Undo, Locale::Russian) => "Отменить",

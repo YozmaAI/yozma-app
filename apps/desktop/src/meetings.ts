@@ -195,3 +195,10 @@ export function meetingText(meeting: Pick<Meeting, "title" | "notes" | "turns" |
   const parts = [meeting.title.trim(), meeting.notes.trim(), meeting.summary ? summaryText(meeting.summary, t) : "", said.join("\n")];
   return parts.filter((part) => part !== "").join("\n\n");
 }
+
+/** A number to tell texts apart by, from which nothing of them can be read back. */
+export function traceOf(text: string): number {
+  let trace = 0;
+  for (let index = 0; index < text.length; index++) trace = (Math.imul(trace, 31) + text.charCodeAt(index)) | 0;
+  return trace;
+}

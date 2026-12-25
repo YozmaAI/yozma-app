@@ -95,12 +95,21 @@ pub fn capsule_x(dock: Dock, width: f32) -> f32 {
     }
 }
 
-/// The resting bar lies along the edge it is on.
-pub fn idle_size(dock: Dock) -> (f32, f32) {
-    match dock {
-        Dock::Bottom => (IDLE_WIDTH, IDLE_HEIGHT),
-        Dock::Left | Dock::Right => (IDLE_HEIGHT, IDLE_WIDTH),
+/// The bar with nothing to say, which lies along the edge it is on: the mic under the pointer, and a
+/// clock for as long as a meeting is written down, so that nobody forgets that it is.
+pub fn idle_size(dock: Dock, recorded: Option<u64>, hovered: bool) -> (f32, f32) {
+    match (recorded, dock) {
+        (Some(seconds), _) => (if seconds < 3_600 { RECORDING_WIDTH } else { RECORDING_LONG_WIDTH }, PILL_HEIGHT),
+        (None, _) if hovered => (MIC_WIDTH, PILL_HEIGHT),
+        (None, Dock::Bottom) => (IDLE_WIDTH, IDLE_HEIGHT),
+        (None, Dock::Left | Dock::Right) => (IDLE_HEIGHT, IDLE_WIDTH),
     }
+}
+
+/// How long a meeting has been going on: 0:07, 12:34, 1:02:03.
+pub fn clock(seconds: u64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
+    if hours == 0 { format!("{minutes}:{seconds:02}") } else { format!("{hours}:{minutes:02}:{seconds:02}") }
 }
 
 /// Where something drawn around `center` starts on the canvas, pushed inward if it would not fit.
@@ -116,6 +125,11 @@ pub const LISTENING_WIDTH: f32 = 50.0;
 pub const HANDS_FREE_WIDTH: f32 = 79.0;
 pub const PROCESSING_WIDTH: f32 = 44.0;
 pub const MIC_WIDTH: f32 = 37.0;
+/// The clock of a meeting: a dot, and the time beside it. The longer one is from the first full hour.
+pub const RECORDING_WIDTH: f32 = 62.0;
+pub const RECORDING_LONG_WIDTH: f32 = 76.0;
+pub const RECORDING_DOT: Rect = Rect { left: 10.0, top: 8.0, right: 16.0, bottom: 14.0 };
+pub const RECORDING_TEXT_X: f32 = 23.0;
 /// The line over the mic pill when the pointer is on it.
 pub const HINT_HEIGHT: f32 = 30.0;
 pub const HINT_GAP: f32 = 6.0;
@@ -422,6 +436,17 @@ mod tests {
     }
 
     #[test]
+    fn a_meeting_shows_its_clock_wherever_the_bar_is() {
+        assert_eq!([0, 7, 754, 3_599, 3_723].map(clock), ["0:00", "0:07", "12:34", "59:59", "1:02:03"]);
+        for dock in [Dock::Bottom, Dock::Left, Dock::Right] {
+            assert_eq!(idle_size(dock, Some(5), false), (RECORDING_WIDTH, PILL_HEIGHT));
+            assert_eq!(idle_size(dock, Some(5), true), idle_size(dock, Some(5), false), "the pointer changes nothing");
+            assert_eq!(idle_size(dock, Some(3_600), false), (RECORDING_LONG_WIDTH, PILL_HEIGHT));
+            assert_eq!(idle_size(dock, None, true), (MIC_WIDTH, PILL_HEIGHT));
+        }
+    }
+
+    #[test]
     fn idle_listening_and_processing_never_catch_the_mouse() {
         for view in [BarView::Idle, BarView::Listening { hands_free: false, warning: None }, BarView::Processing] {
             assert!(!content_for(view, Locale::UzLatin).is_interactive(), "{view:?}");
@@ -548,8 +573,8 @@ mod tests {
 
     #[test]
     fn on_a_side_the_resting_bar_stands_up_and_grows_away_from_the_edge() {
-        assert_eq!(idle_size(Dock::Left), (IDLE_HEIGHT, IDLE_WIDTH));
-        assert_eq!(idle_size(Dock::Bottom), (IDLE_WIDTH, IDLE_HEIGHT));
+        assert_eq!(idle_size(Dock::Left, None, false), (IDLE_HEIGHT, IDLE_WIDTH));
+        assert_eq!(idle_size(Dock::Bottom, None, false), (IDLE_WIDTH, IDLE_HEIGHT));
         assert_eq!(capsule_x(Dock::Left, 300.0), EDGE_GAP);
         assert_eq!(capsule_x(Dock::Right, 300.0) + 300.0, CANVAS_WIDTH - EDGE_GAP);
     }

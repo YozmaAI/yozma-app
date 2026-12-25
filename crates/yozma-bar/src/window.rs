@@ -4,8 +4,8 @@
 use crate::layout::{
     Area, BUTTON_HEIGHT, CANCEL_BUTTON, CANVAS_HEIGHT, CANVAS_WIDTH, CARD_RADIUS, Content, DRAG_START, Dock, EDGE_GAP, FINISH_BUTTON,
     HANDS_FREE_WIDTH, HINT_GAP, HINT_HEIGHT, IDLE_HEIGHT, IDLE_WIDTH, LISTENING_WIDTH, LIVE_MAX_CHARS, LevelBars, MIC_WIDTH, MessageLayout,
-    PADDING, PILL_HEIGHT, PROCESSING_WIDTH, Rect, TEXT_MAX_WIDTH, Tone, bar_x_of, canvas_origin, capsule_left, capsule_x, content_for,
-    dock_for, dock_of, idle_size, lay_out_message, listening_width, live_tail,
+    PADDING, PILL_HEIGHT, PROCESSING_WIDTH, RECORDING_DOT, RECORDING_TEXT_X, Rect, TEXT_MAX_WIDTH, Tone, bar_x_of, canvas_origin,
+    capsule_left, capsule_x, clock, content_for, dock_for, dock_of, idle_size, lay_out_message, listening_width, live_tail,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, AtomicU32, Ordering};
@@ -98,6 +98,19 @@ struct Shared {
     /// The words heard so far, over the listening pill. The level animation repaints every frame
     /// while listening, so storing them is enough.
     live: Mutex<String>,
+    /// Since when a meeting is being written down.
+    meeting: Mutex<Option<Instant>>,
+}
+
+/// Tells the bar that a meeting is being written down, from wherever that is done.
+#[derive(Clone)]
+pub struct MeetingSign(Arc<Shared>);
+
+impl MeetingSign {
+    /// Since when, or `None` once it is over. The bar looks for itself.
+    pub fn set(&self, since: Option<Instant>) {
+        *self.0.meeting.lock().unwrap() = since;
+    }
 }
 
 /// Handle to the bar. The window lives on its own thread with its own message loop.
@@ -116,6 +129,7 @@ impl Bar {
             at_top: AtomicBool::new(false),
             bar_x: AtomicU16::new(BAR_X_MIDDLE),
             live: Mutex::new(String::new()),
+            meeting: Mutex::new(None),
         });
         let for_thread = shared.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -125,6 +139,10 @@ impl Bar {
             .expect("spawning the bar thread");
         ready_rx.recv().unwrap_or_else(|_| Err(windows::core::Error::from_thread()))?;
         Ok(Self { shared, thread: Some(thread) })
+    }
+
+    pub fn meeting_sign(&self) -> MeetingSign {
+        MeetingSign(self.shared.clone())
     }
 
     fn poke(&self, message: u32) {
@@ -343,6 +361,8 @@ struct State {
     animating: bool,
     hover_polling: bool,
     idle_hovered: bool,
+    /// The time on the meeting's clock, as last drawn.
+    clock_drawn: Option<u64>,
     hovered_action: Option<HoverTarget>,
     tracking_mouse: bool,
     transparent: bool,
@@ -537,14 +557,18 @@ impl State {
 
     fn target_size(&self) -> (f32, f32) {
         match &self.content {
-            Content::Idle if self.idle_hovered => (MIC_WIDTH, PILL_HEIGHT),
-            Content::Idle => idle_size(self.dock()),
+            Content::Idle => idle_size(self.dock(), self.recorded(), self.idle_hovered),
             Content::Level { hands_free } => (listening_width(*hands_free), PILL_HEIGHT),
             Content::Dots => (PROCESSING_WIDTH, PILL_HEIGHT),
             Content::Message { .. } => {
                 self.layout.as_ref().map_or((PROCESSING_WIDTH, PILL_HEIGHT), |layout| (layout.capsule_width, layout.capsule_height))
             }
         }
+    }
+
+    /// For how many seconds a meeting has been written down, if one is.
+    fn recorded(&self) -> Option<u64> {
+        self.shared.meeting.lock().unwrap().map(|since| since.elapsed().as_secs())
     }
 
     fn at_top(&self) -> bool {
@@ -569,7 +593,7 @@ impl State {
     /// Covers the bar at rest and the mic it turns into, so that turning into it cannot take the
     /// pointer off it and make it turn back.
     fn idle_reach(&self) -> Rect {
-        let (width, height) = idle_size(self.dock());
+        let (width, height) = idle_size(self.dock(), self.recorded(), false);
         let (rest, mic) = (self.capsule_of(width, height), self.capsule_of(MIC_WIDTH, PILL_HEIGHT));
         Rect {
             left: rest.left.min(mic.left) - 8.0,
@@ -664,11 +688,17 @@ impl State {
     }
 
     /// The idle bar lets every click through, so the cursor is looked at instead of listened to.
-    fn on_hover_poll(&mut self) {
+    fn on_hover_poll(&mut self) -> Result<()> {
+        let clock = self.recorded();
+        if clock != self.clock_drawn {
+            self.clock_drawn = clock;
+            self.sync_timers();
+            self.paint()?;
+        }
         let mut cursor = POINT::default();
         // A hand drifting off the bar while carrying it must not make it let go.
         if self.drag.is_some() || unsafe { GetCursorPos(&mut cursor) }.is_err() {
-            return;
+            return Ok(());
         }
         let (x, y) = self.to_canvas(cursor.x, cursor.y);
         let hovered = self.idle_reach().contains(x, y);
@@ -678,7 +708,12 @@ impl State {
             self.set_transparent(!hovered);
             self.hovered_action = hovered.then_some(HoverTarget::Start);
             self.sync_timers();
+            // The clock keeps its size under the pointer, so nothing else would draw its hint.
+            if clock.is_some() {
+                self.paint()?;
+            }
         }
+        Ok(())
     }
 
     fn to_canvas(&self, screen_x: i32, screen_y: i32) -> (f32, f32) {
@@ -723,6 +758,7 @@ impl State {
         let action = match self.hit_test(x, y) {
             Some(HoverTarget::Button(index)) => self.layout.as_ref().map(|layout| layout.buttons[index].spec.action),
             Some(HoverTarget::Close) => Some(BarAction::Dismiss),
+            Some(HoverTarget::Start) if self.recorded().is_some() => Some(BarAction::OpenMeeting),
             Some(HoverTarget::Start) => Some(BarAction::StartHandsFree),
             Some(HoverTarget::Cancel) => Some(BarAction::CancelDictation),
             Some(HoverTarget::Finish) => Some(BarAction::FinishDictation),
@@ -787,7 +823,10 @@ impl State {
         }
 
         match &self.content {
-            Content::Idle => self.draw_idle_hover(capsule),
+            Content::Idle => match self.recorded() {
+                Some(seconds) => self.draw_clock(capsule, seconds),
+                None => self.draw_idle_hover(capsule),
+            },
             Content::Level { hands_free } => self.draw_level(capsule, *hands_free),
             Content::Dots => self.draw_dots(capsule),
             Content::Message { text, tone, .. } => self.draw_message(capsule, text, *tone),
@@ -798,10 +837,28 @@ impl State {
     fn draw_idle_hover(&self, capsule: Rect) {
         let painter = &self.painter;
         painter.draw_icon(ICON_MIC, capsule, WHITE);
+        self.draw_bubble(capsule, Label::Hint.text(self.locale));
+    }
+
+    /// A meeting being written down.
+    fn draw_clock(&self, capsule: Rect, seconds: u64) {
+        let painter = &self.painter;
+        painter.fill_round(inside(capsule, RECORDING_DOT), (RECORDING_DOT.right - RECORDING_DOT.left) / 2.0, AMBER, 1.0);
+        if let Ok((layout, _)) = painter.layout(&clock(seconds), &painter.text_format, PILL_HEIGHT) {
+            painter.draw_layout(&layout, capsule.left + RECORDING_TEXT_X, capsule.top, WHITE);
+        }
+        if self.idle_hovered {
+            self.draw_bubble(capsule, Label::Meeting.text(self.locale));
+        }
+    }
+
+    /// One line over the pill, or under it when the bar is at the top.
+    fn draw_bubble(&self, capsule: Rect, text: &str) {
         if self.carrying() {
             return;
         }
-        if let Ok((layout, width)) = painter.layout(Label::Hint.text(self.locale), &painter.text_format, HINT_HEIGHT) {
+        let painter = &self.painter;
+        if let Ok((layout, width)) = painter.layout(text, &painter.text_format, HINT_HEIGHT) {
             let bubble_width = width + PADDING * 2.0;
             let left = capsule_left((capsule.left + capsule.right) / 2.0, bubble_width);
             let top = if self.at_top() { capsule.bottom + HINT_GAP } else { capsule.top - HINT_GAP - HINT_HEIGHT };
@@ -816,18 +873,8 @@ impl State {
     /// where the hint goes when idle.
     fn draw_live(&self, capsule: Rect) {
         let live = self.shared.live.lock().unwrap().clone();
-        if live.is_empty() {
-            return;
-        }
-        let painter = &self.painter;
-        if let Ok((layout, width)) = painter.layout(&live, &painter.text_format, HINT_HEIGHT) {
-            let bubble_width = width + PADDING * 2.0;
-            let left = capsule_left((capsule.left + capsule.right) / 2.0, bubble_width);
-            let top = if self.at_top() { capsule.bottom + HINT_GAP } else { capsule.top - HINT_GAP - HINT_HEIGHT };
-            let bubble = Rect { left, top, right: left + bubble_width, bottom: top + HINT_HEIGHT };
-            painter.fill_round(bubble, HINT_HEIGHT / 2.0, PILL, 0.98);
-            painter.stroke_round(bubble, HINT_HEIGHT / 2.0, EDGE, 0.14);
-            painter.draw_layout(&layout, left + PADDING, top, WHITE);
+        if !live.is_empty() {
+            self.draw_bubble(capsule, &live);
         }
     }
 
@@ -933,7 +980,8 @@ pub struct Preview {
     pub bgra: Vec<u8>,
 }
 
-pub fn render_preview(view: BarView, locale: Locale, level: f32, hovered: bool, at_top: bool) -> Result<Preview> {
+/// `recorded` is for how many seconds a meeting has been written down.
+pub fn render_preview(view: BarView, locale: Locale, level: f32, hovered: bool, at_top: bool, recorded: Option<u64>) -> Result<Preview> {
     let shared = Arc::new(Shared {
         view: Mutex::new((view, locale)),
         level: AtomicU32::new(level.to_bits()),
@@ -941,6 +989,7 @@ pub fn render_preview(view: BarView, locale: Locale, level: f32, hovered: bool, 
         at_top: AtomicBool::new(at_top),
         bar_x: AtomicU16::new(BAR_X_MIDDLE),
         live: Mutex::new(String::new()),
+        meeting: Mutex::new(recorded.and_then(|seconds| Instant::now().checked_sub(Duration::from_secs(seconds)))),
     });
     let width = CANVAS_WIDTH.ceil() as i32;
     let height = CANVAS_HEIGHT.ceil() as i32;
@@ -966,6 +1015,7 @@ pub fn render_preview(view: BarView, locale: Locale, level: f32, hovered: bool, 
         animating: false,
         hover_polling: false,
         idle_hovered: hovered,
+        clock_drawn: None,
         hovered_action: None,
         tracking_mouse: false,
         transparent: true,
@@ -1024,7 +1074,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
         WM_TIMER => {
             with_state(|state| match wparam.0 {
                 TIMER_ANIMATE => report(state.on_animate()),
-                TIMER_HOVER => state.on_hover_poll(),
+                TIMER_HOVER => report(state.on_hover_poll()),
                 _ => {}
             });
             LRESULT(0)
@@ -1150,6 +1200,7 @@ fn run(
             animating: false,
             hover_polling: false,
             idle_hovered: false,
+            clock_drawn: None,
             hovered_action: None,
             tracking_mouse: false,
             transparent: true,

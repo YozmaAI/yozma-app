@@ -276,6 +276,11 @@ impl CloudLink {
         self.cloud.begin_login(provider, locale)
     }
 
+    /// Told of the account each time the backend describes it, whoever asked. On the network's threads.
+    pub fn on_account(&self, listener: impl Fn(&Account) + Send + Sync + 'static) {
+        self.cloud.on_account(listener);
+    }
+
     pub async fn account(&self) -> Result<Account, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
         self.runtime.spawn(async move { cloud.account().await }).await.expect("the account request panicked")
@@ -372,6 +377,12 @@ impl CloudLink {
     pub async fn title_meeting(&self, words: yozma_cloud::MeetingWords) -> Result<String, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
         self.runtime.spawn(async move { cloud.title_meeting(&words).await }).await.expect("the request for a name panicked")
+    }
+
+    /// Whether its last summary was of use, by the meeting's own uuid.
+    pub async fn rate_summary(&self, id: String, useful: bool) -> Result<(), yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.rate_summary(&id, useful).await }).await.expect("the rating request panicked")
     }
 
     /// The same for a question about it.

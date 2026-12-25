@@ -197,7 +197,7 @@ fn hotkey_for(event: HookEvent) -> Option<Hotkey> {
         HookEvent::Prime(true) => Hotkey::Prime,
         HookEvent::Prime(false) => Hotkey::Unprime,
         // Not about dictating, so not a dictation key.
-        HookEvent::Transform(_) => return None,
+        HookEvent::Transform(_) | HookEvent::Meeting => return None,
         HookEvent::Cancel => Hotkey::Cancel,
         HookEvent::InsertLast => Hotkey::InsertLast,
         HookEvent::CopyLast => Hotkey::CopyLast,
@@ -415,6 +415,8 @@ pub struct App {
     naming: Mutex<Vec<i64>>,
     mic_choice: MicChoice,
     open_hub: HubOpener,
+    meeting_key: HubOpener,
+    meeting_sign: HubOpener,
     /// Told when the account brought words, snippets, notes, transforms or settings.
     library_pulled: LibraryListener,
     /// Told when a fix in a field taught the dictionary a word.
@@ -437,9 +439,15 @@ impl App {
         let (sender, events) = mpsc::channel();
 
         let from_hook = sender.clone();
+        let (meeting_key, meeting_sign) = (HubOpener::default(), HubOpener::default());
+        let pressed = meeting_key.clone();
         let hook = KeyboardHook::start(move |event| {
             if let HookEvent::Transform(digit) = event {
                 let _ = from_hook.send(EngineEvent::Transform(digit));
+            } else if event == HookEvent::Meeting {
+                if let Some(pressed) = pressed.lock().unwrap().as_ref() {
+                    pressed();
+                }
             } else if let Some(hotkey) = hotkey_for(event) {
                 let _ = from_hook.send(EngineEvent::Hotkey(hotkey));
             }
@@ -448,9 +456,14 @@ impl App {
 
         let from_bar = sender.clone();
         let bar_place = store.clone();
+        let clicked = meeting_sign.clone();
         let bar = Bar::start(
             move |action| {
-                let _ = from_bar.send(EngineEvent::Bar(action));
+                if action != BarAction::OpenMeeting {
+                    let _ = from_bar.send(EngineEvent::Bar(action));
+                } else if let Some(clicked) = clicked.lock().unwrap().as_ref() {
+                    clicked();
+                }
             },
             move |x| {
                 if let Err(error) = bar_place.set_setting("bar_x", &x.to_string()) {
@@ -510,6 +523,7 @@ impl App {
         let first_try = Arc::new(AtomicBool::new(false));
         let mic_test = MicTest::new(mic_choice.clone());
         let donor = cloud.as_ref().map(CloudLink::donor);
+        let sign = bar.meeting_sign();
         let deps = Deps {
             limits,
             audio,
@@ -533,7 +547,7 @@ impl App {
 
         log::info!("started");
         let calendars = Calendars::new(store.clone(), runtime.handle().clone());
-        let meetings = Meetings::new(device, store.clone(), mic_choice.clone(), calendars.clone());
+        let meetings = Meetings::new(device, store.clone(), mic_choice.clone(), calendars.clone(), Some(sign));
         Ok(Self {
             sender,
             store,
@@ -547,6 +561,8 @@ impl App {
             naming: Mutex::default(),
             mic_choice,
             open_hub,
+            meeting_key,
+            meeting_sign,
             library_pulled,
             word_learned,
             wants_plans,
@@ -635,6 +651,11 @@ impl App {
         self.calendars.remove_all()
     }
 
+    /// Tells whether the summary of a meeting was of use. Fails as `summarize_meeting` does.
+    pub async fn rate_summary(&self, id: i64, useful: bool) -> Result<(), &'static str> {
+        talks::rate(&self.store, self.signed_in()?, id, useful).await
+    }
+
     /// Asks for a name for a meeting that has none and keeps it. Fails as `summarize_meeting` does.
     pub async fn name_meeting(&self, id: i64, locale: yozma_core::Locale, news: impl Fn()) -> Result<(), &'static str> {
         let link = self.signed_in()?;
@@ -695,6 +716,21 @@ impl App {
     }
 
     /// How the bar's "sign in" button reaches the Hub, which only the shell can open.
+    /// Alt+Shift+K, while `set_meeting_key` has it on. On the keyboard's own thread, so be quick.
+    pub fn on_meeting_key(&self, pressed: impl Fn() + Send + 'static) {
+        *self.meeting_key.lock().unwrap() = Some(Box::new(pressed));
+    }
+
+    /// Off, as it is to begin with, the combination stays with the other apps.
+    pub fn set_meeting_key(&self, on: bool) {
+        self.hook_control.set_meeting_key(on);
+    }
+
+    /// A click on the clock the bar shows while a meeting is written down. On the bar's own thread.
+    pub fn on_meeting_sign(&self, clicked: impl Fn() + Send + 'static) {
+        *self.meeting_sign.lock().unwrap() = Some(Box::new(clicked));
+    }
+
     pub fn on_open_hub(&self, open: impl Fn() + Send + 'static) {
         *self.open_hub.lock().unwrap() = Some(Box::new(open));
     }

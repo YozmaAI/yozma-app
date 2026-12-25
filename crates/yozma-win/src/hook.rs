@@ -14,8 +14,8 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, MAPVK_VK_TO_CHAR, MapVirtualKeyExW, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LMENU,
-    VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT, VK_X, VK_Z,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, MAPVK_VK_TO_CHAR, MapVirtualKeyExW, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_K,
+    VK_LMENU, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT, VK_X, VK_Z,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
@@ -42,6 +42,8 @@ pub enum HookEvent {
     InsertLast,
     /// Alt+Shift+X.
     CopyLast,
+    /// Alt+Shift+K, once `set_meeting_key` has it on.
+    Meeting,
     /// Win+Alt and a digit that has a transform on it.
     Transform(u8),
 }
@@ -157,6 +159,7 @@ pub struct HookControl {
     hotkey: AtomicU32,
     /// One bit per digit that has a transform on it.
     transform_digits: AtomicU32,
+    meeting_key: AtomicBool,
     /// The keys after P and L write ö ğ ş ç, the key left of 1 writes ʼ (`alphabet`).
     new_alphabet: AtomicBool,
     capturing: AtomicBool,
@@ -168,6 +171,11 @@ impl HookControl {
     /// Any other Win+Alt+digit stays with Windows.
     pub fn set_transform_digits(&self, digits: u32) {
         self.transform_digits.store(digits, Ordering::SeqCst);
+    }
+
+    /// Off, the combination stays with whatever app has it.
+    pub fn set_meeting_key(&self, on: bool) {
+        self.meeting_key.store(on, Ordering::SeqCst);
     }
 
     /// The 2026 alphabet on this keyboard, in every app, while Yozma runs.
@@ -424,10 +432,16 @@ fn on_key(state: &mut HookState, stroke: Stroke, is_press: bool, is_release: boo
             Some(HookEvent::InsertLast)
         } else if is_held(VK_MENU) && is_held(VK_SHIFT) && vk == u32::from(VK_X.0) {
             Some(HookEvent::CopyLast)
+        } else if is_held(VK_MENU) && is_held(VK_SHIFT) && vk == u32::from(VK_K.0) && state.control.meeting_key.load(Ordering::SeqCst) {
+            Some(HookEvent::Meeting)
         } else {
             None
         };
         if let Some(event) = event {
+            // Held down it repeats, and would end the meeting it has just begun.
+            if event == HookEvent::Meeting && state.swallowed_key == Some(vk) {
+                return (true, None);
+            }
             (state.on_event)(event);
             state.swallowed_key = Some(vk);
             return (true, None);
