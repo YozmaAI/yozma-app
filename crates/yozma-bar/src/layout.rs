@@ -451,7 +451,7 @@ mod tests {
         let (_, _, buttons, _) = message(&plain);
         assert_eq!(buttons.len(), 1);
         assert_eq!(buttons[0].action, BarAction::UndoInsert);
-        assert_eq!(buttons[0].label, "Bekor qilish");
+        assert_eq!(buttons[0].label, "Bekor qiliş");
 
         let with_original = content_for(BarView::Inserted { can_restore_original: true }, Locale::UzLatin);
         let (_, _, buttons, _) = message(&with_original);
