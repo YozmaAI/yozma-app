@@ -22,7 +22,11 @@ if (IS_MAC) document.documentElement.dataset.platform = "mac";
 const shows = (mark: string, card: string) => mark in window || (import.meta.env.DEV && new URLSearchParams(location.search).get("card") === card);
 
 const page = shows("yozmaCallCard", "call") ? <CallCard /> : shows("yozmaGuide", "guide") ? <GuideCard /> : null;
-// Nothing behind the card: its window is see-through, so that the corners are round.
-if (page) document.documentElement.dataset.window = "corner";
+// Nothing behind the card: its window is see-through, so that the corners are round. It unfolds from the
+// edge of the screen the bar is on.
+if (page) {
+  document.documentElement.dataset.window = "card";
+  document.documentElement.dataset.dock = "yozmaDock" in window ? String(window.yozmaDock) : (new URLSearchParams(location.search).get("dock") ?? "bottom");
+}
 
 createRoot(root).render(<StrictMode>{page ?? <App />}</StrictMode>);

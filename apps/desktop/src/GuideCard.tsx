@@ -1,15 +1,14 @@
-import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { LIST_STEPS } from "./AccessDemo";
 import { type Settings, guideHide, settings } from "./api";
 import { Art } from "./Art";
+import { BarCard, useFold } from "./BarCard";
 import { LocaleContext, useT } from "./i18n";
 import { useSystemAccess } from "./SystemAccess";
 
 /**
- * The steps of the Mac's permission in a small window over the system's settings, which open right on
- * top of Yozma's own. It looks like the bar, in either theme. It takes nothing but a press on its cross,
- * and the app closes it when all is done.
+ * The steps of the Mac's permission, out of the bar and over the system's settings, which open right on
+ * top of Yozma's own window. It takes nothing but a press on its cross, and closes when all is done.
  */
 export function GuideCard() {
   const [current, setCurrent] = useState<Settings | null>(null);
@@ -27,30 +26,35 @@ export function GuideCard() {
 function Steps() {
   const t = useT();
   const access = useSystemAccess();
+  const { folding, fold } = useFold(guideHide);
   const done = access?.typing === "all";
   useEffect(() => {
-    if (done) void guideHide().catch(() => undefined);
-  }, [done]);
+    if (done) fold();
+  }, [done, fold]);
   if (access === null) return null;
+  if (!access.picker) {
+    return (
+      <BarCard className="line" folding={folding} closeLabel={t("window.close")} onClose={fold}>
+        <Art name="logo.png" />
+        <div>
+          <strong>{t("access.demoSwitch")}</strong>
+          <span>{t("access.guideNote")}</span>
+        </div>
+      </BarCard>
+    );
+  }
   return (
-    <main className="corner-card guide-window">
+    <BarCard className="guide-window" folding={folding} closeLabel={t("window.close")} onClose={fold}>
       <header>
         <Art name="logo.png" />
-        {t(access.picker ? "typing.guideTitle" : "typing.switchTitle")}
+        <strong>{t("typing.guideTitle")}</strong>
+        <span>{t("access.guideNote")}</span>
       </header>
-      <button type="button" className="corner-close" aria-label={t("window.close")} onClick={() => void guideHide().catch(() => undefined)}>
-        <X size={14} strokeWidth={1.7} />
-      </button>
-      {access.picker ? (
-        <ol className="guide-steps">
-          {LIST_STEPS.map((key) => (
-            <li key={key}>{t(key)}</li>
-          ))}
-        </ol>
-      ) : (
-        <p>{t("access.demoSwitch")}</p>
-      )}
-      <footer>{t("access.guideNote")}</footer>
-    </main>
+      <ol className="guide-steps">
+        {LIST_STEPS.map((key) => (
+          <li key={key}>{t(key)}</li>
+        ))}
+      </ol>
+    </BarCard>
   );
 }

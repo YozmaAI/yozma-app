@@ -5,8 +5,8 @@
 //! The core does not depend on anything here. The WebView2 behind the Hub costs hundreds of
 //! megabytes, so it exists only while the Hub is open and is destroyed when it closes.
 
+mod bar_card;
 mod call_card;
-mod corner_window;
 mod guide_card;
 mod updates;
 

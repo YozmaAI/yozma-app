@@ -24,11 +24,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use yozma_audio::{MicChoice, MicSource, WavSource};
 use yozma_bar::Bar;
+pub use yozma_bar::layout::Area;
+use yozma_bar::layout::{Dock, canvas_origin, dock_of};
 use yozma_cloud::{Cloud, CloudConfig, CloudRewriter, CloudTokens};
 use yozma_core::Trigger;
 use yozma_core::engine::{Deps, Engine, EngineEvent, Hotkey};
 use yozma_core::fake::FakeStt;
 use yozma_core::ports::{AudioSource, Notice, PlanLimits, Rewriter, SessionStore, SttProvider};
+use yozma_core::settings::BarPosition;
 use yozma_core::transforms::digit_mask;
 
 pub use account::{CloudLink, CredentialChoice, OPEN_HUB_LINK, text_key};
@@ -556,6 +559,23 @@ impl App {
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// Where something of this size goes to stand where the bar does, in physical pixels.
+    pub fn bar_spot(&self, area: Area, size: (i32, i32), scale: f32) -> (i32, i32) {
+        let settings = self.store.settings();
+        canvas_origin(dock_of(settings.bar_x), area, size, scale, settings.bar_position)
+    }
+
+    /// The edge of the screen the bar is on, by name.
+    pub fn bar_edge(&self) -> &'static str {
+        let settings = self.store.settings();
+        match (dock_of(settings.bar_x), settings.bar_position) {
+            (Dock::Left, _) => "left",
+            (Dock::Right, _) => "right",
+            (Dock::Bottom, BarPosition::Top) => "top",
+            (Dock::Bottom, BarPosition::Bottom) => "bottom",
+        }
     }
 
     pub fn hook(&self) -> &HookControl {
