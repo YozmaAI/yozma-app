@@ -71,12 +71,17 @@ fn main() {
         let locale = args.next().as_deref().and_then(Locale::parse).unwrap_or_default();
         std::fs::create_dir_all(&folder).expect("making the folder");
         for (name, view) in views() {
-            let preview = render_preview(view, locale, 0.7, false, false).expect("drawing");
+            let preview = render_preview(view, locale, 0.7, false, false, None).expect("drawing");
             write_bmp(&folder.join(format!("{}.bmp", name.replace(' ', "-"))), &preview);
         }
-        let hover = render_preview(BarView::Idle, locale, 0.0, true, false).expect("drawing");
+        let hover = render_preview(BarView::Idle, locale, 0.0, true, false, None).expect("drawing");
         write_bmp(&folder.join("idle-hover.bmp"), &hover);
-        let silent = render_preview(BarView::Listening { hands_free: true, warning: None }, locale, 0.0, false, false).expect("drawing");
+        for (name, seconds, hovered) in [("meeting", 754, false), ("meeting-hover", 754, true), ("meeting-long", 3_723, false)] {
+            let clock = render_preview(BarView::Idle, locale, 0.0, hovered, false, Some(seconds)).expect("drawing");
+            write_bmp(&folder.join(format!("{name}.bmp")), &clock);
+        }
+        let silent =
+            render_preview(BarView::Listening { hands_free: true, warning: None }, locale, 0.0, false, false, None).expect("drawing");
         write_bmp(&folder.join("hands-free-silent.bmp"), &silent);
         return;
     }

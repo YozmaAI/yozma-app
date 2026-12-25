@@ -6,6 +6,8 @@ export const DEFAULT_HOTKEY = IS_MAC ? "vk:63" : "vk:20";
 
 /** Keys held together for a transform, then the one to undo with. */
 export const TRANSFORM_KEYS = IS_MAC ? ["⌘", "⌥"] : ["Win", "Alt"];
+/** Begins and ends a meeting in Kotib. */
+export const MEETING_KEYS = IS_MAC ? "⌥⇧K" : "Alt + Shift + K";
 export const UNDO_KEYS = IS_MAC ? ["⌘", "Z"] : ["Ctrl", "Z"];
 
 const MAC_KEYS: Record<number, string> = {

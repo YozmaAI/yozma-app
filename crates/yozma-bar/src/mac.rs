@@ -5,8 +5,8 @@
 use crate::layout::{
     Area, BOTTOM_MARGIN, BUTTON_HEIGHT, CANCEL_BUTTON, CANVAS_HEIGHT, CANVAS_WIDTH, CARD_RADIUS, Content, DRAG_START, Dock, EDGE_GAP,
     FINISH_BUTTON, HANDS_FREE_WIDTH, HINT_GAP, HINT_HEIGHT, LISTENING_WIDTH, LIVE_MAX_CHARS, LevelBars, MIC_WIDTH, MessageLayout, PADDING,
-    PILL_HEIGHT, PROCESSING_WIDTH, Rect, TEXT_MAX_WIDTH, TOP_MARGIN, Tone, bar_x_of, capsule_left, capsule_x, content_for, dock_for,
-    dock_of, idle_size, lay_out_message, listening_width, live_tail,
+    PILL_HEIGHT, PROCESSING_WIDTH, RECORDING_DOT, RECORDING_TEXT_X, Rect, TEXT_MAX_WIDTH, TOP_MARGIN, Tone, bar_x_of, capsule_left,
+    capsule_x, clock, content_for, dock_for, dock_of, idle_size, lay_out_message, listening_width, live_tail,
 };
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -72,6 +72,19 @@ struct Shared {
     callbacks: Mutex<Option<(OnAction, OnMoved)>>,
     /// The words heard so far, over the listening pill; drawn on the next frame.
     live: Mutex<String>,
+    /// Since when a meeting is being written down.
+    meeting: Mutex<Option<Instant>>,
+}
+
+/// Tells the bar that a meeting is being written down, from wherever that is done.
+#[derive(Clone)]
+pub struct MeetingSign(Arc<Shared>);
+
+impl MeetingSign {
+    /// Since when, or `None` once it is over. The bar looks for itself.
+    pub fn set(&self, since: Option<Instant>) {
+        *self.0.meeting.lock().unwrap() = since;
+    }
 }
 
 pub struct Bar {
@@ -89,6 +102,7 @@ impl Bar {
             stop: AtomicBool::new(false),
             callbacks: Mutex::new(Some((Box::new(on_action), Box::new(on_moved)))),
             live: Mutex::new(String::new()),
+            meeting: Mutex::new(None),
         });
         let for_thread = shared.clone();
         std::thread::Builder::new()
@@ -102,6 +116,10 @@ impl Bar {
             })
             .map_err(|error| BarError(error.to_string()))?;
         Ok(Self { shared })
+    }
+
+    pub fn meeting_sign(&self) -> MeetingSign {
+        MeetingSign(self.shared.clone())
     }
 }
 
@@ -176,6 +194,8 @@ struct State {
     bars: LevelBars,
     view_started: Instant,
     idle_hovered: bool,
+    /// The time on the meeting's clock, as last drawn.
+    clock_drawn: Option<u64>,
     hovered: Option<HoverTarget>,
     drag: Option<Drag>,
     flight: Option<Flight>,
@@ -361,7 +381,7 @@ impl State {
         panel.setContentView(Some(&canvas));
         panel.orderFrontRegardless();
         let dock = dock_of(shared.bar_x.load(Ordering::Relaxed));
-        let (width, height) = idle_size(dock);
+        let (width, height) = idle_size(dock, None, false);
         Self {
             panel,
             canvas,
@@ -377,6 +397,7 @@ impl State {
             bars: LevelBars::default(),
             view_started: Instant::now(),
             idle_hovered: false,
+            clock_drawn: None,
             hovered: None,
             drag: None,
             flight: None,
@@ -387,6 +408,11 @@ impl State {
 
     fn dock(&self) -> Dock {
         dock_of(self.shared.bar_x.load(Ordering::Relaxed))
+    }
+
+    /// For how many seconds a meeting has been written down, if one is.
+    fn recorded(&self) -> Option<u64> {
+        self.shared.meeting.lock().unwrap().map(|since| since.elapsed().as_secs())
     }
 
     fn at_top(&self) -> bool {
@@ -444,7 +470,7 @@ impl State {
     }
 
     fn idle_reach(&self) -> Rect {
-        let (width, height) = idle_size(self.dock());
+        let (width, height) = idle_size(self.dock(), self.recorded(), false);
         let (rest, mic) = (self.capsule_of(width, height), self.capsule_of(MIC_WIDTH, PILL_HEIGHT));
         Rect {
             left: rest.left.min(mic.left) - 8.0,
@@ -456,8 +482,7 @@ impl State {
 
     fn target_size(&self) -> (f32, f32) {
         match &self.content {
-            Content::Idle if self.idle_hovered => (MIC_WIDTH, PILL_HEIGHT),
-            Content::Idle => idle_size(self.dock()),
+            Content::Idle => idle_size(self.dock(), self.recorded(), self.idle_hovered),
             Content::Level { hands_free } => (listening_width(*hands_free), PILL_HEIGHT),
             Content::Dots => (PROCESSING_WIDTH, PILL_HEIGHT),
             Content::Message { .. } => {
@@ -545,8 +570,10 @@ impl State {
             || (self.width - width).abs() > 0.5
             || (self.height - height).abs() > 0.5;
         self.shared.busy.store(moving || self.hovered.is_some(), Ordering::Relaxed);
-        if moving || self.hovered.is_some() || self.last_size != (self.width, self.height) {
+        let clock = self.recorded();
+        if moving || self.hovered.is_some() || self.last_size != (self.width, self.height) || self.clock_drawn != clock {
             self.last_size = (self.width, self.height);
+            self.clock_drawn = clock;
             self.canvas.setNeedsDisplay(true);
         }
     }
@@ -600,6 +627,7 @@ impl State {
         let action = match self.hit_test(x, y) {
             Some(HoverTarget::Button(index)) => self.layout.as_ref().map(|layout| layout.buttons[index].spec.action),
             Some(HoverTarget::Close) => Some(BarAction::Dismiss),
+            Some(HoverTarget::Start) if self.recorded().is_some() => Some(BarAction::OpenMeeting),
             Some(HoverTarget::Start) => Some(BarAction::StartHandsFree),
             Some(HoverTarget::Cancel) => Some(BarAction::CancelDictation),
             Some(HoverTarget::Finish) => Some(BarAction::FinishDictation),
@@ -641,7 +669,10 @@ impl State {
             return;
         }
         match &self.content {
-            Content::Idle => self.draw_idle_hover(capsule),
+            Content::Idle => match self.recorded() {
+                Some(seconds) => self.draw_clock(capsule, seconds),
+                None => self.draw_idle_hover(capsule),
+            },
             Content::Level { hands_free } => self.draw_level(capsule, *hands_free),
             Content::Dots => self.draw_dots(capsule),
             Content::Message { text, tone, .. } => self.draw_message(capsule, text, *tone),
@@ -670,33 +701,40 @@ impl State {
 
     fn draw_idle_hover(&self, capsule: Rect) {
         self.draw_mic(capsule);
+        self.draw_bubble(capsule, Label::Hint.text(self.locale));
+    }
+
+    /// A meeting being written down.
+    fn draw_clock(&self, capsule: Rect, seconds: u64) {
+        fill_round(inside(capsule, RECORDING_DOT), f64::from(RECORDING_DOT.right - RECORDING_DOT.left) / 2.0, AMBER, 1.0);
+        let top = centred_y(f64::from(capsule.top), f64::from(PILL_HEIGHT), 12.0);
+        draw_text(&clock(seconds), f64::from(capsule.left + RECORDING_TEXT_X), top, 12.0, true, WHITE);
+        if self.idle_hovered {
+            self.draw_bubble(capsule, Label::Meeting.text(self.locale));
+        }
+    }
+
+    /// One line over the pill, or under it when the bar is at the top.
+    fn draw_bubble(&self, capsule: Rect, text: &str) {
         if self.drag.is_some_and(|drag| drag.moved) {
             return;
         }
-        let hint = Label::Hint.text(self.locale);
-        let width = measure(hint, 12.5, true).width as f32 + PADDING * 2.0;
+        let width = measure(text, 12.5, true).width as f32 + PADDING * 2.0;
         let left = capsule_left((capsule.left + capsule.right) / 2.0, width);
         let top = if self.at_top() { capsule.bottom + HINT_GAP } else { capsule.top - HINT_GAP - HINT_HEIGHT };
         let bubble = Rect { left, top, right: left + width, bottom: top + HINT_HEIGHT };
         fill_round(bubble, f64::from(HINT_HEIGHT) / 2.0, PILL, 0.98);
         stroke_round(bubble, f64::from(HINT_HEIGHT) / 2.0, EDGE, 0.14);
-        draw_text(hint, f64::from(left + PADDING), centred_y(f64::from(top), f64::from(HINT_HEIGHT), 12.5), 12.5, true, WHITE);
+        draw_text(text, f64::from(left + PADDING), centred_y(f64::from(top), f64::from(HINT_HEIGHT), 12.5), 12.5, true, WHITE);
     }
 
     /// The words heard so far, in a bubble over the pill (under it when the bar is at the top),
     /// where the hint goes when idle.
     fn draw_live(&self, capsule: Rect) {
         let live = self.shared.live.lock().unwrap().clone();
-        if live.is_empty() {
-            return;
+        if !live.is_empty() {
+            self.draw_bubble(capsule, &live);
         }
-        let width = measure(&live, 12.5, true).width as f32 + PADDING * 2.0;
-        let left = capsule_left((capsule.left + capsule.right) / 2.0, width);
-        let top = if self.at_top() { capsule.bottom + HINT_GAP } else { capsule.top - HINT_GAP - HINT_HEIGHT };
-        let bubble = Rect { left, top, right: left + width, bottom: top + HINT_HEIGHT };
-        fill_round(bubble, f64::from(HINT_HEIGHT) / 2.0, PILL, 0.98);
-        stroke_round(bubble, f64::from(HINT_HEIGHT) / 2.0, EDGE, 0.14);
-        draw_text(&live, f64::from(left + PADDING), centred_y(f64::from(top), f64::from(HINT_HEIGHT), 12.5), 12.5, true, WHITE);
     }
 
     fn draw_level(&self, capsule: Rect, hands_free: bool) {

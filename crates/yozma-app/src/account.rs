@@ -276,6 +276,11 @@ impl CloudLink {
         self.cloud.begin_login(provider, locale)
     }
 
+    /// Told of the account each time the backend describes it, whoever asked. On the network's threads.
+    pub fn on_account(&self, listener: impl Fn(&Account) + Send + Sync + 'static) {
+        self.cloud.on_account(listener);
+    }
+
     pub async fn account(&self) -> Result<Account, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
         self.runtime.spawn(async move { cloud.account().await }).await.expect("the account request panicked")

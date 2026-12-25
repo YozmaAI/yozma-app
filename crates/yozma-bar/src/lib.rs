@@ -9,10 +9,10 @@ pub mod layout;
 mod window;
 
 #[cfg(windows)]
-pub use window::{Bar, Preview, render_preview};
+pub use window::{Bar, MeetingSign, Preview, render_preview};
 
 #[cfg(target_os = "macos")]
 mod mac;
 
 #[cfg(target_os = "macos")]
-pub use mac::Bar;
+pub use mac::{Bar, MeetingSign};

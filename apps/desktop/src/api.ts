@@ -584,14 +584,16 @@ export const meetingPersonName = (id: number, person: number, name: string) => i
 export const meetingPeopleMerge = (id: number, from: number, into: number) => invoke<void>("meeting_people_merge", { id, from, into });
 /** What the small card in the corner of the screen says. */
 export interface CallCard {
-  /** `soon` comes a minute before a meeting in the calendar. */
-  kind: "began" | "over" | "soon";
+  /** `soon` comes a minute before a meeting in the calendar; `started` and `failed` answer the keys. */
+  kind: "began" | "over" | "soon" | "started" | "failed";
   /** The app the call is in. */
   app: string | null;
   /** The meeting's name in the calendar. */
   title: string | null;
   /** The calendar has a link to the meeting. */
   canJoin: boolean;
+  /** Why a meeting did not begin, as `meetingStart` fails. */
+  problem: string | null;
 }
 export const callCard = () => invoke<CallCard | null>("call_card");
 /** Fails as `meetingStart` does. For what is `soon`, opens its link. */

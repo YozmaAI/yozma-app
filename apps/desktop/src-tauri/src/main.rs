@@ -13,8 +13,8 @@ mod updates;
 use serde::{Deserialize, Serialize};
 #[cfg_attr(target_os = "macos", allow(unused_imports))]
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -580,16 +580,60 @@ struct MeetingDto {
     answers: Vec<serde_json::Value>,
 }
 
-/// Kotib is not ready for everyone: only builds made for trying it show it.
-fn kotib_shown() -> bool {
-    cfg!(debug_assertions) || cfg!(feature = "dev-sources")
+/// Whether Kotib is shown here: the backend opens it account by account, and builds made for trying
+/// things always show it. What it said last is kept, for a start without a network.
+#[derive(Default)]
+struct KotibGate {
+    open: AtomicBool,
+    watching: OnceLock<()>,
+}
+
+const KOTIB_OPEN: &str = "kotib_open";
+
+fn kotib_shown(handle: &AppHandle) -> bool {
+    handle.state::<KotibGate>().open.load(Ordering::SeqCst)
+}
+
+fn open_kotib(handle: &AppHandle, open: bool) {
+    let (gate, core) = (handle.state::<KotibGate>(), handle.state::<App>());
+    let open = open || cfg!(debug_assertions) || cfg!(feature = "dev-sources");
+    let state = core.meetings().state();
+    // A meeting being written down needs its page until it ends. The next answer closes it.
+    if !state.available || (!open && state.recording.is_some()) || gate.open.swap(open, Ordering::SeqCst) == open {
+        return;
+    }
+    core.set_meeting_key(open);
+    let _ = handle.emit(MEETINGS_CHANGED, ());
+    if open {
+        gate.watching.get_or_init(|| watch_for_meetings(handle, &core));
+    }
+}
+
+/// Calls that begin and end, and what the calendar has next. For as long as Yozma runs.
+fn watch_for_meetings(handle: &AppHandle, core: &App) {
+    let for_card = handle.clone();
+    core.meetings().watch_calls(move |news| {
+        if kotib_shown(&for_card) {
+            call_card::tell(&for_card, news);
+        }
+    });
+    let for_card = handle.clone();
+    core.calendars().watch(move |news| {
+        if !kotib_shown(&for_card) {
+            return;
+        }
+        if news == CalendarNews::Changed {
+            let _ = for_card.emit(CALENDAR_CHANGED, ());
+        }
+        call_card::tell_of_meeting(&for_card, news);
+    });
 }
 
 #[tauri::command(async)]
-fn meeting_state(app: State<'_, App>) -> MeetingStateDto {
+fn meeting_state(handle: AppHandle, app: State<'_, App>) -> MeetingStateDto {
     let state = app.meetings().state();
     MeetingStateDto {
-        available: state.available && kotib_shown(),
+        available: state.available && kotib_shown(&handle),
         recording: state.recording,
         finishing: state.finishing,
         mic_problem: state.mic_problem.map(|code| code.as_str()),
@@ -601,8 +645,8 @@ fn meeting_state(app: State<'_, App>) -> MeetingStateDto {
 
 /// Fails with unavailable, busy, no_sound or storage. Opening the devices can take a second.
 #[tauri::command(async)]
-fn meeting_start(app: State<'_, App>) -> Result<i64, &'static str> {
-    if !kotib_shown() {
+fn meeting_start(handle: AppHandle, app: State<'_, App>) -> Result<i64, &'static str> {
+    if !kotib_shown(&handle) {
         return Err(MeetingError::Unavailable.as_str());
     }
     app.meetings().start().map_err(MeetingError::as_str)
@@ -2092,6 +2136,7 @@ fn main() {
         .manage(OpenedFile(std::sync::Mutex::new(opened)))
         .manage(ReminderShown::default())
         .manage(MeetingToOpen::default())
+        .manage(KotibGate::default())
         .manage(call_card::CallCard::default())
         .invoke_handler(tauri::generate_handler![
             update_ready,
@@ -2267,15 +2312,26 @@ fn main() {
                     }
                 };
             });
-            if kotib_shown() && core.meetings().state().available {
-                let for_card = app.handle().clone();
-                core.meetings().watch_calls(move |news| call_card::tell(&for_card, news));
-                let for_card = app.handle().clone();
-                core.calendars().watch(move |news| {
-                    if news == CalendarNews::Changed {
-                        let _ = for_card.emit(CALENDAR_CHANGED, ());
+            let for_key = app.handle().clone();
+            core.on_meeting_key(move || call_card::toggle(&for_key));
+            let for_sign = app.handle().clone();
+            core.on_meeting_sign(move || {
+                if let Some(id) = for_sign.state::<App>().meetings().state().recording {
+                    for_sign.state::<MeetingToOpen>().0.set(id);
+                }
+                let for_main = for_sign.clone();
+                let _ = for_sign.run_on_main_thread(move || open_hub(&for_main));
+            });
+            open_kotib(app.handle(), core.store().hub_setting(KOTIB_OPEN).ok().flatten().as_deref() == Some("on"));
+            if let Some(link) = core.cloud() {
+                let for_gate = app.handle().clone();
+                link.on_account(move |account| {
+                    if let Err(error) =
+                        for_gate.state::<App>().store().set_setting(KOTIB_OPEN, if account.kotib_open { "on" } else { "off" })
+                    {
+                        log::error!("could not keep whether Kotib is open: {error}");
                     }
-                    call_card::tell_of_meeting(&for_card, news);
+                    open_kotib(&for_gate, account.kotib_open);
                 });
             }
             // A fix taught the dictionary a word: the Hub says so, with Undo, if it is open.

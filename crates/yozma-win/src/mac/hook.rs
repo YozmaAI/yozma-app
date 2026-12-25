@@ -37,6 +37,7 @@ const FN_KEY: u32 = 63;
 const KEY_ESCAPE: u32 = 53;
 const KEY_Z: u32 = 6;
 const KEY_X: u32 = 7;
+const KEY_K: u32 = 40;
 
 /// As the settings keep it, when nobody has chosen another.
 pub const DEFAULT_HOTKEY: &str = "vk:63";
@@ -58,6 +59,8 @@ pub enum HookEvent {
     InsertLast,
     /// Option+Shift+X.
     CopyLast,
+    /// Option+Shift+K, once `set_meeting_key` has it on.
+    Meeting,
     /// Command+Option and a digit that has a transform on it.
     Transform(u8),
 }
@@ -137,6 +140,7 @@ pub struct HookControl {
     /// The key's code, or 0 for the default.
     hotkey: AtomicU32,
     transform_digits: AtomicU32,
+    meeting_key: AtomicBool,
     /// The keys after P and L write ö ğ ş ç, the key left of 1 writes ʼ (`alphabet`).
     new_alphabet: AtomicBool,
     stop: AtomicBool,
@@ -148,6 +152,11 @@ pub struct HookControl {
 impl HookControl {
     pub fn set_transform_digits(&self, digits: u32) {
         self.transform_digits.store(digits, Ordering::SeqCst);
+    }
+
+    /// Off, the combination stays with whatever app has it.
+    pub fn set_meeting_key(&self, on: bool) {
+        self.meeting_key.store(on, Ordering::SeqCst);
     }
 
     /// The 2026 alphabet on this keyboard, in every app, while Yozma runs.
@@ -400,10 +409,16 @@ fn on_key(state: &mut HookState, code: u32, flags: u64, is_press: bool) -> (bool
             Some(HookEvent::InsertLast)
         } else if flags & FLAG_OPTION != 0 && flags & FLAG_SHIFT != 0 && code == KEY_X {
             Some(HookEvent::CopyLast)
+        } else if flags & FLAG_OPTION != 0 && flags & FLAG_SHIFT != 0 && code == KEY_K && state.control.meeting_key.load(Ordering::SeqCst) {
+            Some(HookEvent::Meeting)
         } else {
             None
         };
         if let Some(event) = event {
+            // Held down it repeats, and would end the meeting it has just begun.
+            if event == HookEvent::Meeting && state.swallowed_key == Some(code) {
+                return (true, None);
+            }
             (state.on_event)(event);
             state.swallowed_key = Some(code);
             return (true, None);

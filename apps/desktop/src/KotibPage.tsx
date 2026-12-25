@@ -20,6 +20,7 @@ import { type MeetingTab, MeetingView, type Opening } from "./MeetingPage";
 import { startProblem } from "./meetings";
 import { PageHead } from "./PageHead";
 import { ToggleRow } from "./SettingsPage";
+import { MEETING_KEYS } from "./shortcut";
 
 const FIND_AFTER_MS = 150;
 
@@ -158,7 +159,9 @@ export function KotibPage({
           </button>
         )}
       </PageHead>
-      <p className="page-rule">{t("kotib.lead")}</p>
+      <p className="page-rule">
+        {t("kotib.lead")} {t("kotib.keys", { keys: MEETING_KEYS })}
+      </p>
       {problem && (
         <p className="inline-problem" role="alert">
           {t(problem)}
