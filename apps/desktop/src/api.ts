@@ -602,6 +602,24 @@ export const callCardClose = () => invoke<void>("call_card_close");
 /** The meeting the card asked to open, once. */
 export const takeOpenedMeeting = () => invoke<number | null>("take_opened_meeting");
 
+/** A plan given to this person, waiting to be opened in its own window. `kotib`: it is also the news of Kotib. */
+export interface GiftCard {
+  name: string | null;
+  plan: string;
+  days: number;
+  words: number;
+  kotib: boolean;
+}
+export const giftCard = () => invoke<GiftCard | null>("gift_card");
+/** The plan begins. Answers until when. */
+export const giftOpen = () => invoke<number | null>("gift_open");
+/** Closes the window, and with `kotib` opens the Hub on Kotib's page. */
+export const giftClose = (kotib: boolean) => invoke<void>("gift_close", { kotib });
+/** Into Downloads; answers where it went. */
+export const giftSave = (png: Uint8Array) => invoke<string>("gift_save", png);
+/** True once after the gift asked for Kotib's page. */
+export const takeKotibRequest = () => invoke<boolean>("take_kotib_request");
+
 /** `MEETINGS_CHANGED` comes when a draft can be read. Fails with "plan", "quota", "limit", "offline", "signed_out", "not_ready" or "failed". */
 export const meetingSummarize = (id: number, template: MeetingTemplate) => invoke<void>("meeting_summarize", { id, template });
 /** For a meeting without a name. Fails as `meetingSummarize` does. */

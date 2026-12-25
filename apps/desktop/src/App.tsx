@@ -19,7 +19,7 @@ import { InviteDialog } from "./InviteDialog";
 import { factsFrom, inviteMayOpen, rememberBegun, rememberSetup, setupAt, setupBegun, showsSetup } from "./later";
 import { ensureInviteSnippet, inviteDue, lastInviteShown, loadReferral, rememberInviteShown } from "./invite";
 import { LEGAL_VERSION } from "../../../packages/shared/src/plans";
-import { MEETINGS_CHANGED, type Referral, type SettingKey, type Settings, finishSetup, meetingState, recentSessions, recordConsent, setSetting, settings, takeOpenedMeeting, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
+import { MEETINGS_CHANGED, type Referral, type SettingKey, type Settings, finishSetup, meetingState, recentSessions, recordConsent, setSetting, settings, takeKotibRequest, takeOpenedMeeting, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
 import { applyTheme } from "./theme";
 import { LocaleContext, type MessageKey, translator } from "./i18n";
 import { useLibraryChanges } from "./library-events";
@@ -171,6 +171,18 @@ export function App() {
         setSheet(null);
         setPage("kotib");
         setOpenedMeeting(id);
+      }, () => {});
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, []);
+  // The gift's button brings the Hub, or opens it, on Kotib's page.
+  useEffect(() => {
+    const look = () =>
+      void takeKotibRequest().then((asked) => {
+        if (!asked) return;
+        setSheet(null);
+        setPage("kotib");
       }, () => {});
     look();
     window.addEventListener("focus", look);

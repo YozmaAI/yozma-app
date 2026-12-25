@@ -19,6 +19,7 @@
 //   http://localhost:1420/?page=kotib&people=3&meeting=1   a meeting with the others told apart by voice
 //   http://localhost:1420/?page=kotib&calendar=2   two calendars with their meetings (=5 for as many as can be)
 //   http://localhost:1420/?card=call&soon   the card before a meeting (&nolink without a link; &title for a call that has a name)
+//   http://localhost:1420/?card=gift&said=1200&name=   a gift (&nokotib for a plan alone, &fail for one that does not open)
 //   http://localhost:1420/?invite           the invite window, as on a first visit (&trial for the Plus week)
 
 import { emit } from "@tauri-apps/api/event";
@@ -555,6 +556,17 @@ mockIPC((command, args) => {
       return undefined;
     case "take_opened_meeting":
       return query.has("meeting") ? Number(query.get("meeting")) : null;
+    case "take_kotib_request":
+      return false;
+    case "gift_card":
+      return { name: query.has("name") ? query.get("name") : "Sinov Foydalanuvchi", plan: "pro", days: 14, words: Number(query.get("said") ?? 38214), kotib: !query.has("nokotib") };
+    case "gift_open":
+      if (query.has("fail")) throw "offline";
+      return now + 14 * 86_400_000;
+    case "gift_close":
+      return undefined;
+    case "gift_save":
+      return "C:\\Users\\Sinov\\Downloads\\Yozma.png";
     case "take_reminded_note":
       return null;
     case "open_sales_chat":
