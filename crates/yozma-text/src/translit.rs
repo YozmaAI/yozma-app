@@ -161,6 +161,20 @@ fn word_to_latin(word: &str, style: ApostropheStyle, out: &mut String) {
     }
 }
 
+/// Puts right a word a model wrote half in one alphabet and half in the other, as `keча`: it becomes
+/// Latin. Words in one alphabet stay as they are, so a Russian name or quote does too.
+pub fn mend_mixed_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (run, is_word) in split_words(text) {
+        if is_word && crate::has_latin_letter(run) && run.chars().any(is_cyrillic) {
+            out.push_str(&cyrillic_to_latin(run, ApostropheStyle::Official));
+        } else {
+            out.push_str(run);
+        }
+    }
+    out
+}
+
 /// Converts Latin Uzbek to Cyrillic by the official rules. Cyrillic text is untouched.
 pub fn latin_to_cyrillic(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

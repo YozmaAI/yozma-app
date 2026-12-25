@@ -16,6 +16,8 @@ export interface Session {
   hasAudio: boolean;
   /** The text before cleanup or a style, when it differs. */
   original: string | null;
+  /** Said without holding the key down. */
+  handsFree: boolean;
 }
 
 export interface Latency {
@@ -38,6 +40,14 @@ export interface Settings {
   /** Learning a word when someone fixes it in the field right after a dictation. */
   dictionary_learning: "on" | "off";
   theme: "system" | "light" | "dark";
+  /** Offering to write a call down when one begins. */
+  kotib_detect: "on" | "off";
+  /** Every meeting is summed up as soon as it ends. */
+  kotib_summary: "on" | "off";
+  /** Whether a meeting without a name gets one as it ends. */
+  kotib_title: "on" | "off";
+  /** A card a minute before a meeting in a connected calendar begins. */
+  kotib_remind: "on" | "off";
   /** Empty means whatever Windows has as its default. */
   mic_device: string;
   /** `vk:<code>`, `mouse:x1` or `mouse:x2`. */
@@ -118,11 +128,6 @@ export type LoginCheck = { status: "verified"; account: Account } | { status: "n
 export interface MicLevel {
   level: number;
   failure: string | null;
-}
-
-export interface KeyState {
-  held: boolean;
-  presses: number;
 }
 
 export interface MicDevice {
@@ -341,18 +346,33 @@ export const payForPlan = (plan: "plus" | "pro", provider: PaymentProvider) => i
 export const cancelSubscription = () => invoke<void>("cancel_subscription");
 export const checkLogin = () => invoke<LoginCheck>("check_login");
 export const signOut = () => invoke<void>("sign_out");
-export const deleteAccount = () => invoke<void>("delete_account");
+/** With `meetings`, what Kotib keeps on this computer goes too. Fails with "meetings" when only that did not. */
+export const deleteAccount = (meetings: boolean) => invoke<void>("delete_account", { meetings });
 export const micTestStart = () => invoke<void>("mic_test_start");
 export const micTestStop = () => invoke<void>("mic_test_stop");
 export const micLevel = () => invoke<MicLevel>("mic_level");
 export const openMicSettings = () => invoke<void>("open_mic_settings");
-export const keyTestStart = () => invoke<void>("key_test_start");
-export const keyTestStop = () => invoke<void>("key_test_stop");
-export const keyState = () => invoke<KeyState>("key_state");
 export const shortcutCaptureStart = () => invoke<void>("shortcut_capture_start");
 export const shortcutCaptureStop = () => invoke<void>("shortcut_capture_stop");
 /** The key pressed since capturing began, as the keyboard hook numbers it. */
 export const shortcutCaptureTake = () => invoke<number | null>("shortcut_capture_take");
+/** What a Mac allows Yozma. Elsewhere there is nothing to allow, and nobody asks. */
+export interface SystemAccess {
+  /** Typing the text into other apps: into all, only into `chosen` ones, or none. Unless it is all, the text is copied. */
+  typing: "all" | "chosen" | "no";
+  /** macOS 27.3 and newer give it through a list of apps and the Mac's password, not one switch. */
+  picker: boolean;
+  mic: "not_asked" | "blocked" | "given";
+  /** Run from the disk image or from Downloads, where a Mac forgets what it allowed. */
+  misplaced: boolean;
+}
+export const systemAccess = () => invoke<SystemAccess>("system_access");
+/** Opens the Mac's list, and where macOS still does so puts Yozma on it. */
+export const askForTyping = () => invoke<void>("ask_for_typing");
+/** Yozma quits and opens anew: a Mac may tell a running app of a permission late. */
+export const openAgain = () => invoke<void>("open_again");
+/** While the setup waits for the first sentence, its page shows the text by itself. */
+export const firstTryWaits = (on: boolean) => invoke<void>("first_try", { on });
 /** On a Mac: whether macOS leaves Fn alone. Elsewhere always true. */
 export const fnKeyFree = () => invoke<boolean>("fn_key_free");
 export const openKeyboardSettings = () => invoke<void>("open_keyboard_settings");
@@ -417,6 +437,197 @@ export const fileCancel = () => invoke<void>("file_cancel");
 export const fileHistory = () => invoke<FileHistoryItem[]>("file_history");
 export const deleteFileHistoryItem = (id: number) => invoke<void>("delete_file_history_item", { id });
 export const clearFileHistory = () => invoke<void>("clear_file_history");
+
+/** Kotib's meetings. `you` is the microphone, `them` what the computer plays. */
+export interface MeetingTurn {
+  side: "you" | "them";
+  startMs: number;
+  text: string;
+  /** Which of the others it was, from 1, when they could be told apart by voice. */
+  person?: number | null;
+}
+
+/** One of the others, as the person named them. */
+export interface MeetingPerson {
+  person: number;
+  name: string;
+}
+
+export interface MeetingRow {
+  id: number;
+  title: string;
+  startedAt: number;
+  /** Null while it is being recorded. */
+  endedAt: number | null;
+  preview: string;
+}
+
+/** A run of an excerpt: a found word, or what stands between them. */
+export interface ExcerptPart {
+  text: string;
+  found: boolean;
+}
+
+export interface MeetingFound {
+  id: number;
+  title: ExcerptPart[];
+  startedAt: number;
+  endedAt: number | null;
+  /** The tab the words are on; null when only the title has them. */
+  foundIn: "notes" | "summary" | "text" | "ask" | null;
+  excerpt: ExcerptPart[];
+  /** When it was said, for what was said. */
+  startMs: number | null;
+}
+
+/** Something said, and when in the meeting. */
+export interface SummaryPoint {
+  text: string;
+  startMs: number;
+}
+
+/** Kinds of meeting: each has its own headings in a summary. */
+export const MEETING_TEMPLATES = ["general", "oneOnOne", "standUp", "sales", "interview", "lecture"] as const;
+export type MeetingTemplate = (typeof MEETING_TEMPLATES)[number];
+/** What can be written from a meeting with one press. */
+export const MEETING_COMMANDS = ["followUp", "teamUpdate", "todos", "brief", "outline"] as const;
+export type MeetingCommand = (typeof MEETING_COMMANDS)[number];
+
+export interface MeetingSummary {
+  title: string;
+  tldr: string;
+  topics: { title: string; points: SummaryPoint[] }[];
+  decisions: SummaryPoint[];
+  nextSteps: { action: string; owner: string | null; due: string | null; startMs: number }[];
+  openQuestions: SummaryPoint[];
+  template?: MeetingTemplate;
+  /** Only how it ended: the whole one is being written, or did not come. */
+  draft?: boolean;
+}
+
+/** Without a question and a command it was asked what was missed. */
+export interface MeetingAnswer {
+  question: string;
+  command?: MeetingCommand | null;
+  answer: string;
+  /** When what it rests on was said. */
+  moments: number[];
+}
+
+export interface Meeting {
+  id: number;
+  title: string;
+  notes: string;
+  startedAt: number;
+  endedAt: number | null;
+  turns: MeetingTurn[];
+  /** Only those who were given a name. */
+  people: MeetingPerson[];
+  /** Names of those invited, from the calendar. */
+  guests: string[];
+  summary: MeetingSummary | null;
+  /** Oldest first. */
+  answers: MeetingAnswer[];
+}
+
+export interface MeetingState {
+  /** False in builds without Kotib: the page is not shown. */
+  available: boolean;
+  recording: number | null;
+  /** Stopped, its last sentences still being worked out. */
+  finishing: number | null;
+  micProblem: string | null;
+  onlyMic: boolean;
+  /** A summary is being written for these. */
+  summarizing: number[];
+  /** And a name for these. */
+  naming: number[];
+}
+
+export interface MeetingSaid {
+  id: number;
+  turn: MeetingTurn;
+}
+
+export const MEETING_SAID = "meeting-said";
+export const MEETINGS_CHANGED = "meetings-changed";
+
+export const meetingState = () => invoke<MeetingState>("meeting_state");
+/** Fails with "unavailable", "busy", "no_sound" or "storage". */
+export const meetingStart = () => invoke<number>("meeting_start");
+export const meetingStop = () => invoke<void>("meeting_stop");
+export const meetings = () => invoke<MeetingRow[]>("meetings");
+/** The meetings with all these words in them, however they are spelled. */
+export const meetingsFind = (typed: string) => invoke<MeetingFound[]>("meetings_find", { typed });
+export const meeting = (id: number) => invoke<Meeting | null>("meeting", { id });
+export const meetingSetTitle = (id: number, title: string) => invoke<void>("meeting_set_title", { id, title });
+export const meetingSetNotes = (id: number, notes: string) => invoke<void>("meeting_set_notes", { id, notes });
+/** An empty name takes the name away. */
+export const meetingPersonName = (id: number, person: number, name: string) => invoke<void>("meeting_person_name", { id, person, name });
+/** Two numbers were one person: all that `from` said becomes `into`'s, who keeps their own name. */
+export const meetingPeopleMerge = (id: number, from: number, into: number) => invoke<void>("meeting_people_merge", { id, from, into });
+/** What the small card in the corner of the screen says. */
+export interface CallCard {
+  /** `soon` comes a minute before a meeting in the calendar. */
+  kind: "began" | "over" | "soon";
+  /** The app the call is in. */
+  app: string | null;
+  /** The meeting's name in the calendar. */
+  title: string | null;
+  /** The calendar has a link to the meeting. */
+  canJoin: boolean;
+}
+export const callCard = () => invoke<CallCard | null>("call_card");
+/** Fails as `meetingStart` does. For what is `soon`, opens its link. */
+export const callCardAccept = () => invoke<void>("call_card_accept");
+export const callCardClose = () => invoke<void>("call_card_close");
+/** The meeting the card asked to open, once. */
+export const takeOpenedMeeting = () => invoke<number | null>("take_opened_meeting");
+
+/** `MEETINGS_CHANGED` comes when a draft can be read. Fails with "plan", "quota", "limit", "offline", "signed_out", "not_ready" or "failed". */
+export const meetingSummarize = (id: number, template: MeetingTemplate) => invoke<void>("meeting_summarize", { id, template });
+/** For a meeting without a name. Fails as `meetingSummarize` does. */
+export const meetingName = (id: number) => invoke<void>("meeting_name", { id });
+/** Also while the meeting goes on. A command takes the question's place; without either: what was missed. Fails as `meetingSummarize` does. */
+export const meetingAsk = (id: number, question: string, command: MeetingCommand | null = null) => invoke<void>("meeting_ask", { id, question, command });
+export const meetingDelete = (id: number) => invoke<void>("meeting_delete", { id });
+
+/** A calendar connected by its secret link. The link itself never comes back from the app. */
+export interface CalendarLink {
+  id: number;
+  name: string;
+  host: string;
+  problem: null | "offline" | "gone" | "not_calendar";
+}
+
+export interface CalendarEvent {
+  id: string;
+  /** Empty when the calendar has none. */
+  title: string;
+  startAt: number;
+  endAt: number;
+  canJoin: boolean;
+  guests: string[];
+}
+
+export interface CalendarState {
+  links: CalendarLink[];
+  /** From those going on now to the end of the seventh day, the soonest first. */
+  events: CalendarEvent[];
+  reading: boolean;
+}
+
+export const CALENDAR_CHANGED = "calendar-changed";
+/** How many calendars can be connected at once. */
+export const MAX_CALENDARS = 5;
+
+export const calendarState = () => invoke<CalendarState>("calendar_state");
+/** Fails with "bad_link", "offline", "gone", "not_calendar", "full", "known" or "failed". */
+export const calendarAdd = (link: string) => invoke<void>("calendar_add", { link });
+export const calendarRemove = (id: number) => invoke<void>("calendar_remove", { id });
+/** Opens the meeting's link in the browser. */
+export const calendarJoin = (id: string) => invoke<void>("calendar_join", { id });
+
 /** Said by the app when a file opened with Yozma ("Open with", a double click) is waiting. */
 export const FILE_OPENED = "file-opened";
 /** The path of that file, once: taking it clears it. Null when none is waiting. */

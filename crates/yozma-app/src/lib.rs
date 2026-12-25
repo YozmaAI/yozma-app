@@ -2,18 +2,25 @@
 //! runner both start this, so everything here can be exercised without a WebView.
 
 mod account;
+mod calendar;
+mod calls;
 mod crash;
 mod deeplink;
 mod desktop;
+pub mod find;
 mod learn;
 mod logger;
+mod meetings;
 mod setup;
+pub mod talks;
+#[cfg(feature = "local-stt")]
+mod voices;
 
 use desktop::{HubOpener, WinDesktop};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use yozma_audio::{MicChoice, MicSource, WavSource};
 use yozma_bar::Bar;
@@ -25,17 +32,22 @@ use yozma_core::ports::{AudioSource, Notice, PlanLimits, Rewriter, SessionStore,
 use yozma_core::transforms::digit_mask;
 
 pub use account::{CloudLink, CredentialChoice, OPEN_HUB_LINK, text_key};
+pub use calendar::{CalendarNews, CalendarProblem, CalendarRow, CalendarState, Calendars, REMIND_SETTING};
+pub use calls::CallNews;
 pub use deeplink::forward_deep_link;
+pub use find::{FoundIn, MeetingFound};
+pub use meetings::{MeetingError, MeetingNews, MeetingState, Meetings};
 pub use setup::MicTest;
-pub use yozma_audio::input_device_names;
+pub use yozma_audio::{MicPermission, input_device_names, mic_permission};
 pub use yozma_cloud::history::{HistorySync, HistorySyncError, TurnedOn};
 pub use yozma_cloud::{Account, CloudError, ErrorKind, LoginCheck, LoginProblem, Provider, Referral};
 pub use yozma_core::ports::BarAction;
-pub use yozma_store::LearnedWord;
 use yozma_store::Store;
+pub use yozma_store::{LearnedWord, Meeting, MeetingPerson, MeetingRow, MeetingSide, MeetingTurn};
 use yozma_stt::{
     EnvFile, GeminiFile, GeminiLive, LiveConfig, LocalKeyFile, LocalKeyTokens, MissingKey, TokenPool, find_env_file, network_runtime,
 };
+pub use yozma_text::ExcerptPart;
 use yozma_win::clipboard::wait_for_pending_restore;
 use yozma_win::gesture::GestureAction;
 pub use yozma_win::hook::Hotkey as DictationKey;
@@ -197,12 +209,72 @@ struct Speech {
 }
 
 /// The routes themselves live in yozma-cloud, shared with the phone.
-fn backend_speech(url: &str, config: &AppConfig, limits: &Arc<PlanLimits>, runtime: &tokio::runtime::Handle) -> Result<Speech, CloudError> {
+fn backend_speech(
+    url: &str,
+    config: &AppConfig,
+    limits: &Arc<PlanLimits>,
+    device: Option<Device>,
+    runtime: &tokio::runtime::Handle,
+) -> Result<Speech, CloudError> {
     let cloud_config = CloudConfig { base_url: url.to_string(), app_version: APP_VERSION.to_string() };
     let cloud = Cloud::new(cloud_config, account::credential_store(config.credentials))?;
     let routes = yozma_cloud::backend_routes(&cloud, limits, runtime);
-    let (primary, russian) = on_device_first(&cloud, limits, routes.primary, routes.russian);
+    let (primary, russian) = on_device_first(&cloud, limits, device, routes.primary, routes.russian);
     Ok(Speech { primary, russian: Some(russian), fallback: Some(routes.fallback), backend: Some((cloud, routes.tokens)) })
+}
+
+/// Speech to text on this computer, one for dictation and meetings alike: the model is large.
+#[cfg(feature = "local-stt")]
+type Device = Arc<yozma_local::TinyAsr>;
+/// Never there without it.
+#[cfg(not(feature = "local-stt"))]
+type Device = NoDevice;
+#[cfg(not(feature = "local-stt"))]
+#[derive(Clone)]
+enum NoDevice {}
+
+#[cfg(feature = "local-stt")]
+fn device_speech() -> Option<Device> {
+    let source = yozma_local::ModelSource::find();
+    if source.is_none() {
+        log::error!("local-stt: no tinyasr model found, speech stays with the backend");
+    }
+    source.map(|source| Arc::new(yozma_local::TinyAsr::new(source)))
+}
+
+#[cfg(not(feature = "local-stt"))]
+fn device_speech() -> Option<Device> {
+    None
+}
+
+#[cfg(not(feature = "local-stt"))]
+mod voices {
+    /// Nobody is told apart in a build that writes no meetings down.
+    pub(crate) enum Voices {}
+    impl Voices {
+        pub(crate) fn start() -> Option<Self> {
+            None
+        }
+        pub(crate) fn hear(&self, _chunk: &[i16]) {
+            match *self {}
+        }
+        pub(crate) fn whose(self, _said: &[(u64, f32, f32)]) -> Vec<(u64, u32)> {
+            match self {}
+        }
+    }
+}
+
+/// Hears a meeting's sentences in the language the person dictates in.
+#[cfg(feature = "local-stt")]
+fn hear_with(device: Device, language_hints: Vec<String>) -> meetings::Hear {
+    let request = yozma_core::ports::SttRequest { language_hints, ..Default::default() };
+    let voice = yozma_local::Voice::of(&request).unwrap_or(yozma_local::Voice::Uzbek);
+    Box::new(move |audio, within| device.hear(voice, audio, within))
+}
+
+#[cfg(not(feature = "local-stt"))]
+fn hear_with(device: Device, _language_hints: Vec<String>) -> meetings::Hear {
+    match device {}
 }
 
 /// Test builds only (`local-stt`): a signed-in account dictates on this computer (tinyasr), in
@@ -211,15 +283,12 @@ fn backend_speech(url: &str, config: &AppConfig, limits: &Arc<PlanLimits>, runti
 fn on_device_first(
     cloud: &Arc<Cloud>,
     limits: &Arc<PlanLimits>,
+    device: Option<Device>,
     uzbek: Arc<dyn SttProvider>,
     russian: Arc<dyn SttProvider>,
 ) -> (Arc<dyn SttProvider>, Arc<dyn SttProvider>) {
-    use yozma_local::{Gate, LocalFirst, ModelSource, TinyAsr, Voice};
-    let Some(source) = ModelSource::find() else {
-        log::error!("local-stt: no tinyasr model found, speech stays with the backend");
-        return (uzbek, russian);
-    };
-    let local = Arc::new(TinyAsr::new(source));
+    use yozma_local::{Gate, LocalFirst, Voice};
+    let Some(local) = device else { return (uzbek, russian) };
     limits.set_device_model(true);
     let signed_in = cloud.clone();
     let plan = limits.clone();
@@ -235,6 +304,7 @@ fn on_device_first(
 fn on_device_first(
     _cloud: &Arc<Cloud>,
     _limits: &Arc<PlanLimits>,
+    _device: Option<Device>,
     uzbek: Arc<dyn SttProvider>,
     russian: Arc<dyn SttProvider>,
 ) -> (Arc<dyn SttProvider>, Arc<dyn SttProvider>) {
@@ -252,10 +322,10 @@ fn no_speech(runtime: &tokio::runtime::Handle) -> Speech {
     }
 }
 
-fn speech_providers(config: &AppConfig, limits: &Arc<PlanLimits>, runtime: &tokio::runtime::Handle) -> Speech {
+fn speech_providers(config: &AppConfig, limits: &Arc<PlanLimits>, device: Option<Device>, runtime: &tokio::runtime::Handle) -> Speech {
     match &config.stt {
         SttChoice::Fake(text) => Speech { primary: Arc::new(FakeStt::text(text)), russian: None, fallback: None, backend: None },
-        SttChoice::Backend { url } => backend_speech(url, config, limits, runtime).unwrap_or_else(|error| {
+        SttChoice::Backend { url } => backend_speech(url, config, limits, device, runtime).unwrap_or_else(|error| {
             log::error!("the backend address is not usable: {error}");
             no_speech(runtime)
         }),
@@ -300,6 +370,33 @@ pub fn probe_cloud_link(url: &str, data_dir: &Path, credentials: CredentialChoic
 type LibraryListener = Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>>;
 
 /// Everything that runs while the app is up. Dropping it shuts down cleanly.
+/// The setting for summing up every meeting as it ends. Off until the person turns it on: the text of
+/// a meeting leaves the computer only when they want it to.
+pub const SUMMARY_SETTING: &str = "kotib_summary";
+
+/// Whether a meeting without a name gets one as it ends. On unless turned off.
+pub const TITLE_SETTING: &str = "kotib_title";
+
+/// A summary or a name being written, until dropped.
+struct Writing<'a>(&'a Mutex<Vec<i64>>, i64);
+
+impl<'a> Writing<'a> {
+    fn begin(all: &'a Mutex<Vec<i64>>, id: i64) -> Option<Self> {
+        let mut now = all.lock().unwrap();
+        if now.contains(&id) {
+            return None;
+        }
+        now.push(id);
+        Some(Self(all, id))
+    }
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().retain(|id| *id != self.1);
+    }
+}
+
 pub struct App {
     sender: Sender<EngineEvent>,
     store: Store,
@@ -307,6 +404,12 @@ pub struct App {
     engine: Option<JoinHandle<()>>,
     hook_control: Arc<HookControl>,
     mic_test: MicTest,
+    meetings: Meetings,
+    calendars: Calendars,
+    /// The meetings a summary is being written for.
+    writing: Mutex<Vec<i64>>,
+    /// The meetings a name is being thought of for.
+    naming: Mutex<Vec<i64>>,
     mic_choice: MicChoice,
     open_hub: HubOpener,
     /// Told when the account brought words, snippets, notes, transforms or settings.
@@ -314,6 +417,7 @@ pub struct App {
     /// Told when a fix in a field taught the dictionary a word.
     word_learned: learn::LearnedListener,
     wants_plans: Arc<AtomicBool>,
+    first_try: Arc<AtomicBool>,
     _hook: KeyboardHook,
     _runtime: tokio::runtime::Runtime,
     _instance: SingleInstance,
@@ -365,7 +469,8 @@ impl App {
         let runtime = network_runtime();
         crash::send_waiting(&config.data_dir, runtime.handle());
         let limits = Arc::new(PlanLimits::default());
-        let speech = speech_providers(&config, &limits, runtime.handle());
+        let device = device_speech();
+        let speech = speech_providers(&config, &limits, device.clone(), runtime.handle());
         let rewriter = speech
             .backend
             .as_ref()
@@ -399,6 +504,8 @@ impl App {
         let open_hub = HubOpener::default();
         let word_learned = learn::LearnedListener::default();
         let wants_plans = Arc::new(AtomicBool::new(false));
+        let first_try = Arc::new(AtomicBool::new(false));
+        let mic_test = MicTest::new(mic_choice.clone());
         let donor = cloud.as_ref().map(CloudLink::donor);
         let deps = Deps {
             limits,
@@ -412,8 +519,9 @@ impl App {
                 open_hub.clone(),
                 wants_plans.clone(),
                 learn::Learner::new(store.clone(), sender.clone(), donor.clone(), word_learned.clone()),
+                first_try.clone(),
             )),
-            bar: Box::new(bar),
+            bar: Box::new(mic_test.metered(bar)),
             store: Box::new(AnnouncingStore { store: store.clone(), engine: sender.clone(), donor }),
         };
         let engine = Engine::new(deps, events, sender.clone());
@@ -421,18 +529,25 @@ impl App {
             std::thread::Builder::new().name("yozma-engine".into()).spawn(move || engine.run()).expect("spawning the engine thread");
 
         log::info!("started");
+        let calendars = Calendars::new(store.clone(), runtime.handle().clone());
+        let meetings = Meetings::new(device, store.clone(), mic_choice.clone(), calendars.clone());
         Ok(Self {
             sender,
             store,
             cloud,
             engine: Some(thread),
             hook_control: hook.control(),
-            mic_test: MicTest::new(mic_choice.clone()),
+            mic_test,
+            meetings,
+            calendars,
+            writing: Mutex::default(),
+            naming: Mutex::default(),
             mic_choice,
             open_hub,
             library_pulled,
             word_learned,
             wants_plans,
+            first_try,
             _hook: hook,
             _runtime: runtime,
             _instance: instance,
@@ -449,6 +564,109 @@ impl App {
 
     pub fn mic_test(&self) -> &MicTest {
         &self.mic_test
+    }
+
+    /// Kotib, the meeting notetaker.
+    pub fn meetings(&self) -> &Meetings {
+        &self.meetings
+    }
+
+    /// The calendars Kotib reads.
+    pub fn calendars(&self) -> &Calendars {
+        &self.calendars
+    }
+
+    /// Asks for a meeting's summary, keeps it, and puts right the words it found misheard. Whenever
+    /// there is something new to read, or the asking begins, `news` is called. Fails with plan,
+    /// quota, limit, offline, signed_out, not_ready or failed. Already being written, it is not
+    /// asked for twice.
+    pub async fn summarize_meeting(
+        &self,
+        id: i64,
+        template: &str,
+        locale: yozma_core::Locale,
+        news: impl Fn(),
+    ) -> Result<(), &'static str> {
+        let link = self.signed_in()?;
+        let Some(_writing) = Writing::begin(&self.writing, id) else { return Ok(()) };
+        news();
+        talks::summarize(&self.store, link, id, template, locale, news).await
+    }
+
+    /// The same for a meeting that has just ended, if the person wants every one summed up. What was
+    /// said is sent only when the plan has summaries and enough was said.
+    pub async fn summarize_finished(&self, id: i64, locale: yozma_core::Locale, news: impl Fn()) {
+        if !self.store.hub_setting(SUMMARY_SETTING).is_ok_and(|value| value.as_deref() == Some("on")) {
+            return;
+        }
+        let worth = self.store.meeting(id).ok().flatten().is_some_and(|meeting| talks::worth_summing(&meeting));
+        if worth
+            && self.has_kotib().await
+            && let Err(code) = self.summarize_meeting(id, "general", locale, news).await
+        {
+            log::info!("meeting: not summed up by itself: {code}");
+        }
+    }
+
+    /// Everything Kotib keeps on this computer for whoever is signed in. One being recorded ends.
+    pub fn forget_meetings(&self) -> Result<(), yozma_store::StoreError> {
+        self.meetings.stop();
+        self.store.delete_meetings()?;
+        self.calendars.remove_all()
+    }
+
+    /// Asks for a name for a meeting that has none and keeps it. Fails as `summarize_meeting` does.
+    pub async fn name_meeting(&self, id: i64, locale: yozma_core::Locale, news: impl Fn()) -> Result<(), &'static str> {
+        let link = self.signed_in()?;
+        let Some(_naming) = Writing::begin(&self.naming, id) else { return Ok(()) };
+        news();
+        talks::name(&self.store, link, id, locale).await
+    }
+
+    /// The same for a meeting that has just ended, unless the person turned that off.
+    pub async fn name_finished(&self, id: i64, locale: yozma_core::Locale, news: impl Fn()) {
+        if self.store.hub_setting(TITLE_SETTING).is_ok_and(|value| value.as_deref() == Some("off")) {
+            return;
+        }
+        let worth = self.store.meeting(id).ok().flatten().is_some_and(|meeting| talks::worth_naming(&meeting));
+        if worth
+            && self.has_kotib().await
+            && let Err(code) = self.name_meeting(id, locale, news).await
+        {
+            log::info!("meeting: not named by itself: {code}");
+        }
+    }
+
+    /// Whether the plan of whoever is signed in has summaries. Asked before any text is sent unasked.
+    async fn has_kotib(&self) -> bool {
+        let Ok(link) = self.signed_in() else { return false };
+        link.account().await.is_ok_and(|account| account.entitlements.is_some_and(|plan| plan.features.kotib))
+    }
+
+    /// The meetings a name is being thought of for.
+    pub fn being_named(&self) -> Vec<i64> {
+        self.naming.lock().unwrap().clone()
+    }
+
+    /// The meetings a summary is being written for.
+    pub fn being_summarized(&self) -> Vec<i64> {
+        self.writing.lock().unwrap().clone()
+    }
+
+    /// Asks about a meeting, which may still be going on, and keeps the answer with it. A `command`
+    /// takes the question's place; without either: what was missed. Fails as `summarize_meeting` does.
+    pub async fn ask_meeting(
+        &self,
+        id: i64,
+        question: &str,
+        command: Option<String>,
+        locale: yozma_core::Locale,
+    ) -> Result<(), &'static str> {
+        talks::ask(&self.store, self.signed_in()?, id, question, command, locale).await
+    }
+
+    fn signed_in(&self) -> Result<&CloudLink, &'static str> {
+        self.cloud.as_ref().filter(|link| link.is_signed_in()).ok_or("signed_out")
     }
 
     /// From the next time the microphone opens.
@@ -469,6 +687,12 @@ impl App {
     /// For the Hub's "Yozma learned" note, with its Undo (`Store::unlearn`).
     pub fn on_word_learned(&self, listener: impl Fn(&[LearnedWord]) + Send + Sync + 'static) {
         *self.word_learned.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    /// While the setup's page waits for the first sentence, it shows the text in its field itself
+    /// wherever typing it there is not allowed.
+    pub fn set_first_try(&self, on: bool) {
+        self.first_try.store(on, Ordering::SeqCst);
     }
 
     /// Whether the bar asked for the plans since the Hub last looked. Asking clears it.
@@ -641,6 +865,7 @@ impl SessionStore for AnnouncingStore {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.meetings.close();
         let _ = self.sender.send(EngineEvent::Shutdown);
         if let Some(engine) = self.engine.take() {
             let _ = engine.join();

@@ -56,9 +56,43 @@ pub fn privacy_block() -> Option<ErrorCode> {
     None
 }
 
-#[cfg(not(windows))]
+/// macOS opens the microphone either way and gives zeros without the permission, so it has to be
+/// looked at: nothing that happens later tells it from a broken microphone.
+#[cfg(target_os = "macos")]
+pub fn privacy_block() -> Option<ErrorCode> {
+    (mic_permission() != MicPermission::Given).then_some(ErrorCode::MicDeniedGlobal)
+}
+
+/// What the system says about Yozma and the microphone, for a window that explains it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicPermission {
+    /// The question was never shown, or is on the screen now.
+    NotAsked,
+    /// Refused, or not allowed on this computer at all.
+    Blocked,
+    Given,
+}
+
+/// Only a Mac asks. Windows has a switch, which `privacy_block` reads.
+pub fn mic_permission() -> MicPermission {
+    #[cfg(target_os = "macos")]
+    return crate::mac_permission::permission();
+    #[cfg(not(target_os = "macos"))]
+    MicPermission::Given
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn privacy_block() -> Option<ErrorCode> {
     None
+}
+
+/// macOS asks the person once, and only when told to. Done as the first dictation starts, or the
+/// microphone test in the setup: then it is clear what it is for. Waits for the answer.
+fn ask_if_never_asked() {
+    #[cfg(target_os = "macos")]
+    if mic_permission() == MicPermission::NotAsked {
+        crate::mac_permission::ask();
+    }
 }
 
 fn code_for_open_error(kind: ErrorKind) -> ErrorCode {
@@ -399,8 +433,15 @@ impl Prepared {
             return Err(code);
         }
         let device = pick_device(target).ok_or(ErrorCode::MicNotFound)?;
-        let name = device_name(&device).unwrap_or_default();
-        let supported = input_config(&device)?;
+        Self::open(target, &device).or_else(|code| {
+            log::info!("mic: {}, trying the device itself", code.as_str());
+            Self::open(target, &crate::exactly(device))
+        })
+    }
+
+    fn open(target: &str, device: &cpal::Device) -> Result<Self, ErrorCode> {
+        let name = device_name(device).unwrap_or_default();
+        let supported = input_config(device)?;
         let format = supported.sample_format();
         let (channels, rate) = (usize::from(supported.channels()), supported.sample_rate());
         let slot: Slot = Arc::default();
@@ -408,18 +449,18 @@ impl Prepared {
         let config: cpal::StreamConfig = supported.into();
         let (to, gone) = (slot.clone(), dead.clone());
         let stream = match format {
-            SampleFormat::I8 => build_stream::<i8>(&device, config, to, gone),
-            SampleFormat::I16 => build_stream::<i16>(&device, config, to, gone),
-            SampleFormat::I24 => build_stream::<I24>(&device, config, to, gone),
-            SampleFormat::I32 => build_stream::<i32>(&device, config, to, gone),
-            SampleFormat::I64 => build_stream::<i64>(&device, config, to, gone),
-            SampleFormat::U8 => build_stream::<u8>(&device, config, to, gone),
-            SampleFormat::U16 => build_stream::<u16>(&device, config, to, gone),
-            SampleFormat::U24 => build_stream::<U24>(&device, config, to, gone),
-            SampleFormat::U32 => build_stream::<u32>(&device, config, to, gone),
-            SampleFormat::U64 => build_stream::<u64>(&device, config, to, gone),
-            SampleFormat::F32 => build_stream::<f32>(&device, config, to, gone),
-            SampleFormat::F64 => build_stream::<f64>(&device, config, to, gone),
+            SampleFormat::I8 => build_stream::<i8>(device, config, to, gone),
+            SampleFormat::I16 => build_stream::<i16>(device, config, to, gone),
+            SampleFormat::I24 => build_stream::<I24>(device, config, to, gone),
+            SampleFormat::I32 => build_stream::<i32>(device, config, to, gone),
+            SampleFormat::I64 => build_stream::<i64>(device, config, to, gone),
+            SampleFormat::U8 => build_stream::<u8>(device, config, to, gone),
+            SampleFormat::U16 => build_stream::<u16>(device, config, to, gone),
+            SampleFormat::U24 => build_stream::<U24>(device, config, to, gone),
+            SampleFormat::U32 => build_stream::<u32>(device, config, to, gone),
+            SampleFormat::U64 => build_stream::<u64>(device, config, to, gone),
+            SampleFormat::F32 => build_stream::<f32>(device, config, to, gone),
+            SampleFormat::F64 => build_stream::<f64>(device, config, to, gone),
             other => {
                 log::warn!("mic sample format {other:?} is not handled");
                 return Err(ErrorCode::MicBusy);
@@ -693,7 +734,9 @@ impl Worker {
         if self.session.is_some() {
             self.stop();
         }
+        ask_if_never_asked();
         if let Some(code) = privacy_block() {
+            log::warn!("mic: not opened: {}", code.as_str());
             // A stream built before the switch was turned off must not be used to get round it.
             self.prepared = None;
             events(AudioEvent::Failed(code));

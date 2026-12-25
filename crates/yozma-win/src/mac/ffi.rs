@@ -58,10 +58,12 @@ unsafe extern "C" {
         refcon: *mut c_void,
     ) -> CFMachPortRef;
     pub fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    pub fn CGEventTapIsEnabled(tap: CFMachPortRef) -> bool;
     pub fn CGEventGetFlags(event: CGEventRef) -> u64;
     pub fn CGEventSetFlags(event: CGEventRef, flags: u64);
     pub fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     pub fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
+    pub fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     pub fn CGEventSourceCreate(state: i32) -> CGEventSourceRef;
     pub fn CGEventCreateKeyboardEvent(source: CGEventSourceRef, key: u16, down: bool) -> CGEventRef;
     pub fn CGEventKeyboardSetUnicodeString(event: CGEventRef, length: usize, text: *const u16);
@@ -76,6 +78,8 @@ unsafe extern "C" {
     pub fn CFMachPortCreateRunLoopSource(allocator: CFTypeRef, port: CFMachPortRef, order: isize) -> CFRunLoopSourceRef;
     pub fn CFRunLoopGetCurrent() -> CFRunLoopRef;
     pub fn CFRunLoopAddSource(run_loop: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFTypeRef);
+    pub fn CFRunLoopRemoveSource(run_loop: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFTypeRef);
+    pub fn CFMachPortInvalidate(port: CFMachPortRef);
     pub fn CFRunLoopRunInMode(mode: CFTypeRef, seconds: f64, return_after_source: bool) -> i32;
     pub fn CFRelease(object: CFTypeRef);
     pub fn CFStringCreateWithCString(allocator: CFTypeRef, text: *const c_char, encoding: u32) -> CFTypeRef;
@@ -96,11 +100,13 @@ unsafe extern "C" {
     pub static kCFTypeDictionaryKeyCallBacks: c_void;
     pub static kCFTypeDictionaryValueCallBacks: c_void;
     pub static kCFBooleanTrue: CFTypeRef;
+    pub static kCFBooleanFalse: CFTypeRef;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     pub static kAXTrustedCheckOptionPrompt: CFTypeRef;
+    pub fn AXIsProcessTrusted() -> bool;
     pub fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> bool;
     pub fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     pub fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFTypeRef, value: *mut CFTypeRef) -> i32;
@@ -158,16 +164,34 @@ pub fn read_long_cf_string(text: CFTypeRef, max_chars: isize) -> Option<String> 
     done.then(|| unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())
 }
 
-/// Asks macOS for permission to watch and send keys. The first time, it shows its own dialog.
+/// Whether macOS lets Yozma watch and send keys now. Asks nobody.
+pub fn is_accessible() -> bool {
+    unsafe { AXIsProcessTrusted() }
+}
+
+/// Whether that holds for every app and not only for some chosen in the settings. For macOS 27.3 and
+/// newer; an older one knows nothing of the question and answers as `is_accessible` does.
+pub fn controls_every_app() -> bool {
+    // The constants for these came with the 27.3 SDK; their values are what macOS reads.
+    let (option, every_app) = (CfString::new("AXTrustedCheckOptionTargetBundleIdentifier"), CfString::new("*"));
+    // Without a word on the prompt, macOS 15 and 26 crash the app that has no permission.
+    unsafe { is_trusted_with([option.0, kAXTrustedCheckOptionPrompt], [every_app.0, kCFBooleanFalse]) }
+}
+
+/// Asks macOS for permission to watch and send keys: it shows its own dialog when it has no answer yet.
 pub fn ask_for_accessibility() -> bool {
+    unsafe { is_trusted_with([kAXTrustedCheckOptionPrompt], [kCFBooleanTrue]) }
+}
+
+/// # Safety
+/// The options and their values have to be live CoreFoundation objects of the kinds macOS expects.
+unsafe fn is_trusted_with<const N: usize>(options: [CFTypeRef; N], values: [CFTypeRef; N]) -> bool {
     unsafe {
-        let keys = [kAXTrustedCheckOptionPrompt];
-        let values = [kCFBooleanTrue];
         let options = CFDictionaryCreate(
             kCFAllocatorDefault,
-            keys.as_ptr(),
+            options.as_ptr(),
             values.as_ptr(),
-            1,
+            N as isize,
             std::ptr::from_ref(&kCFTypeDictionaryKeyCallBacks),
             std::ptr::from_ref(&kCFTypeDictionaryValueCallBacks),
         );
@@ -176,5 +200,17 @@ pub fn ask_for_accessibility() -> bool {
             CFRelease(options);
         }
         trusted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asking_about_every_app_is_safe_with_and_without_the_permission() {
+        if !is_accessible() {
+            assert!(!controls_every_app());
+        }
     }
 }

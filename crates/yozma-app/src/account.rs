@@ -15,7 +15,9 @@ use yozma_stt::TokenPool;
 use yozma_win::credentials::Credential;
 use yozma_win::system::open_uri;
 
-const CREDENTIAL_TARGET: &str = "Yozma/refresh-token";
+/// A debug build keeps a sign-in of its own. A token spent by one copy signs the other out, and the
+/// installed app of whoever is building must not be the one that loses.
+const CREDENTIAL_TARGET: &str = if cfg!(debug_assertions) { "Yozma-debug/refresh-token" } else { "Yozma/refresh-token" };
 /// The setting the Hub writes when the setup is finished on this computer.
 pub const ONBOARDED_KEY: &str = "onboarded";
 /// Which account went through the setup here, so that only that one is told it is done.
@@ -350,6 +352,41 @@ impl CloudLink {
             })
             .await
             .expect("the transcription panicked")
+    }
+
+    /// The text of a meeting goes, a summary comes back. Nothing of either is kept on the way.
+    pub async fn summarize_meeting(
+        &self,
+        words: yozma_cloud::MeetingWords,
+        template: String,
+        draft: bool,
+    ) -> Result<yozma_cloud::MeetingSummary, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime
+            .spawn(async move { cloud.summarize_meeting(&words, &template, draft).await })
+            .await
+            .expect("the summary request panicked")
+    }
+
+    /// The same for a name.
+    pub async fn title_meeting(&self, words: yozma_cloud::MeetingWords) -> Result<String, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.title_meeting(&words).await }).await.expect("the request for a name panicked")
+    }
+
+    /// The same for a question about it.
+    pub async fn ask_meeting(
+        &self,
+        words: yozma_cloud::MeetingWords,
+        question: String,
+        command: Option<String>,
+        earlier: Vec<yozma_cloud::MeetingAnswer>,
+    ) -> Result<yozma_cloud::MeetingAnswer, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime
+            .spawn(async move { cloud.ask_meeting(&words, &question, command.as_deref(), &earlier).await })
+            .await
+            .expect("the question panicked")
     }
 
     /// One audio file or voice message to text, a part at a time. Blocks while the parts go: call

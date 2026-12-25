@@ -108,6 +108,7 @@ pub fn start(handle: AppHandle, installed: bool) {
             if ready
                 && quiet_since.elapsed() >= QUIET_BEFORE_INSTALL
                 && handle.get_webview_window(crate::HUB_LABEL).is_none()
+                && !writing_a_meeting(&handle)
                 && let Err(error) = install(&handle)
             {
                 log::warn!("could not install the update: {error}");
@@ -118,4 +119,10 @@ pub fn start(handle: AppHandle, installed: bool) {
     if let Err(error) = started {
         log::warn!("could not start checking for updates: {error}");
     }
+}
+
+/// An update starts Yozma again, and a call cannot be recorded twice.
+fn writing_a_meeting(handle: &AppHandle) -> bool {
+    let state = handle.state::<App>().meetings().state();
+    state.recording.is_some() || state.finishing.is_some()
 }

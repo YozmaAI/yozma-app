@@ -45,7 +45,7 @@ Qurilmadagi nutq modeli bilan yig'ish uchun tinyasr modellarini (`uz.tzf`, `en-r
 YOZMA_TINYASR_DIR=/yol/modellar cargo build -p yozma-desktop --features local-stt
 ```
 
-Debug build shu kompyuterdagi serverga (`http://127.0.0.1:8787`), release build `api.yozma.app` ga ulanadi. Yig'ishda berilgan `YOZMA_API_URL` ikkalasining o'rnini bosadi.
+Debug build shu kompyuterdagi serverga (`http://127.0.0.1:8787`), release build `api.yozma.app` ga ulanadi. Yig'ishda berilgan `YOZMA_API_URL` ikkalasining o'rnini bosadi. Debug nusxaning akkauntga kirishi o'rnatilgan Yozma'nikidan alohida saqlanadi. `YOZMA_SIGN_IN=ism` uni soxta rejimdagi lokal serverga brauzersiz kiritadi.
 
 Android: `apps/android/build.ps1` (Android SDK, JDK 21 va `cargo-ndk` kerak).
 

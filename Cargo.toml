@@ -12,3 +12,20 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# The speech model and the sound arithmetic are far too slow to try out unoptimised.
+[profile.dev.package]
+tinyasr = { opt-level = 3 }
+yozma-core = { opt-level = 2 }
+yozma-audio = { opt-level = 2 }
+sonora-aec3 = { opt-level = 3 }
+sonora-common-audio = { opt-level = 3 }
+sonora-fft = { opt-level = 3 }
+sonora-simd = { opt-level = 3 }
+yozma-voices = { opt-level = 3 }
+rten = { opt-level = 3 }
+rten-base = { opt-level = 3 }
+rten-gemm = { opt-level = 3 }
+rten-simd = { opt-level = 3 }
+rten-tensor = { opt-level = 3 }
+rten-vecmath = { opt-level = 3 }

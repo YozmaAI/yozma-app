@@ -496,8 +496,10 @@ fn join_first_account(transaction: &Transaction, account: &str) -> rusqlite::Res
     transaction.execute("UPDATE setting_sync SET dirty = 1", [])?;
     transaction.execute("UPDATE usage_hour SET dirty = 1", [])?;
     transaction.execute("UPDATE usage_app SET dirty = 1", [])?;
-    // Dictations made before anyone signed in are this account's too.
+    // Dictations and meetings from before anyone signed in are this account's too.
     transaction.execute("UPDATE dictation_session SET account = ?1 WHERE account IS NULL", params![account])?;
+    transaction.execute("UPDATE meeting SET account = ?1 WHERE account IS NULL", params![account])?;
+    transaction.execute("UPDATE calendar_link SET account = ?1 WHERE account IS NULL", params![account])?;
     Ok(())
 }
 

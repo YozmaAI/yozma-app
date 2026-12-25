@@ -13,6 +13,7 @@ mod newalpha;
 mod normalize;
 mod profile;
 mod remind;
+mod search;
 mod seed;
 mod snippets;
 mod style;
@@ -29,10 +30,11 @@ pub use newalpha::{legacy_to_new_latin, new_to_legacy_latin};
 pub use normalize::{Normalized, Options, RussianWords, Script, normalize_transcript};
 pub use profile::{TextProfile, text_profile};
 pub use remind::{LocalTime, Repeat, SpokenTime, find_spoken_time};
+pub use search::{ExcerptPart, Query as SearchQuery};
 pub use seed::seed_entries;
 pub use snippets::{SNIPPET_THRESHOLD, Snippet, SnippetMatch, apply_snippets, find_snippet};
 pub use style::{TextStyle, apply_style};
-pub use translit::{cyrillic_to_latin, latin_to_cyrillic};
+pub use translit::{cyrillic_to_latin, latin_to_cyrillic, mend_mixed_words};
 
 /// Rewrites the first letter of each sentence. A dot counts only with a space after it, so
 /// `my.gov.uz` and `3.5` stay whole, and a word with capitals further on (`iPhone`, `USB`) stays too.

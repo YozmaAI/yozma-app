@@ -5,6 +5,7 @@
 //! The core does not depend on anything here. The WebView2 behind the Hub costs hundreds of
 //! megabytes, so it exists only while the Hub is open and is destroyed when it closes.
 
+mod call_card;
 mod updates;
 
 use serde::{Deserialize, Serialize};
@@ -18,9 +19,10 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWin
 use tauri_plugin_notification::NotificationExt;
 use updates::Updates;
 use yozma_app::{
-    Account, App, AppConfig, AudioChoice, CloudLink, DictationKey, ErrorKind, FileError, FileInput, FileProgress, FileReadError,
-    HistorySync, HistorySyncError, LoginCheck, OPEN_HUB_LINK, Provider, Referral, StartError, SttChoice, TurnedOn, forward_deep_link,
-    opened_files,
+    Account, App, AppConfig, AudioChoice, CalendarNews, CalendarProblem, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError,
+    FileInput, FileProgress, FileReadError, FoundIn, HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingFound, MeetingNews,
+    MeetingRow, MeetingTurn, MicPermission, OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError, SttChoice,
+    TITLE_SETTING, TurnedOn, find, forward_deep_link, mic_permission, opened_files,
 };
 use yozma_core::Locale;
 use yozma_core::library::NoteMeta;
@@ -52,6 +54,7 @@ struct SessionDto {
     text: Option<String>,
     has_audio: bool,
     original: Option<String>,
+    hands_free: bool,
 }
 
 #[derive(Serialize)]
@@ -76,6 +79,13 @@ struct SettingsDto {
     voice_donation: &'static str,
     /// Learning a word when someone fixes a dictation in the field right after it.
     dictionary_learning: String,
+    kotib_detect: String,
+    /// Whether a meeting in the calendar is reminded of.
+    kotib_remind: String,
+    /// Whether a meeting is summed up as soon as it ends.
+    kotib_summary: String,
+    /// Whether a meeting without a name gets one as it ends.
+    kotib_title: String,
     theme: String,
     mic_device: String,
     hotkey: String,
@@ -490,6 +500,352 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| text.to_string())
 }
 
+/// How many meetings the Kotib page lists.
+const MEETINGS_LIMIT: u32 = 500;
+/// Said to the Hub with each sentence of the meeting under way, and when one begins or ends.
+const MEETING_SAID: &str = "meeting-said";
+const MEETINGS_CHANGED: &str = "meetings-changed";
+const CALENDAR_CHANGED: &str = "calendar-changed";
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct MeetingTurnDto {
+    /// `you` or `them`.
+    side: &'static str,
+    start_ms: u64,
+    text: String,
+    /// Which of the others it was, from 1, when they could be told apart.
+    person: Option<u32>,
+}
+
+impl From<MeetingTurn> for MeetingTurnDto {
+    fn from(turn: MeetingTurn) -> Self {
+        Self { side: turn.side.as_str(), start_ms: turn.start_ms, text: turn.text, person: turn.person }
+    }
+}
+
+#[derive(Serialize, Clone)]
+struct MeetingSaidDto {
+    id: i64,
+    turn: MeetingTurnDto,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingStateDto {
+    available: bool,
+    recording: Option<i64>,
+    finishing: Option<i64>,
+    mic_problem: Option<&'static str>,
+    only_mic: bool,
+    /// A summary is being written for these.
+    summarizing: Vec<i64>,
+    /// And a name for these.
+    naming: Vec<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingRowDto {
+    id: i64,
+    title: String,
+    started_at: u64,
+    ended_at: Option<u64>,
+    preview: String,
+}
+
+#[derive(Serialize)]
+struct MeetingPersonDto {
+    person: u32,
+    name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingDto {
+    id: i64,
+    title: String,
+    notes: String,
+    started_at: u64,
+    ended_at: Option<u64>,
+    turns: Vec<MeetingTurnDto>,
+    /// Those who were given a name.
+    people: Vec<MeetingPersonDto>,
+    /// Names of those the calendar says were invited.
+    guests: Vec<String>,
+    summary: Option<serde_json::Value>,
+    answers: Vec<serde_json::Value>,
+}
+
+/// Kotib is not ready for everyone: only builds made for trying it show it.
+fn kotib_shown() -> bool {
+    cfg!(debug_assertions) || cfg!(feature = "dev-sources")
+}
+
+#[tauri::command(async)]
+fn meeting_state(app: State<'_, App>) -> MeetingStateDto {
+    let state = app.meetings().state();
+    MeetingStateDto {
+        available: state.available && kotib_shown(),
+        recording: state.recording,
+        finishing: state.finishing,
+        mic_problem: state.mic_problem.map(|code| code.as_str()),
+        only_mic: state.only_mic,
+        summarizing: app.being_summarized(),
+        naming: app.being_named(),
+    }
+}
+
+/// Fails with unavailable, busy, no_sound or storage. Opening the devices can take a second.
+#[tauri::command(async)]
+fn meeting_start(app: State<'_, App>) -> Result<i64, &'static str> {
+    if !kotib_shown() {
+        return Err(MeetingError::Unavailable.as_str());
+    }
+    app.meetings().start().map_err(MeetingError::as_str)
+}
+
+#[tauri::command(async)]
+fn meeting_stop(app: State<'_, App>) {
+    app.meetings().stop();
+}
+
+#[tauri::command(async)]
+fn meetings(app: State<'_, App>) -> Result<Vec<MeetingRowDto>, String> {
+    let rows = app.store().meetings(MEETINGS_LIMIT).map_err(describe)?;
+    let dto = |row: MeetingRow| MeetingRowDto {
+        id: row.id,
+        title: row.title,
+        started_at: row.started_at_ms,
+        ended_at: row.ended_at_ms,
+        preview: row.preview,
+    };
+    Ok(rows.into_iter().map(dto).collect())
+}
+
+#[derive(Serialize)]
+struct ExcerptPartDto {
+    text: String,
+    found: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingFoundDto {
+    id: i64,
+    title: Vec<ExcerptPartDto>,
+    started_at: u64,
+    ended_at: Option<u64>,
+    /// `notes`, `summary`, `text` or `ask`.
+    found_in: Option<&'static str>,
+    excerpt: Vec<ExcerptPartDto>,
+    start_ms: Option<u64>,
+}
+
+/// The meetings with all these words in them, however they are spelled.
+#[tauri::command(async)]
+fn meetings_find(app: State<'_, App>, typed: String) -> Result<Vec<MeetingFoundDto>, String> {
+    let parts = |parts: Vec<ExcerptPart>| parts.into_iter().map(|part| ExcerptPartDto { text: part.text, found: part.found }).collect();
+    let dto = |found: MeetingFound| MeetingFoundDto {
+        id: found.id,
+        title: parts(found.title),
+        started_at: found.started_at_ms,
+        ended_at: found.ended_at_ms,
+        found_in: found.found_in.map(FoundIn::as_str),
+        excerpt: parts(found.excerpt),
+        start_ms: found.start_ms,
+    };
+    Ok(find::find(app.store(), &typed, MEETINGS_LIMIT).map_err(describe)?.into_iter().map(dto).collect())
+}
+
+#[tauri::command(async)]
+fn meeting(app: State<'_, App>, id: i64) -> Result<Option<MeetingDto>, String> {
+    let found = app.store().meeting(id).map_err(describe)?;
+    Ok(found.map(|meeting| MeetingDto {
+        id: meeting.id,
+        title: meeting.title,
+        notes: meeting.notes,
+        started_at: meeting.started_at_ms,
+        ended_at: meeting.ended_at_ms,
+        turns: meeting.turns.into_iter().map(MeetingTurnDto::from).collect(),
+        people: meeting.people.into_iter().map(|one| MeetingPersonDto { person: one.person, name: one.name }).collect(),
+        guests: meeting.guests.and_then(|guests| serde_json::from_str(&guests).ok()).unwrap_or_default(),
+        answers: meeting.answers.iter().filter_map(|said| serde_json::from_str(said).ok()).collect(),
+        summary: meeting.summary.and_then(|summary| serde_json::from_str(&summary).ok()),
+    }))
+}
+
+#[tauri::command]
+fn meeting_set_title(app: State<'_, App>, id: i64, title: String) -> Result<(), String> {
+    app.store().set_meeting_title(id, &title).map_err(describe)
+}
+
+#[tauri::command]
+fn meeting_set_notes(app: State<'_, App>, id: i64, notes: String) -> Result<(), String> {
+    app.store().set_meeting_notes(id, &notes).map_err(describe)
+}
+
+#[derive(Serialize)]
+struct CalendarLinkDto {
+    id: i64,
+    name: String,
+    host: String,
+    /// `offline`, `gone` or `not_calendar`.
+    problem: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CalendarEventDto {
+    id: String,
+    title: String,
+    start_at: u64,
+    end_at: u64,
+    can_join: bool,
+    guests: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct CalendarStateDto {
+    links: Vec<CalendarLinkDto>,
+    events: Vec<CalendarEventDto>,
+    reading: bool,
+}
+
+/// The calendars Kotib reads, and the meetings of the week ahead in them.
+#[tauri::command(async)]
+fn calendar_state(app: State<'_, App>) -> CalendarStateDto {
+    let state = app.calendars().state();
+    let link = |row: yozma_app::CalendarRow| CalendarLinkDto {
+        id: row.id,
+        name: row.name,
+        host: row.host,
+        problem: row.problem.map(CalendarProblem::as_str),
+    };
+    CalendarStateDto {
+        links: state.links.into_iter().map(link).collect(),
+        events: state
+            .events
+            .into_iter()
+            .filter(|event| event.meeting)
+            .map(|event| CalendarEventDto {
+                can_join: event.join_url.is_some(),
+                id: event.id,
+                title: event.title,
+                start_at: event.start_ms,
+                end_at: event.end_ms,
+                guests: event.guests,
+            })
+            .collect(),
+        reading: state.reading,
+    }
+}
+
+/// Fails with bad_link, offline, gone, not_calendar, full, known or failed.
+#[tauri::command]
+async fn calendar_add(handle: AppHandle, app: State<'_, App>, link: String) -> Result<(), &'static str> {
+    app.calendars().add(&link).await.map_err(CalendarProblem::as_str)?;
+    let _ = handle.emit(CALENDAR_CHANGED, ());
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn calendar_remove(handle: AppHandle, app: State<'_, App>, id: i64) {
+    app.calendars().remove(id);
+    let _ = handle.emit(CALENDAR_CHANGED, ());
+}
+
+/// Opens the link of a meeting in the calendar, by its id there: the page never gives an address.
+#[tauri::command(async)]
+fn calendar_join(app: State<'_, App>, id: String) {
+    if let Some(url) = app.calendars().join_url(&id) {
+        yozma_win::system::open_uri(&url);
+    }
+}
+
+/// Names one of the others in everything they said. An empty name takes the name away.
+#[tauri::command(async)]
+fn meeting_person_name(handle: AppHandle, app: State<'_, App>, id: i64, person: u32, name: String) -> Result<(), String> {
+    app.store().name_meeting_person(id, person, &name).map_err(describe)?;
+    let _ = handle.emit(MEETINGS_CHANGED, ());
+    Ok(())
+}
+
+/// Two numbers were one person: all that `from` said becomes `into`'s.
+#[tauri::command(async)]
+fn meeting_people_merge(handle: AppHandle, app: State<'_, App>, id: i64, from: u32, into: u32) -> Result<(), String> {
+    app.store().merge_meeting_people(id, from, into).map_err(describe)?;
+    let _ = handle.emit(MEETINGS_CHANGED, ());
+    Ok(())
+}
+
+/// Fails with plan, quota, limit, offline, signed_out, not_ready or failed. Written in the Hub's
+/// language. `template` is the kind of meeting. The Hub reads the meeting again when a draft is
+/// there, and when the whole summary is.
+#[tauri::command]
+async fn meeting_summarize(handle: AppHandle, app: State<'_, App>, id: i64, template: String) -> Result<(), &'static str> {
+    let locale = app.store().settings().locale;
+    let changed = || {
+        let _ = handle.emit(MEETINGS_CHANGED, ());
+    };
+    let done = app.summarize_meeting(id, &template, locale, changed).await;
+    changed();
+    done
+}
+
+/// Fails as `meeting_summarize` does. For a meeting without a name; one it has is left alone.
+#[tauri::command]
+async fn meeting_name(handle: AppHandle, app: State<'_, App>, id: i64) -> Result<(), &'static str> {
+    let locale = app.store().settings().locale;
+    let changed = || {
+        let _ = handle.emit(MEETINGS_CHANGED, ());
+    };
+    let done = app.name_meeting(id, locale, changed).await;
+    changed();
+    done
+}
+
+/// A meeting has all its text: summed up at once, if the person wants that, and named.
+fn sum_up_finished(handle: &AppHandle, id: i64) {
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let app = handle.state::<App>();
+        let locale = app.store().settings().locale;
+        let changed = || {
+            let _ = handle.emit(MEETINGS_CHANGED, ());
+        };
+        // A summary brings a name with it.
+        app.summarize_finished(id, locale, changed).await;
+        app.name_finished(id, locale, changed).await;
+        changed();
+    });
+}
+
+/// The same with a question, or a command in its place, also while the meeting goes on. Without
+/// either: what was missed.
+#[tauri::command]
+async fn meeting_ask(
+    handle: AppHandle,
+    app: State<'_, App>,
+    id: i64,
+    question: String,
+    command: Option<String>,
+) -> Result<(), &'static str> {
+    let locale = app.store().settings().locale;
+    app.ask_meeting(id, &question, command, locale).await?;
+    let _ = handle.emit(MEETINGS_CHANGED, ());
+    Ok(())
+}
+
+/// One being recorded is stopped first.
+#[tauri::command(async)]
+fn meeting_delete(app: State<'_, App>, id: i64) -> Result<(), String> {
+    if app.meetings().state().recording == Some(id) {
+        app.meetings().stop();
+    }
+    app.store().delete_meeting(id).map_err(describe)
+}
+
 /// The files turned into text, newest first.
 #[tauri::command]
 fn file_history(app: State<'_, App>) -> Result<Vec<FileHistoryDto>, String> {
@@ -772,10 +1128,22 @@ async fn sign_out(app: State<'_, App>) -> Result<(), String> {
     Ok(())
 }
 
+/// With `meetings`, those kept on this computer go too, once the account is gone. Fails with
+/// "meetings" when only they could not be deleted.
 #[tauri::command]
-async fn delete_account(app: State<'_, App>) -> Result<(), String> {
+async fn delete_account(handle: AppHandle, app: State<'_, App>, meetings: bool) -> Result<(), String> {
     app.forget_last_text();
-    cloud(&app)?.delete_account().await.map_err(describe)
+    cloud(&app)?.delete_account().await.map_err(describe)?;
+    if !meetings {
+        return Ok(());
+    }
+    let forgotten = app.forget_meetings();
+    let _ = handle.emit(MEETINGS_CHANGED, ());
+    let _ = handle.emit(CALENDAR_CHANGED, ());
+    forgotten.map_err(|error| {
+        log::error!("meetings: not deleted with the account: {error}");
+        "meetings".into()
+    })
 }
 
 #[tauri::command]
@@ -796,6 +1164,7 @@ fn recent_sessions(app: State<'_, App>) -> Result<Vec<SessionDto>, String> {
             text: row.text,
             has_audio: row.has_audio,
             original: row.original,
+            hands_free: row.hands_free,
         })
         .collect())
 }
@@ -1164,6 +1533,10 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         voice_donation: if settings.donate_voice { "on" } else { "off" },
         dictionary_learning: hub_setting_or(&app, yozma_store::LEARNING_SETTING, "on"),
         theme: hub_setting_or(&app, "theme", "system"),
+        kotib_detect: hub_setting_or(&app, call_card::SETTING, "on"),
+        kotib_summary: hub_setting_or(&app, SUMMARY_SETTING, "off"),
+        kotib_title: hub_setting_or(&app, TITLE_SETTING, "on"),
+        kotib_remind: hub_setting_or(&app, REMIND_SETTING, "on"),
         mic_device: hub_setting_or(&app, "mic_device", ""),
         hotkey: hub_setting_or(&app, "hotkey", yozma_win::hook::DEFAULT_HOTKEY),
         launch_at_login: hub_setting_or(&app, "launch_at_login", "off"),
@@ -1237,6 +1610,59 @@ fn shortcut_capture_take(app: State<'_, App>) -> Option<u32> {
     app.hook().take_capture()
 }
 
+/// Which build was opened here last, see `forget_older_build`.
+const BUILD_MARK: &str = "build_mark";
+
+#[derive(Serialize)]
+struct SystemAccessDto {
+    /// Whether Yozma may type the text into other apps: `all`, `chosen` ones only, or `no`.
+    typing: &'static str,
+    /// This macOS gives that through a list of apps and the Mac's password, not one switch.
+    picker: bool,
+    mic: &'static str,
+    /// Opened from its disk image or from Downloads, where a Mac forgets what it allowed.
+    misplaced: bool,
+}
+
+/// What macOS allows Yozma. On Windows there is nothing to ask for.
+#[tauri::command(async)]
+fn system_access() -> SystemAccessDto {
+    SystemAccessDto {
+        typing: yozma_win::system::typing().as_str(),
+        picker: yozma_win::system::gives_typing_app_by_app(),
+        mic: match mic_permission() {
+            MicPermission::NotAsked => "not_asked",
+            MicPermission::Blocked => "blocked",
+            MicPermission::Given => "given",
+        },
+        misplaced: yozma_win::system::is_misplaced(),
+    }
+}
+
+#[tauri::command(async)]
+fn ask_for_typing() {
+    yozma_win::system::ask_for_typing();
+}
+
+/// The setup's page waits for the first sentence, or no longer does.
+#[tauri::command]
+fn first_try(app: State<'_, App>, on: bool) {
+    app.set_first_try(on);
+}
+
+/// For a permission a running app has not been told of.
+#[tauri::command]
+fn open_again(handle: AppHandle) {
+    if yozma_win::system::open_again_after_quit() {
+        handle.exit(0);
+    }
+}
+
+#[tauri::command]
+fn open_typing_settings() {
+    yozma_win::system::open_uri(yozma_win::system::TYPING_SETTINGS);
+}
+
 #[tauri::command]
 fn fn_key_free() -> bool {
     yozma_win::system::fn_key_is_free()
@@ -1267,7 +1693,7 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "bar_position" => yozma_core::settings::BarPosition::parse(value).is_some(),
         "sounds" => matches!(value, "on" | "off"),
         "save_audio" => matches!(value, "on" | "off"),
-        "dictionary_learning" => matches!(value, "on" | "off"),
+        "dictionary_learning" | call_card::SETTING | SUMMARY_SETTING | TITLE_SETTING | REMIND_SETTING => matches!(value, "on" | "off"),
         "script" => matches!(value, "latin" | "cyrillic"),
         "apostrophe" => matches!(value, "new" | "official" | "ascii"),
         "locale" => yozma_core::Locale::parse(value).is_some(),
@@ -1474,6 +1900,10 @@ const REMINDER_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_sec
 #[derive(Default)]
 struct ReminderShown(std::sync::Mutex<Option<(i64, std::time::Instant)>>);
 
+/// The meeting the call card asked for, until the Hub takes it.
+#[derive(Default)]
+struct MeetingToOpen(ReminderShown);
+
 impl ReminderShown {
     fn set(&self, id: i64) {
         *self.0.lock().unwrap() = Some((id, std::time::Instant::now()));
@@ -1596,6 +2026,11 @@ fn dev_overrides(config: &mut AppConfig) {
     }
 }
 
+/// `YOZMA_SIGN_IN=name` signs a debug build in to a backend running here in fake mode, with no browser.
+fn dev_sign_in() -> Option<String> {
+    if cfg!(debug_assertions) { std::env::var("YOZMA_SIGN_IN").ok().filter(|name| !name.is_empty()) } else { None }
+}
+
 fn main() {
     // The browser hands `yozma://` to a new process, but the running app is the one that asked.
     let link = std::env::args().skip(1).find(|arg| arg.starts_with("yozma://"));
@@ -1616,7 +2051,14 @@ fn main() {
             return;
         }
     };
-    if core.cloud().is_some() {
+    if let (Some(cloud), Some(name)) = (core.cloud(), dev_sign_in()) {
+        // No link comes back from a browser then, so the installed app keeps `yozma://`.
+        if !cloud.is_signed_in()
+            && let Err(problem) = cloud.sign_in_fake(Provider::Google, &name)
+        {
+            log::error!("not signed in as {name}: {problem:?}");
+        }
+    } else if core.cloud().is_some() {
         match std::env::current_exe().map_err(|error| error.to_string()) {
             Ok(exe) => {
                 if let Err(error) = register_url_scheme("yozma", "Yozma", &exe) {
@@ -1639,10 +2081,34 @@ fn main() {
         .manage(FileJob::default())
         .manage(OpenedFile(std::sync::Mutex::new(opened)))
         .manage(ReminderShown::default())
+        .manage(MeetingToOpen::default())
+        .manage(call_card::CallCard::default())
         .invoke_handler(tauri::generate_handler![
             update_ready,
             file_transcribe_path,
             file_transcribe_bytes,
+            meeting_state,
+            meeting_start,
+            meeting_stop,
+            meetings,
+            meetings_find,
+            meeting,
+            meeting_set_title,
+            meeting_set_notes,
+            meeting_person_name,
+            meeting_people_merge,
+            calendar_state,
+            calendar_add,
+            calendar_remove,
+            calendar_join,
+            meeting_summarize,
+            meeting_name,
+            meeting_ask,
+            meeting_delete,
+            call_card::call_card,
+            call_card::call_card_accept,
+            call_card::call_card_close,
+            call_card::take_opened_meeting,
             file_history,
             delete_file_history_item,
             clear_file_history,
@@ -1726,6 +2192,11 @@ fn main() {
             shortcut_capture_stop,
             shortcut_capture_take,
             fn_key_free,
+            system_access,
+            first_try,
+            ask_for_typing,
+            open_typing_settings,
+            open_again,
             open_keyboard_settings
         ])
         .setup(|app| {
@@ -1771,6 +2242,29 @@ fn main() {
                 reminders.nudge();
                 let _ = for_hub.emit("library-changed", ());
             });
+            // Kotib: each sentence as it is heard, for the page that is open.
+            let for_hub = app.handle().clone();
+            core.meetings().on_news(move |news| {
+                let _ = match news {
+                    MeetingNews::Said { id, turn } => for_hub.emit(MEETING_SAID, MeetingSaidDto { id: *id, turn: turn.clone().into() }),
+                    MeetingNews::Changed => for_hub.emit(MEETINGS_CHANGED, ()),
+                    MeetingNews::Finished { id } => {
+                        sum_up_finished(&for_hub, *id);
+                        for_hub.emit(MEETINGS_CHANGED, ())
+                    }
+                };
+            });
+            if kotib_shown() && core.meetings().state().available {
+                let for_card = app.handle().clone();
+                core.meetings().watch_calls(move |news| call_card::tell(&for_card, news));
+                let for_card = app.handle().clone();
+                core.calendars().watch(move |news| {
+                    if news == CalendarNews::Changed {
+                        let _ = for_card.emit(CALENDAR_CHANGED, ());
+                    }
+                    call_card::tell_of_meeting(&for_card, news);
+                });
+            }
             // A fix taught the dictionary a word: the Hub says so, with Undo, if it is open.
             let for_hub = app.handle().clone();
             core.on_word_learned(move |words| {
@@ -1799,6 +2293,19 @@ fn main() {
             // and whoever has never been through the setup would not know it is there.
             let needs_login = core.cloud().is_some_and(|link| !link.is_signed_in());
             let needs_setup = !is_onboarded(&core);
+            #[cfg(target_os = "macos")]
+            yozma_win::hook::watch_modifiers();
+            // Before anyone can have answered for this build. Never again after that.
+            if let Some(mark) = yozma_win::system::build_mark()
+                && core.store().hub_setting(BUILD_MARK).ok().flatten().as_deref() != Some(&mark)
+            {
+                if yozma_win::system::typing() == yozma_win::access::Typing::No {
+                    yozma_win::system::forget_older_build();
+                }
+                if let Err(error) = core.store().set_setting(BUILD_MARK, &mark) {
+                    log::warn!("keeping the build's mark: {error}");
+                }
+            }
             let file_waiting = app.state::<OpenedFile>().0.lock().unwrap().is_some();
             if needs_login || needs_setup || file_waiting || std::env::args().any(|arg| arg == "--hub" || arg.starts_with("yozma://")) {
                 open_hub(app.handle());
@@ -1820,9 +2327,10 @@ fn main() {
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
         // The page cannot be trusted to say goodbye: a microphone left open would stay open, and a
         // dictation key left in its test would stop dictating.
-        RunEvent::WindowEvent { event: WindowEvent::Destroyed, .. } => {
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == HUB_LABEL => {
             let core = handle.state::<App>();
             core.mic_test().stop();
+            core.set_first_try(false);
             core.hook().stop_key_test();
             core.hook().stop_capture();
         }
@@ -1928,6 +2436,10 @@ mod tests {
         assert!(is_valid_setting("retention", "never"));
         assert!(is_valid_setting("language_hints", "ru-RU,en-US"));
         assert!(is_valid_setting("theme", "dark"));
+        assert!(is_valid_setting("kotib_detect", "off"));
+        assert!(is_valid_setting("kotib_summary", "on"));
+        assert!(is_valid_setting("kotib_title", "off"));
+        assert!(is_valid_setting("kotib_remind", "off"));
         assert!(is_valid_setting("bar_position", "top"));
         assert!(!is_valid_setting("bar_position", "left"));
         assert!(is_valid_setting("sounds", "off"));

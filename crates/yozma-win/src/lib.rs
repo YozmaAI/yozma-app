@@ -1,6 +1,7 @@
 //! Windows platform layer. The gesture and insertion decisions are plain logic so they
 //! can be tested anywhere; only the thin Win32 wrappers need a real desktop.
 
+pub mod access;
 pub mod alphabet;
 pub mod gesture;
 pub mod insert;
@@ -11,6 +12,8 @@ pub mod clipboard;
 pub mod credentials;
 #[cfg(windows)]
 pub mod hook;
+#[cfg(windows)]
+pub mod mic_use;
 #[cfg(windows)]
 pub mod sound;
 #[cfg(windows)]
@@ -34,6 +37,9 @@ pub mod credentials;
 #[cfg(target_os = "macos")]
 #[path = "mac/hook.rs"]
 pub mod hook;
+#[cfg(target_os = "macos")]
+#[path = "mac/mic_use.rs"]
+pub mod mic_use;
 #[cfg(target_os = "macos")]
 #[path = "mac/sound.rs"]
 pub mod sound;

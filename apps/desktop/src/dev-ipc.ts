@@ -4,6 +4,8 @@
 //   http://localhost:1420/?setup            the first-run steps
 //   http://localhost:1420/?setup&signedout  the same, not signed in yet
 //   http://localhost:1420/?setup&step=signIn&login=expired   or offline, or restricted
+//   http://localhost:1420/?setup&step=try&said   the first sentence, heard; &mac=new for a Mac on 27.3
+//   http://localhost:1420/?cards=voice      a card on the first page, or typing (with &mac=new), handsFree, source
 //   http://localhost:1420/?empty            a window with no dictations yet
 //   http://localhost:1420/?locale=ru&theme=dark
 //   http://localhost:1420/?page=settings&section=system    or account, or privacy
@@ -12,15 +14,22 @@
 //   http://localhost:1420/?page=files&files=plus   files on Plus (=free for the locked page, =fail for an error)
 //   http://localhost:1420/?page=dictionary&words   with some of one's own words
 //   http://localhost:1420/?page=dictionary&words&dictfull&waiting   full, with learned words waiting for room
+//   http://localhost:1420/?page=kotib&people=3&meeting=1   a meeting with the others told apart by voice
+//   http://localhost:1420/?page=kotib&calendar=2   two calendars with their meetings (=5 for as many as can be)
+//   http://localhost:1420/?card=call&soon   the card before a meeting (&nolink without a link; &title for a call that has a name)
 //   http://localhost:1420/?invite           the invite window, as on a first visit (&trial for the Plus week)
 
+import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { Account, AuthState, DictionaryWord, FileHistoryItem, LearnedWord, Insights, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
+import { withMerged, withName } from "./meetings";
+import type { Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, SystemAccess, Transform } from "./api";
 
 const query = new URLSearchParams(location.search);
 const now = Date.now();
 
 if (query.has("invite")) localStorage.removeItem("yozma.invite-shown");
+if (query.get("cards") === "typing") localStorage.setItem("yozma.typing-wanted", "0");
+if (query.has("cards")) localStorage.setItem("yozma.cards", JSON.stringify({ seen: [], current: query.get("cards"), day: new Date().toDateString() }));
 const invite: Referral = {
   enabled: true,
   mode: query.has("words") ? "words" : query.has("trial") ? "plus_trial" : "discount",
@@ -62,6 +71,10 @@ const state: Settings = {
   transform_auto: "",
   onboarded: !query.has("setup"),
   live_text: "on",
+  kotib_detect: "on",
+  kotib_summary: "off",
+  kotib_title: "on",
+  kotib_remind: "on",
   speech_engine: "device",
   on_device: query.has("ondevice"),
 };
@@ -82,6 +95,7 @@ let sessions: Session[] = query.has("empty")
         text: "Oʻzbekiston Respublikasi poytaxti Toshkent shahri hisoblanadi.",
         hasAudio: true,
         original: "oʻzbekiston respublikasi poytaxti toshkent shahri hisoblanadi",
+        handsFree: false,
       },
       {
         id: "b",
@@ -95,6 +109,7 @@ let sessions: Session[] = query.has("empty")
         text: "Salom, bugun soat uchda uchrashamiz.",
         hasAudio: true,
         original: null,
+        handsFree: false,
       },
       {
         id: "c",
@@ -108,6 +123,7 @@ let sessions: Session[] = query.has("empty")
         text: null,
         hasAudio: true,
         original: null,
+        handsFree: false,
       },
     ];
 
@@ -180,7 +196,6 @@ const profile: Account = {
   allowed: true,
 };
 
-let testing = 0;
 
 /** One second of a soft tone, so the play button has something to play in a browser. */
 function toneWav(): ArrayBuffer {
@@ -223,6 +238,126 @@ let fileItems: FileHistoryItem[] =
         { id: 2, name: "ovozli xabar.ogg", seconds: 75, createdAt: Date.now() - 3 * 3600 * 1000, text: "Salom, ertaga soat önda uçraşamizmi? Hujjatlarni ham olib kel." },
         { id: 1, name: "majlis 12-dekabr.m4a", seconds: 1860, createdAt: Date.now() - 2 * 86_400_000, text: "Bugungi majlisda uç masala körildi: narxlar, reklama va yangi versiya." },
       ];
+// Kotib: `?page=kotib` lists one meeting, `?meetings=none` none.
+let meetingItems: Meeting[] =
+  query.get("meetings") === "none"
+    ? []
+    : [
+        {
+          id: 1,
+          title: "Yangi versiya rejasi",
+          notes: "",
+          startedAt: now - 26 * 3600 * 1000,
+          endedAt: now - 26 * 3600 * 1000 + 1_845_000,
+          turns: [
+            { side: "them", startMs: 2000, text: "Assalomu alaykum. Bugun yangi versiyani qaçon çiqarişni kelişib olamiz." },
+            { side: "you", startMs: 9000, text: "Vaalaykum assalom. Menimça, dizayn tayyor, sinov qoldi." },
+            { side: "them", startMs: 16_000, text: "Sinovga neça kun kerak?" },
+            { side: "you", startMs: 19_000, text: "Ikki kun. Juma kuni natijani yuboraman." },
+          ],
+          people: [], guests: [], summary: null, answers: [],
+        },
+      ];
+// `?people=3` has that many others told apart, the first of them named; `&meeting=1` opens it.
+const others = Number(query.get("people"));
+if (others > 0) {
+  const lines = [
+    "Assalomu alaykum, hammaga. Bugun yangi versiyani gaplaşamiz.",
+    "Dizayn tayyor, uni keça yubordim.",
+    "Sinovga ikki kun kerak böladi.",
+    "Unda juma kuni natijani köramiz.",
+  ];
+  const turns = Array.from({ length: Math.max(8, others * 2) }, (_, index) => ({
+    side: "them" as const,
+    startMs: index * 12_000,
+    text: lines[index % lines.length] ?? "",
+    person: (index % others) + 1,
+  }));
+  const own = { side: "you" as const, startMs: 30_000, text: "Yaxşi, men röyxatni yozib boraman." };
+  // Too short to tell whose it is.
+  const unknown = { side: "them" as const, startMs: 33_000, text: "Ha." };
+  meetingItems = [
+    {
+      id: 1,
+      title: "Jamoa yiğilişi",
+      notes: "",
+      startedAt: now - 3 * 3600 * 1000,
+      endedAt: now - 3 * 3600 * 1000 + 1_200_000,
+      turns: [...turns, own, unknown].sort((one, other) => one.startMs - other.startMs),
+      people: [{ person: 1, name: "Zarina" }],
+      guests: ["Zarina", "Aziz Karimov", "Dilnoza Raşidova", "Şerzod"],
+      summary: null, answers: [],
+    },
+  ];
+}
+// `?calendar=2` has two connected; without it none is, and one can be. A link with "bad", "offline",
+// "gone" or "page" in it fails that way.
+const HOUR = 3_600_000;
+const calendarHosts = ["calendar.google.com", "outlook.live.com", "calendar.yandex.ru"];
+const calendarNames = ["Iş", "", "Oila", "Dars", "Loyiha"];
+let calendars: CalendarLink[] = Array.from({ length: Number(query.get("calendar")) || 0 }, (_, index) => ({
+  id: index + 1,
+  name: calendarNames[index] ?? "",
+  host: calendarHosts[index % calendarHosts.length] ?? "",
+  problem: index === 1 ? "gone" : null,
+}));
+const inCalendar = (id: string, title: string, startAt: number, minutes: number, canJoin: boolean, guests: string[] = []): CalendarEvent => ({
+  id,
+  title,
+  startAt,
+  endAt: startAt + minutes * 60_000,
+  canJoin,
+  guests,
+});
+const halfHour = Math.floor(now / (HOUR / 2)) * (HOUR / 2);
+const calendarEvents = [
+  inCalendar("1", "Jamoa yiğilişi", halfHour, 45, true, ["Zarina", "Aziz", "Dilnoza", "Şerzod", "Malika"]),
+  inCalendar("2", "", halfHour + 2 * HOUR, 30, false),
+  inCalendar("3", "Yangi versiya: dizayn, sinov va çiqariş kunini mijoz bilan birga kelişib oliş", halfHour + 24 * HOUR, 60, true, ["Aziz Karimov", "Dilnoza Raşidova"]),
+  inCalendar("4", "Zarina bilan suhbat", halfHour + 27 * HOUR, 30, true, ["Zarina"]),
+  inCalendar("5", "Konferensiya", halfHour + 72 * HOUR, 26 * 60, false, ["Aziz", "Malika", "Olim"]),
+  inCalendar("6", "Oylik hisobot", halfHour + 98 * HOUR, 60, true),
+];
+let meetingLive: number | null = null;
+let meetingSumming: number[] = [];
+let meetingNaming: number[] = [];
+const meetingsNews = () => void emit("meetings-changed");
+const later = (ms: number) => new Promise((done) => setTimeout(done, ms));
+/** While one is recorded somebody says something every few seconds. */
+const TALK = [
+  ["them", "Assalomu alaykum, hammaga. Bugun yangi versiyani qaçon çiqarişni kelişib olamiz."],
+  ["you", "Vaalaykum assalom. Menimça, dizayn tayyor, faqat sinov qoldi."],
+  ["them", "Sinovga neça kun kerak böladi?"],
+  ["them", "Juma kuni mijozga körsatişimiz kerak edi."],
+  ["you", "Ikki kun yetadi. Payşanba kuni natijani yuboraman."],
+] as const;
+setInterval(() => {
+  const item = meetingItems.find(({ id }) => id === meetingLive);
+  if (!item || query.get("meetings") === "long") return;
+  const [side, text] = TALK[item.turns.length % TALK.length] ?? TALK[0];
+  const turn = { side, text, startMs: Date.now() - item.startedAt };
+  meetingItems = meetingItems.map((one) => (one.id === item.id ? { ...one, turns: [...one.turns, turn] } : one));
+  void emit("meeting-said", { id: item.id, turn });
+}, 2500);
+/** `?naming=fail` finds none. */
+async function nameMeeting(id: number) {
+  meetingNaming = [id];
+  meetingsNews();
+  await later(2200);
+  meetingNaming = [];
+  if (query.get("naming") !== "fail") meetingItems = meetingItems.map((item) => (item.id === id && item.title === "" ? { ...item, title: "Yangi versiyani çiqariş sanasi" } : item));
+  meetingsNews();
+}
+// `?meetings=long` is in the middle of a long one.
+if (query.get("meetings") === "long") {
+  const turns = Array.from({ length: 60 }, (_, index) => ({
+    side: index % 2 === 0 ? ("them" as const) : ("you" as const),
+    startMs: index * 9000,
+    text: "Bu uzoq uçraşuvning yana bir gapi, matn ekranga siğmay qolişi uçun yozilgan.",
+  }));
+  meetingItems = [{ id: 1, title: "Uzoq uçraşuv", notes: "", startedAt: now - 540_000, endedAt: null, turns, people: [], guests: [], summary: null, answers: [] }];
+  meetingLive = 1;
+}
 // `?opened` has a voice message waiting, as if opened with Yozma from Telegram Desktop's folder.
 let opened: string | null = query.has("opened") ? "C:\\Users\\Sinov\\Downloads\\Telegram Desktop\\audio_1.ogg" : null;
 if (files !== null) Object.assign(profile, { files: files !== "free", fileSecondsLeft: files === "free" ? 0 : 4 * 3600 });
@@ -237,6 +372,7 @@ if (query.has("notice")) {
 }
 
 mockWindows("hub");
+let typingGivenAt = Number.POSITIVE_INFINITY;
 mockIPC((command, args) => {
   const payload = args as { key?: keyof Settings; value?: string; provider?: string; code?: string };
   if (command.startsWith("plugin:window|")) return undefined;
@@ -382,6 +518,17 @@ mockIPC((command, args) => {
         repeat: /har kuni|every day|каждый день/i.test(text) ? "daily" : null,
       };
     }
+    case "call_card":
+      if (query.get("card") !== "call") return null;
+      if (query.has("soon")) return { kind: "soon", app: null, title: query.get("title") ?? "Jamoa yiğilişi", canJoin: !query.has("nolink") };
+      return { kind: query.has("over") ? "over" : "began", app: query.has("over") ? null : "Google Chrome", title: query.get("title") || null, canJoin: false };
+    case "call_card_accept":
+      if (query.has("fail")) throw query.get("fail");
+      return undefined;
+    case "call_card_close":
+      return undefined;
+    case "take_opened_meeting":
+      return query.has("meeting") ? Number(query.get("meeting")) : null;
     case "take_reminded_note":
       return null;
     case "open_sales_chat":
@@ -470,16 +617,19 @@ mockIPC((command, args) => {
       if (query.get("login") === "restricted") return { status: "verified", account: { ...profile, allowed: false } } satisfies LoginCheck;
       return { status: "verified", account: profile } satisfies LoginCheck;
     case "sign_out":
+      signedIn = false;
+      return undefined;
     case "delete_account":
       signedIn = false;
+      if ((args as { meetings: boolean }).meetings) {
+        // `?forget=fail` keeps them.
+        if (query.get("forget") === "fail") throw "meetings";
+        meetingItems = [];
+        calendars = [];
+      }
       return undefined;
     case "mic_level":
       return { level: 0.25 + 0.25 * Math.sin(Date.now() / 160), failure: query.get("micfail") } satisfies MicLevel;
-    case "key_state": {
-      testing += 1;
-      const phase = testing % 30;
-      return { held: phase > 10 && phase < 22, presses: testing > 10 ? 1 : 0 } satisfies KeyState;
-    }
     case "plugin:app|version":
       return "0.3.2";
     case "file_transcribe_path":
@@ -495,6 +645,136 @@ mockIPC((command, args) => {
           }
         }, 1500),
       );
+    case "meeting_state":
+      return { available: true, recording: meetingLive, finishing: null, micProblem: null, onlyMic: false, summarizing: meetingSumming, naming: meetingNaming };
+    case "meeting_start": {
+      const id = meetingItems.length + 1;
+      meetingItems = [{ id, title: "", notes: "", startedAt: Date.now(), endedAt: null, turns: [], people: [], guests: [], summary: null, answers: [] }, ...meetingItems];
+      meetingLive = id;
+      return id;
+    }
+    case "meeting_stop":
+      meetingItems = meetingItems.map((item) => (item.id === meetingLive ? { ...item, endedAt: Date.now() } : item));
+      if (meetingLive !== null) void nameMeeting(meetingLive);
+      meetingLive = null;
+      meetingsNews();
+      return undefined;
+    case "meeting_name":
+      if (query.get("naming") === "fail") throw "failed";
+      return nameMeeting((args as { id: number }).id);
+    case "meetings":
+      return meetingItems.map(({ turns, notes: _, summary: __, answers: ___, people: ____, guests: _____, ...row }) => ({ ...row, preview: turns.map((turn) => turn.text).join(" ") }));
+    case "meetings_find": {
+      // The app finds every spelling; here only what is typed as it is written.
+      const wanted = String((args as { typed: string }).typed).toLowerCase();
+      const parts = (text: string) => {
+        const from = text.toLowerCase().indexOf(wanted);
+        if (from === -1) return [{ text, found: false }];
+        const to = from + wanted.length;
+        return [
+          { text: text.slice(0, from), found: false },
+          { text: text.slice(from, to), found: true },
+          { text: text.slice(to), found: false },
+        ];
+      };
+      return meetingItems.flatMap(({ id, title, startedAt, endedAt, turns }) => {
+        const turn = turns.find(({ text }) => text.toLowerCase().includes(wanted));
+        if (!turn && !title.toLowerCase().includes(wanted)) return [];
+        return [{ id, title: parts(title), startedAt, endedAt, foundIn: turn ? "text" : null, excerpt: parts((turn ?? turns[0])?.text ?? ""), startMs: turn?.startMs ?? null }];
+      });
+    }
+    case "meeting":
+      return meetingItems.find((item) => item.id === (args as { id: number }).id) ?? null;
+    case "meeting_set_title":
+    case "meeting_set_notes": {
+      const { id, ...change } = args as { id: number; title?: string; notes?: string };
+      meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, ...change } : item));
+      return undefined;
+    }
+    case "meeting_person_name": {
+      const { id, person, name } = args as { id: number; person: number; name: string };
+      meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, people: withName(item.people, person, name) } : item));
+      return undefined;
+    }
+    case "meeting_people_merge": {
+      const { id, from, into } = args as { id: number; from: number; into: number };
+      meetingItems = meetingItems.map((item) => (item.id === id ? withMerged(item, from, into) : item));
+      return undefined;
+    }
+    case "meeting_summarize": {
+      const { id, template } = args as { id: number; template: MeetingTemplate };
+      // `?summary=draft` gets no further than the draft; `=quota` (or plan, offline, signed_out) fails that way.
+      if (query.get("summary") === "draft") {
+        const nextSteps = [{ action: "Sinov natijasini yuboriş", owner: "Siz", due: "juma kuni", startMs: 19_000 }];
+        const draft = { title: "", tldr: "Sinov ikki kun davom etadi, keyin yangi versiya çiqadi.", topics: [], decisions: [], nextSteps, openQuestions: [], template, draft: true };
+        meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, summary: draft } : item));
+      }
+      if (query.has("summary")) throw query.get("summary");
+      const summary = {
+        title: "Yangi versiya rejasi",
+        tldr: "Yangi versiya juma kunigi sinov natijasidan keyin çiqadi. Dizayn tayyor.",
+        topics: [
+          { title: "Yangi versiya", points: [{ text: "Dizayn tayyor, faqat sinov qolgan.", startMs: 9000 }, { text: "Mijozga avval qisqa taqdimot körsatiladi, keyin sinov havolasi beriladi.", startMs: 12_000 }] },
+          { title: "Sinov", points: [{ text: "Sinovda ön kişi qatnaşadi, natijalar bitta jadvalga yiğiladi.", startMs: 16_000 }] },
+        ],
+        decisions: [{ text: "Sinovga ikki kun beriladi.", startMs: 19_000 }],
+        nextSteps: [{ action: "Sinov natijasini yuboriş", owner: "Siz", due: "juma kuni", startMs: 19_000 }],
+        openQuestions: [{ text: "Yangi versiya aynan qaysi kuni çiqadi?", startMs: 2000 }],
+        template,
+      };
+      const had = meetingItems.find((item) => item.id === id)?.summary;
+      const keep = (kept: Meeting["summary"]) => {
+        meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, summary: kept } : item));
+        meetingsNews();
+      };
+      return (async () => {
+        meetingSumming = [id];
+        meetingsNews();
+        await later(2500);
+        if (!had) keep({ ...summary, topics: [], decisions: [], openQuestions: [], draft: true });
+        await later(3500);
+        meetingSumming = [];
+        keep(summary);
+      })();
+    }
+    case "meeting_ask": {
+      if (query.has("ask")) throw query.get("ask");
+      const { id, question, command } = args as { id: number; question: string; command: MeetingCommand | null };
+      const answer: MeetingAnswer = command
+        ? { question, command, answer: "Salom! Bugungi suhbat uçun rahmat. Kelişganimizdek, sinov ikki kun davom etadi va juma kuni natijani yuboraman.\n\nSavol bölsa, yozing.", moments: [19_000] }
+        : question
+        ? { question, answer: "Juma kuni: sinov ikki kun davom etadi, natijani siz yuborasiz.", moments: [16_000, 19_000] }
+        : { question, answer: "- Hozir sinov muddati haqida gapirilyapti.\n- Sizdan juma kuni natijani yuboriş söraldi.\n- Dizayn tayyor.", moments: [9000, 19_000] };
+      return new Promise((done) =>
+        setTimeout(() => {
+          meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, answers: [...item.answers, answer] } : item));
+          done(undefined);
+        }, 2200),
+      );
+    }
+    case "calendar_state":
+      return { links: calendars, events: calendars.length > 0 ? calendarEvents : [], reading: false };
+    case "calendar_add": {
+      const { link } = args as { link: string };
+      const fails = { bad: "bad_link", offline: "offline", gone: "gone", page: "not_calendar" };
+      const failed = Object.entries(fails).find(([word]) => link.includes(word))?.[1];
+      return new Promise((done, fail) =>
+        setTimeout(() => {
+          if (failed) return fail(failed);
+          calendars = [...calendars, { id: Math.max(0, ...calendars.map((one) => one.id)) + 1, name: "Yangi kalendar", host: "calendar.google.com", problem: null }];
+          done(undefined);
+        }, 1200),
+      );
+    }
+    case "calendar_remove":
+      calendars = calendars.filter((one) => one.id !== (args as { id: number }).id);
+      return undefined;
+    case "calendar_join":
+      if (query.has("fail")) throw query.get("fail");
+      return undefined;
+    case "meeting_delete":
+      meetingItems = meetingItems.filter((item) => item.id !== (args as { id: number }).id);
+      return undefined;
     case "file_history":
       return fileItems;
     case "delete_file_history_item":
@@ -532,17 +812,40 @@ mockIPC((command, args) => {
     case "mic_test_start":
     case "mic_test_stop":
     case "open_mic_settings":
-    case "key_test_start":
-    case "key_test_stop":
     case "shortcut_capture_start":
     case "shortcut_capture_stop":
     case "open_keyboard_settings":
       return undefined;
     case "shortcut_capture_take":
       return null;
+    // `?mac` shows the Mac's windows: `=old` with one switch, `=new` as on macOS 27.3, `=chosen` with only
+    // some apps allowed there, `=blocked` or `=asking` for the microphone, `=misplaced`.
+    case "system_access": {
+      const mac = query.get("mac") ?? "";
+      const allowed = Date.now() > typingGivenAt || !["old", "new", "chosen", "asking"].includes(mac);
+      return {
+        typing: allowed ? "all" : mac === "chosen" ? "chosen" : "no",
+        picker: ["new", "chosen", "asking"].includes(mac),
+        mic: mac === "blocked" ? "blocked" : mac === "asking" ? "not_asked" : "given",
+        misplaced: mac === "misplaced",
+      } satisfies SystemAccess;
+    }
+    // With `?said` the first sentence is heard a moment after the page asks for it.
+    case "first_try":
+      if ((args as { on: boolean }).on && query.has("said"))
+        setTimeout(() => {
+          sessions = [{ id: `first-${Date.now()}`, state: "done", startedAtMs: Date.now(), wordCount: 3, appCategory: "other", errorCode: null, releaseToTextMs: 700, durationMs: 2400, text: "Yaxşi, rahmat! Özingçi?", hasAudio: true, original: null, handsFree: false }, ...sessions];
+        }, 1500);
+      return undefined;
+    case "ask_for_typing":
+      // `&slow` leaves the help on the screen.
+      if (!query.has("slow")) typingGivenAt = Date.now() + 2500;
+      return undefined;
+    case "open_again":
+      return undefined;
     case "fn_key_free":
       return query.get("fn") !== "busy";
     default:
       throw new Error(`no stand-in for ${command}`);
   }
-});
+}, { shouldMockEvents: true });

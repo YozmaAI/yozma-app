@@ -9,6 +9,7 @@ use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, WIN32_ERROR};
 use yozma_core::ports::{Cue, Desktop, InsertOutcome, Target};
 use yozma_core::record::InsertMethod;
 use yozma_core::{ErrorCode, Recovery};
+use yozma_win::access::Typing;
 use yozma_win::clipboard::{copy_selection, copy_text, paste_text};
 use yozma_win::hook::HookControl;
 use yozma_win::insert::{FocusKind, InsertContext, InsertDecision, RefusalReason, decide, prefers_typing};
@@ -30,6 +31,8 @@ pub struct WinDesktop {
     /// Set when the bar asks the Hub to show the plans. The Hub takes it once it is in front.
     wants_plans: Arc<AtomicBool>,
     learner: crate::learn::Learner,
+    /// The setup's first sentence is being tried: its page shows the text by itself.
+    first_try: Arc<AtomicBool>,
 }
 
 impl WinDesktop {
@@ -38,14 +41,36 @@ impl WinDesktop {
         open_hub: HubOpener,
         wants_plans: Arc<AtomicBool>,
         learner: crate::learn::Learner,
+        first_try: Arc<AtomicBool>,
     ) -> Self {
-        Self { inspector: FocusInspector::default(), control, open_hub, wants_plans, learner }
+        Self { inspector: FocusInspector::default(), control, open_hub, wants_plans, learner, first_try }
     }
 
     fn open_hub(&self) {
         if let Some(open) = self.open_hub.lock().unwrap().as_ref() {
             open();
         }
+    }
+}
+
+/// How the text gets to where it belongs once the window is the right one.
+#[derive(Debug, PartialEq, Eq)]
+enum Way {
+    /// Pasted or typed, whichever suits the app.
+    Put,
+    /// Left on the clipboard for the person to paste.
+    Copy,
+    /// Yozma's own page takes it from the history.
+    Page,
+}
+
+/// Unless macOS lets the keys reach every app they could be dropped, and the text with them: the
+/// clipboard gets back what was on it a moment after a paste.
+fn way(typing: Typing, trying_in_own_window: bool) -> Way {
+    match typing {
+        Typing::All => Way::Put,
+        Typing::Chosen | Typing::No if trying_in_own_window => Way::Page,
+        Typing::Chosen | Typing::No => Way::Copy,
     }
 }
 
@@ -101,6 +126,21 @@ impl Desktop for WinDesktop {
             checking.elapsed().as_millis()
         );
 
+        if same_window && focus != FocusKind::Password {
+            // On a Mac a window is known by its app's process.
+            let own = window.hwnd == std::process::id() as isize;
+            match way(yozma_win::system::typing(), own && self.first_try.load(Ordering::SeqCst)) {
+                Way::Put => {}
+                Way::Page => return InsertOutcome::Inserted { method: InsertMethod::Page, at: Instant::now() },
+                Way::Copy => {
+                    return match copy_text(text) {
+                        Ok(_) => InsertOutcome::Refused(ErrorCode::TypingNotAllowed),
+                        Err(error) => InsertOutcome::Failed(clipboard_code(&error)),
+                    };
+                }
+            }
+        }
+
         let decision = decide(InsertContext {
             same_window,
             target_elevated: window.elevated,
@@ -142,7 +182,7 @@ impl Desktop for WinDesktop {
     fn undo(&mut self, target: &Target, input_stamp: u64) -> bool {
         let same_window = foreground_window().is_some_and(|window| window.hwnd == target.hwnd);
         // Ctrl+Z after anything else the user did would undo their work, not ours.
-        if !same_window || self.control.input_stamp() != input_stamp {
+        if !same_window || self.control.input_stamp() != input_stamp || yozma_win::system::typing() != Typing::All {
             return false;
         }
         send_undo().is_ok()
@@ -189,5 +229,25 @@ impl Desktop for WinDesktop {
             Cue::Start => Sound::Start,
             Cue::Stop => Sound::Stop,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_only_put_in_where_every_app_takes_it() {
+        for trying in [false, true] {
+            assert_eq!(way(Typing::All, trying), Way::Put);
+        }
+        assert_eq!(way(Typing::Chosen, false), Way::Copy, "a paste would be dropped and the text lost");
+        assert_eq!(way(Typing::No, false), Way::Copy);
+    }
+
+    #[test]
+    fn the_first_sentence_is_shown_by_the_page_and_needs_no_permission() {
+        assert_eq!(way(Typing::No, true), Way::Page);
+        assert_eq!(way(Typing::Chosen, true), Way::Page);
     }
 }

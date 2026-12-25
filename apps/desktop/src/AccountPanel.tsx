@@ -1,10 +1,12 @@
 import { Check, Plus } from "lucide-react";
 import { useCallback, useContext, useEffect, useState } from "react";
 import { CONTACT_EMAIL, PLAN_LIMITS, PLAN_PRICE_SOM, PLAN_WORDS } from "../../../packages/shared/src/plans";
-import { type Account, type AuthState, type Provider, account, authState, cancelSubscription, deleteAccount, openSalesChat, redeemPromo, signIn, signOut, updateCheck, updateInstall } from "./api";
+import { type Account, type AuthState, type Provider, account, authState, calendarState, cancelSubscription, deleteAccount, meetingState, meetings, openSalesChat, redeemPromo, signIn, signOut, updateCheck, updateInstall } from "./api";
 import { type Checkout, buyLabel, checkoutOptions, payable, needsUpgradeConfirmation, openCheckout, refreshProfiles } from "./billing";
 import { formatDate, formatNumber, formatQuota } from "./format";
 import { type Locale, LocaleContext, type Translate, useT } from "./i18n";
+import { setupAt } from "./later";
+import { ROLES, USES, answer, keptAnswers } from "./survey";
 
 /** Only reads local state, so it can run often. */
 const STATE_REFRESH_MS = 1500;
@@ -468,11 +470,73 @@ function PayRows({ plans, profile }: { plans: readonly PaidPlan[]; profile: Acco
   );
 }
 
+/** Whether Kotib keeps anything on this computer that would stay when the account goes. */
+function useHasMeetings(asked: boolean): boolean {
+  const [has, setHas] = useState(false);
+  useEffect(() => {
+    if (!asked) return;
+    let current = true;
+    void Promise.all([meetingState(), meetings(), calendarState()]).then(
+      ([state, rows, calendar]) => current && setHas(state.available && (rows.length > 0 || calendar.links.length > 0)),
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [asked]);
+  return has;
+}
+
+/** Two questions for whoever wants to answer them. They used to stand in the way of the first use. */
+function AboutYou() {
+  const t = useT();
+  const [answers, setAnswers] = useState(keptAnswers);
+  return (
+    <>
+      <h2 className="group-title">{t("about.section")}</h2>
+      <div className="group">
+        <div className="group-row stacked">
+          <h3>{t("about.usesTitle")}</h3>
+          <div className="chips" role="group" aria-label={t("about.usesTitle")}>
+            {USES.map((use) => {
+              const on = answers.uses.includes(use);
+              return (
+                <button
+                  key={use}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={on}
+                  className="chip"
+                  onClick={() => setAnswers(answer({ uses: on ? answers.uses.filter((one) => one !== use) : [...answers.uses, use] }))}
+                >
+                  {t(`about.use.${use}`)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="group-row stacked">
+          <h3>{t("about.roleTitle")}</h3>
+          <div className="chips" role="radiogroup" aria-label={t("about.roleTitle")}>
+            {ROLES.map((role) => (
+              <button key={role} type="button" role="radio" aria-checked={answers.role === role} className="chip" onClick={() => setAnswers(answer({ role }))}>
+                {t(`about.role.${role}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
 export function AccountPanel({ part = "account" }: { part?: "account" | "billing" }) {
   const t = useT();
   const locale = useContext(LocaleContext);
   const [problem, setProblem] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const hasMeetings = useHasMeetings(confirming);
+  const [withMeetings, setWithMeetings] = useState(false);
   const { state, read } = useAuthState(setProblem, t);
   const signedIn = state?.signedIn ?? false;
   const profile = useProfile(signedIn, setProblem, t);
@@ -490,27 +554,37 @@ export function AccountPanel({ part = "account" }: { part?: "account" | "billing
 
   const removeAccount = async () => {
     try {
-      await deleteAccount();
-      setConfirming(false);
-      read();
-    } catch {
-      setProblem(t("account.deleteProblem"));
+      await deleteAccount(hasMeetings && withMeetings);
+      setProblem(null);
+    } catch (error) {
+      // The account itself is gone then.
+      if (error !== "meetings") return setProblem(t("account.deleteProblem"));
+      setProblem(t("account.deleteMeetingsProblem"));
     }
+    setConfirming(false);
+    read();
   };
 
   if (!signedIn) {
     return (
-      <div className="group">
-        <div className="group-row">
-          <div>
-            <h3>{t("account.signInTitle")}</h3>
-            <p>{t("account.noPassword")}</p>
+      <>
+        {problem && (
+          <p className="problem" role="alert">
+            {problem}
+          </p>
+        )}
+        <div className="group">
+          <div className="group-row">
+            <div>
+              <h3>{t("account.signInTitle")}</h3>
+              <p>{t("account.noPassword")}</p>
+            </div>
+          </div>
+          <div className="group-row">
+            <SignInButtons loginProblem={state.loginProblem} className="sign-row" />
           </div>
         </div>
-        <div className="group-row">
-          <SignInButtons loginProblem={state.loginProblem} className="sign-row" />
-        </div>
-      </div>
+      </>
     );
   }
 
@@ -557,6 +631,15 @@ export function AccountPanel({ part = "account" }: { part?: "account" | "billing
           <div>
             <h3>{t("account.delete")}</h3>
             {confirming && <p>{t("account.deleteWarning")}</p>}
+            {confirming && hasMeetings && (
+              <label className="with-meetings">
+                <input type="checkbox" checked={withMeetings} onChange={(event) => setWithMeetings(event.target.checked)} />
+                <span>
+                  {t("account.deleteMeetings")}
+                  <small>{t("account.deleteMeetingsHint")}</small>
+                </span>
+              </label>
+            )}
           </div>
           {confirming ? (
             <div className="row-actions">
@@ -568,13 +651,19 @@ export function AccountPanel({ part = "account" }: { part?: "account" | "billing
               </button>
             </div>
           ) : (
-            <button type="button" className="btn wide" onClick={() => setConfirming(true)}>
+            <button type="button" className="btn wide" onClick={() => {
+                setWithMeetings(false);
+                setConfirming(true);
+              }}
+            >
               {t("account.deleteAsk")}
             </button>
           )}
         </div>
       </div>
       )}
+      {/* Whoever came through the older setup has answered these, and only the server knows what. */}
+      {part === "account" && setupAt() !== null && <AboutYou />}
     </>
   );
 }

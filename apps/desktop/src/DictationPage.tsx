@@ -3,11 +3,13 @@ import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { SignInButtons, useAuthState } from "./AccountPanel";
 import { Art } from "./Art";
 import { withKeycap } from "./Keycap";
-import { type Session, type Stats, openTryPlace, recentSessions, stats } from "./api";
+import { type Session, type Settings, type Stats, openTryPlace, recentSessions, stats } from "./api";
 import { HistoryRow, usePlayer } from "./HistoryRow";
 import { type DayKey, dayKey, formatDay, formatNumber, localDay, streakDays, wordsPerMinute } from "./format";
 import { LocaleContext, type MessageKey, useT } from "./i18n";
 import { shortcutLabel } from "./shortcut";
+import { LaterCard } from "./LaterCard";
+import { AccessNotice, useSystemAccess } from "./SystemAccess";
 import { voiceProgress } from "./voice";
 
 const REFRESH_MS = 3000;
@@ -23,7 +25,14 @@ function groupByDay(sessions: Session[], now: Date): { day: DayKey; rows: Sessio
   return groups;
 }
 
-export function DictationPage({ hotkey, onFirstUse, onOpenVoice }: { hotkey: string; onFirstUse: () => void; onOpenVoice: () => void }) {
+interface DictationPageProps {
+  current: Settings;
+  onSettings: () => void;
+  onFirstUse: () => void;
+  onOpenVoice: () => void;
+}
+
+export function DictationPage({ current, onSettings, onFirstUse, onOpenVoice }: DictationPageProps) {
   const t = useT();
   const locale = useContext(LocaleContext);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -67,7 +76,9 @@ export function DictationPage({ hotkey, onFirstUse, onOpenVoice }: { hotkey: str
 
   return (
     <div className="page-inner">
-      <h1 className="greeting">{withKeycap(t("home.greeting"), "amber", shortcutLabel(hotkey))}</h1>
+      <h1 className="greeting">{withKeycap(t("home.greeting"), "amber", shortcutLabel(current.hotkey))}</h1>
+
+      <AccessNotice />
 
       {problem && (
         <p className="problem" role="alert">
@@ -99,6 +110,7 @@ export function DictationPage({ hotkey, onFirstUse, onOpenVoice }: { hotkey: str
               </button>
             </section>
           )}
+          <LaterCard sessions={sessions} current={current} onSettings={onSettings} />
           <section className="history-section" aria-label={t("dictation.history")}>
             <div className="history-head">
               <span className="overline">{groups[0]?.day ? formatDay(groups[0].day, locale, t) : t("dictation.history")}</span>
@@ -213,6 +225,7 @@ export function FirstUseSheet({ hotkey, onClose, onOpenNotes }: { hotkey: string
   const t = useT();
   const [chosen, setChosen] = useState(FIRST_USES[0]!);
   const [steps, setSteps] = useState(false);
+  const typing = useSystemAccess()?.typing ?? "all";
   const tryNow = () => {
     if (chosen.id === "note") return onOpenNotes();
     if (chosen.opens) void openTryPlace(chosen.id).catch(() => undefined);
@@ -227,7 +240,7 @@ export function FirstUseSheet({ hotkey, onClose, onOpenNotes }: { hotkey: string
             <ol className="first-steps">
               <li>{t(chosen.where)}</li>
               <li>{t("first.stepClick")}</li>
-              <li>{withKeycap(t("first.stepSpeak"), "plain", shortcutLabel(hotkey))}</li>
+              <li>{withKeycap(t(typing === "all" ? "first.stepSpeak" : "first.stepPaste"), "plain", shortcutLabel(hotkey))}</li>
             </ol>
             {chosen.opens && (
               <button type="button" className="btn link first-again" onClick={() => void openTryPlace(chosen.id).catch(() => undefined)}>

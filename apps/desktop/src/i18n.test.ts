@@ -21,7 +21,7 @@ describe("the four languages", () => {
 
   it("Latin Uzbek is in the 2026 alphabet: ö ğ ş ç, never oʻ gʻ sh ch or an apostrophe in their place", () => {
     for (const key of keys) {
-      const text = MESSAGES["uz-Latn"][key].replace(/ChatGPT|\{\w+\}/g, "");
+      const text = MESSAGES["uz-Latn"][key].replace(/ChatGPT|“Choose Apps”|“Choose App…”|\{\w+\}/g, "");
       expect(text, key).not.toMatch(/[ogOG]['’‘`ʻ]/);
       expect(text, key).not.toMatch(/sh|ch|SH|CH|Sh|Ch/);
     }
@@ -34,7 +34,7 @@ describe("the four languages", () => {
 
   it("Cyrillic Uzbek has not been left in Latin, apart from names", () => {
     for (const key of keys) {
-      const text = MESSAGES["uz-Cyrl"][key].replace(/Yozma|Google|Gemini|Telegram|Instagram|YouTube|Gmail|\bX\b|Windows|Caps Lock|Bluetooth|ChatGPT|Email|Ctrl|Alt|Pause|Scroll Lock|macOS|\bFn\b|F13|F20|\bAI\b|Payme|RunPay|peymi|peyme|\bF\b|\bPro\b|\bPlus\b|\bCustom\b|\bmp3\b|\bm4a\b|\bogg\b|\bwav\b|\bflac\b|\{\w+\}/g, "");
+      const text = MESSAGES["uz-Cyrl"][key].replace(/Yozma|“Choose Apps”|“Choose App…”|“Recently Requested”|“Override System Protections”|“Allow System & App Protection Override”|“Modify Settings”|\bOK\b|\bMac\b|⌘V|Google|Gemini|Telegram|Instagram|YouTube|Gmail|\bX\b|Windows|Caps Lock|Bluetooth|ChatGPT|Email|Ctrl|Alt|Pause|Scroll Lock|macOS|«Open System Settings»|«Allow»|Applications|\bFn\b|F13|F20|\bAI\b|Payme|RunPay|peymi|peyme|\bF\b|\bPro\b|\bPlus\b|\bCustom\b|\bmp3\b|\bm4a\b|\bogg\b|\bwav\b|\bflac\b|\{\w+\}/g, "");
       expect(text, key).not.toMatch(/[A-Za-z]/);
     }
   });
@@ -51,11 +51,11 @@ describe("translator", () => {
   });
 
   it("fills in the values", () => {
-    expect(translator("en")("setup.resultUnit", { count: 150 })).toBe("150 words/min");
+    expect(translator("en")("settings.donateDeleted", { count: 150 })).toContain("150");
   });
 
   it("leaves a placeholder visible rather than hiding that a value is missing", () => {
-    expect(translator("en")("setup.resultUnit")).toContain("{count}");
+    expect(translator("en")("settings.donateDeleted")).toContain("{count}");
   });
 });
 

@@ -1,21 +1,31 @@
-//! Watches the keyboard through an event tap on its own thread. macOS asks once for Accessibility
-//! permission, and until it is given this keeps trying, so nothing needs restarting afterwards.
+//! Hears the keyboard, on a thread of its own, in two ways.
+//!
+//! Whether Fn or a right-hand modifier is down, macOS tells anyone who asks: that needs no permission,
+//! so the dictation key works from the first minute. Everything else (Esc, shortcuts, the new alphabet)
+//! needs an event tap, which macOS allows with its Accessibility permission. The tap takes over once an
+//! event has come through it, and not before: a permission macOS says is there may still be a dead one.
 //!
 //! The dictation key is Fn (Globe) by default: Caps Lock cannot be held on a Mac. What macOS itself
 //! does on Fn is a system setting that nothing here changes; the app shows where to turn it off.
 
+use crate::access::{KeySight, Typing};
 use crate::gesture::{Gesture, GestureAction};
 use crate::mac_ffi::{
-    CFMachPortCreateRunLoopSource, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRunInMode, CGEventGetFlags,
-    CGEventGetIntegerValueField, CGEventKeyboardGetUnicodeString, CGEventKeyboardSetUnicodeString, CGEventRef, CGEventTapCreate,
-    CGEventTapEnable, FLAG_CAPS_LOCK, FLAG_COMMAND, FLAG_CONTROL, FLAG_OPTION, FLAG_RIGHT_OPTION, FLAG_SHIFT, K_CG_EVENT_FLAGS_CHANGED,
-    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
-    K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_HEAD_INSERT_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE,
-    K_CG_SESSION_EVENT_TAP, PlatformError, ask_for_accessibility, kCFAllocatorDefault, kCFRunLoopDefaultMode,
+    CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFMachPortRef, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
+    CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopSourceRef, CGEventGetFlags, CGEventGetIntegerValueField,
+    CGEventKeyboardGetUnicodeString, CGEventKeyboardSetUnicodeString, CGEventRef, CGEventSourceKeyState, CGEventTapCreate,
+    CGEventTapEnable, CGEventTapIsEnabled, FLAG_CAPS_LOCK, FLAG_COMMAND, FLAG_CONTROL, FLAG_OPTION, FLAG_RIGHT_OPTION, FLAG_SHIFT,
+    K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_SOURCE_STATE_HID, K_CG_EVENT_SOURCE_USER_DATA,
+    K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_HEAD_INSERT_EVENT_TAP,
+    K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_SESSION_EVENT_TAP, PlatformError, kCFAllocatorDefault, kCFRunLoopDefaultMode,
 };
+use crate::system::{gives_typing_app_by_app, typing};
 use crate::typing::{INJECTED_MARKER, MouseSide, tap_key};
+use block2::RcBlock;
+use objc2_app_kit::{NSEvent, NSEventMask};
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -33,7 +43,8 @@ pub const DEFAULT_HOTKEY: &str = "vk:63";
 
 const TICK: Duration = Duration::from_millis(15);
 const IDLE_WAIT: Duration = Duration::from_millis(250);
-const PERMISSION_RETRY: Duration = Duration::from_secs(2);
+const PERMISSION_LOOK: Duration = Duration::from_millis(500);
+const LATE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
@@ -238,6 +249,7 @@ struct HookState {
     is_down: bool,
     /// A key whose press we swallowed: its release must go the same way.
     swallowed_key: Option<u32>,
+    sight: KeySight,
 }
 
 thread_local! {
@@ -245,6 +257,49 @@ thread_local! {
 }
 
 static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// An event has come through the tap, so it is a live one.
+static HEARD: AtomicBool = AtomicBool::new(false);
+
+/// The keys that can be looked at without a tap, the default first.
+const MODIFIERS: [u32; 4] = [FN_KEY, RIGHT_OPTION, RIGHT_COMMAND, RIGHT_CONTROL];
+
+/// What macOS reports of one of `MODIFIERS`, beside what it answers when asked.
+struct Reported {
+    is_down: AtomicBool,
+    presses: AtomicU32,
+}
+
+static REPORTED: [Reported; 4] = [const { Reported { is_down: AtomicBool::new(false), presses: AtomicU32::new(0) } }; 4];
+
+fn reported(code: u32) -> Option<&'static Reported> {
+    MODIFIERS.iter().position(|modifier| *modifier == code).map(|index| &REPORTED[index])
+}
+
+fn note_report(event: &NSEvent) {
+    let code = u32::from(event.keyCode());
+    let (Some(reported), Some(bit)) = (reported(code), modifier_bit(code)) else { return };
+    let is_down = event.modifierFlags().bits() as u64 & bit != 0;
+    if !reported.is_down.swap(is_down, Ordering::SeqCst) && is_down {
+        reported.presses.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Has macOS report the modifier keys too, in other apps and in Yozma's own windows. It needs no
+/// permission. Once, on the main thread, where the reports arrive.
+pub fn watch_modifiers() {
+    let elsewhere = RcBlock::new(|event: NonNull<NSEvent>| note_report(unsafe { event.as_ref() }));
+    let here = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        note_report(unsafe { event.as_ref() });
+        event.as_ptr()
+    });
+    let watching = [NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::FlagsChanged, &elsewhere), unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::FlagsChanged, &here)
+    }];
+    log::info!("modifier keys reported elsewhere: {}, here: {}", watching[0].is_some(), watching[1].is_some());
+    // For as long as the app runs.
+    std::mem::forget(watching);
+}
 
 fn begin_event(state: &mut HookState) -> u64 {
     if state.control.reset_requested.swap(false, Ordering::SeqCst) {
@@ -391,6 +446,7 @@ unsafe extern "C" fn tap_callback(_proxy: *mut c_void, kind: u32, event: CGEvent
         }
         return event;
     }
+    HEARD.store(true, Ordering::SeqCst);
     if unsafe { CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA) } == INJECTED_MARKER {
         return event;
     }
@@ -480,17 +536,154 @@ fn run(control: Arc<HookControl>, on_event: OnEvent) {
             control: control.clone(),
             is_down: false,
             swallowed_key: None,
+            sight: KeySight::default(),
         });
     });
-    if !ask_for_accessibility() {
-        log::warn!("waiting for Accessibility permission");
+    let asker = Arc::new(Asker::default());
+    let for_thread = (control.clone(), asker.clone());
+    let started = std::thread::Builder::new().name("yozma-permission".into()).spawn(move || keep_asking(&for_thread.0, &for_thread.1));
+    if let Err(error) = started {
+        log::error!("no thread to ask for the keyboard: {error}");
     }
-    let mask = (1_u64 << K_CG_EVENT_KEY_DOWN) | (1_u64 << K_CG_EVENT_KEY_UP) | (1_u64 << K_CG_EVENT_FLAGS_CHANGED);
-    let tap = loop {
-        if control.stop.load(Ordering::SeqCst) {
-            return;
+    let mut tap: Option<Tap> = None;
+    let mut last = Instant::now();
+    while !control.stop.load(Ordering::SeqCst) {
+        if tap.as_ref().is_some_and(|tap| asker.lost.load(Ordering::SeqCst) || !tap.is_alive()) {
+            log::warn!("the keyboard tap is let go");
+            tap = None;
+            release();
+            asker.wanted.store(true, Ordering::SeqCst);
         }
-        let tap = unsafe {
+        if tap.is_none() {
+            let port = asker.port.swap(std::ptr::null_mut(), Ordering::SeqCst);
+            if !port.is_null() {
+                tap = Some(Tap::listen(port));
+                log::info!("keyboard tap installed");
+            }
+        }
+        let heard = tap.is_some() && HEARD.load(Ordering::SeqCst);
+        if tap.is_none() {
+            std::thread::sleep(TICK);
+        } else {
+            let wait = if !heard || needs_tick() { TICK } else { IDLE_WAIT };
+            unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait.as_secs_f64(), false) };
+        }
+        STATE.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut()
+                && let Some(state) = slot.as_mut()
+            {
+                if !heard {
+                    look_at_modifiers(state);
+                }
+                let now = begin_event(state);
+                let action = state.gesture.on_tick(now);
+                deliver(state, action);
+            }
+        });
+        // A key let go meanwhile was noticed late.
+        if last.elapsed() > LATE {
+            log::warn!("the keyboard was not looked at for {} ms", last.elapsed().as_millis());
+        }
+        last = Instant::now();
+    }
+}
+
+/// Asks macOS for a tap, on a thread of its own: while a question about another permission is on the
+/// screen macOS answers nothing, and whoever asks waits. The key must be looked at all the while.
+struct Asker {
+    /// The next tap to come is for the hook's thread to take.
+    wanted: AtomicBool,
+    port: AtomicPtr<c_void>,
+    lost: AtomicBool,
+}
+
+impl Default for Asker {
+    fn default() -> Self {
+        Self { wanted: AtomicBool::new(true), port: AtomicPtr::default(), lost: AtomicBool::new(false) }
+    }
+}
+
+/// Where macOS allows some apps and not others, a tap that hears only those would leave the key dead in
+/// the rest: there the tap is for whoever allowed every app.
+fn keep_asking(control: &HookControl, asker: &Asker) {
+    let mut allowed = false;
+    while !control.stop.load(Ordering::SeqCst) {
+        let now = typing() == Typing::All;
+        if asker.wanted.load(Ordering::SeqCst) {
+            if !now && gives_typing_app_by_app() {
+                std::thread::sleep(PERMISSION_LOOK);
+                continue;
+            }
+            let port = Tap::create();
+            if !port.is_null() {
+                asker.lost.store(false, Ordering::SeqCst);
+                asker.wanted.store(false, Ordering::SeqCst);
+                asker.port.store(port, Ordering::SeqCst);
+            }
+        } else if allowed && !now {
+            // Only a yes that turned into a no: a late answer is not a refusal.
+            log::warn!("typing into every app is no longer allowed");
+            asker.lost.store(true, Ordering::SeqCst);
+        }
+        allowed = now;
+        std::thread::sleep(PERMISSION_LOOK);
+    }
+}
+
+fn needs_tick() -> bool {
+    STATE.with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|state| state.gesture.needs_tick())).unwrap_or(false))
+}
+
+/// Without a tap: is the dictation key down now? For choosing another, any that could be one.
+fn look_at_modifiers(state: &mut HookState) {
+    let is_down = |code: u32| unsafe { CGEventSourceKeyState(K_CG_EVENT_SOURCE_STATE_HID, code as u16) };
+    let report =
+        |code: u32| reported(code).map_or((false, 0), |key| (key.is_down.load(Ordering::SeqCst), key.presses.load(Ordering::SeqCst)));
+    if state.control.capturing.load(Ordering::SeqCst) {
+        if let Some(code) = MODIFIERS.into_iter().find(|code| is_down(*code) || report(*code).0) {
+            state.control.capture(code);
+        }
+        return;
+    }
+    let Hotkey::Key(code) = state.control.hotkey() else { return };
+    if modifier_bit(code).is_some() {
+        let (reported, presses) = report(code);
+        let now = state.started.elapsed().as_millis() as u64;
+        let down = state.sight.is_down(now, is_down(code), reported, presses);
+        on_look(state, down);
+    }
+}
+
+/// The same as an event would do, once for each change.
+fn on_look(state: &mut HookState, is_down: bool) {
+    if is_down != state.is_down {
+        let now = begin_event(state);
+        on_hotkey(state, now, is_down);
+    }
+}
+
+/// The release of a key held as the tap went will never be heard.
+fn release() {
+    STATE.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut()
+            && let Some(state) = slot.as_mut()
+        {
+            state.swallowed_key = None;
+            on_look(state, false);
+        }
+    });
+}
+
+struct Tap {
+    port: CFMachPortRef,
+    source: CFRunLoopSourceRef,
+}
+
+impl Tap {
+    /// Tried whatever macOS says of the permission: its answer can lag behind what was just allowed.
+    fn create() -> CFMachPortRef {
+        let mask = (1_u64 << K_CG_EVENT_KEY_DOWN) | (1_u64 << K_CG_EVENT_KEY_UP) | (1_u64 << K_CG_EVENT_FLAGS_CHANGED);
+        unsafe {
             CGEventTapCreate(
                 K_CG_SESSION_EVENT_TAP,
                 K_CG_HEAD_INSERT_EVENT_TAP,
@@ -499,33 +692,44 @@ fn run(control: Arc<HookControl>, on_event: OnEvent) {
                 tap_callback,
                 std::ptr::null_mut(),
             )
-        };
-        if !tap.is_null() {
-            break tap;
         }
-        std::thread::sleep(PERMISSION_RETRY);
-    };
-    TAP.store(tap, Ordering::SeqCst);
-    log::info!("keyboard tap installed");
-    unsafe {
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
-        CGEventTapEnable(tap, true);
     }
-    while !control.stop.load(Ordering::SeqCst) {
-        let needs_tick = STATE
-            .with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|state| state.gesture.needs_tick())).unwrap_or(false));
-        let wait = if needs_tick { TICK } else { IDLE_WAIT };
-        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait.as_secs_f64(), false) };
-        STATE.with(|cell| {
-            if let Ok(mut slot) = cell.try_borrow_mut()
-                && let Some(state) = slot.as_mut()
-            {
-                let now = begin_event(state);
-                let action = state.gesture.on_tick(now);
-                deliver(state, action);
+
+    /// Its events come to this thread from now on.
+    fn listen(port: CFMachPortRef) -> Self {
+        HEARD.store(false, Ordering::SeqCst);
+        TAP.store(port, Ordering::SeqCst);
+        let source = unsafe { CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) };
+        unsafe {
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+            CGEventTapEnable(port, true);
+        }
+        Self { port, source }
+    }
+
+    /// macOS turns a tap off now and then, after sleep for one. Turned on again if it will have it.
+    fn is_alive(&self) -> bool {
+        unsafe {
+            if !CGEventTapIsEnabled(self.port) {
+                CGEventTapEnable(self.port, true);
             }
-        });
+            CGEventTapIsEnabled(self.port)
+        }
+    }
+}
+
+impl Drop for Tap {
+    /// One left behind without the permission holds up every key on the Mac.
+    fn drop(&mut self) {
+        TAP.store(std::ptr::null_mut(), Ordering::SeqCst);
+        HEARD.store(false, Ordering::SeqCst);
+        unsafe {
+            CGEventTapEnable(self.port, false);
+            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), self.source, kCFRunLoopDefaultMode);
+            CFMachPortInvalidate(self.port);
+            CFRelease(self.source);
+            CFRelease(self.port);
+        }
     }
 }
 
@@ -579,6 +783,7 @@ mod tests {
             control: control.clone(),
             is_down: false,
             swallowed_key: None,
+            sight: KeySight::default(),
         };
         (state, control, heard)
     }

@@ -5,15 +5,19 @@
 //! and its text being inserted, and a disk flush must not be felt there.
 
 mod audio_files;
+mod calendars;
 mod file_history;
 mod history_sync;
 mod learning;
 mod library;
+mod meetings;
 pub mod reminders;
 mod seal;
 
+pub use calendars::CalendarLink;
 pub use file_history::FileTranscriptRow;
 pub use learning::{LEARNING_SETTING, LearnedWord, Observed};
+pub use meetings::{Meeting, MeetingFix, MeetingPerson, MeetingRow, MeetingSide, MeetingTurn};
 pub use seal::TextKey;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -377,9 +381,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE stash_note ADD COLUMN notified_at INTEGER;
 "#,
     file_history::MIGRATION,
+    meetings::MIGRATION,
+    meetings::SUMMARY_MIGRATION,
+    meetings::ANSWER_MIGRATION,
+    meetings::PEOPLE_MIGRATION,
+    calendars::MIGRATION,
 ];
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
@@ -736,6 +745,8 @@ pub struct HistoryRow {
     pub error_code: Option<String>,
     pub release_to_text_ms: Option<u64>,
     pub text: Option<String>,
+    /// Said without holding the key down.
+    pub hands_free: bool,
 }
 
 /// One dictation with its raw text, for scoring a voice test.
@@ -935,6 +946,7 @@ impl Store {
         audio_files::sweep(&audio_dir, &writer);
         purge_usage_outbox(&writer)?;
         library::fill_note_uids(&writer)?;
+        meetings::close_unfinished(&writer)?;
         ensure_stats_device(&writer)?;
         let reader = Connection::open(path)?;
         configure(&reader)?;
@@ -1417,7 +1429,7 @@ impl Store {
         let mut statement = reader.prepare(&format!(
             "SELECT s.id, s.state, s.started_at, s.word_count, s.app_category, s.error_code, s.release_to_text_ms,
                     (SELECT text FROM transcript_draft d WHERE d.session_id = s.id AND d.kind = 'final'), s.duration_ms,
-                    (SELECT text FROM transcript_draft d WHERE d.session_id = s.id AND d.kind = 'normalized')
+                    (SELECT text FROM transcript_draft d WHERE d.session_id = s.id AND d.kind = 'normalized'), s.trigger
              FROM dictation_session s WHERE {OF_CURRENT_ACCOUNT} ORDER BY s.started_at DESC LIMIT ?1",
         ))?;
         let sealer = self.sealer.as_deref();
@@ -1441,6 +1453,7 @@ impl Store {
                 error_code: row.get(5)?,
                 release_to_text_ms: row.get::<_, Option<i64>>(6)?.map(|ms| ms as u64),
                 text,
+                hands_free: row.get::<_, String>(10)? == "hands_free",
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

@@ -1,4 +1,4 @@
-import { BarChart3, BookOpen, CircleUser, Download, FileAudio, Gift, Mic, Moon, NotebookPen, PanelLeft, Scissors, Settings as SettingsIcon, Sun, Wand2 } from "lucide-react";
+import { BarChart3, BookOpen, CircleUser, Download, FileAudio, Gift, Mic, Moon, NotebookText, NotebookPen, PanelLeft, Scissors, Settings as SettingsIcon, Sun, Wand2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Art } from "./Art";
 import { DictationPage, FirstUseSheet } from "./DictationPage";
@@ -9,20 +9,24 @@ import { type Section, SettingsSheet } from "./SettingsPage";
 import { Setup } from "./Setup";
 import { NotesPage } from "./NotesPage";
 import { FilesPage } from "./FilesPage";
+import { KotibPage } from "./KotibPage";
 import { SnippetsPage } from "./SnippetsPage";
 import { TransformsPage } from "./TransformsPage";
 import { NoticeCard, PlansDialog } from "./AccountPanel";
 import { WindowButtons } from "./WindowButtons";
 import { InviteDialog } from "./InviteDialog";
+import { factsFrom, inviteMayOpen, rememberBegun, rememberSetup, setupAt, setupBegun, showsSetup } from "./later";
 import { ensureInviteSnippet, inviteDue, lastInviteShown, loadReferral, rememberInviteShown } from "./invite";
 import { LEGAL_VERSION } from "../../../packages/shared/src/plans";
-import { type Referral, type SettingKey, type Settings, finishSetup, recordConsent, setSetting, settings, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
+import { MEETINGS_CHANGED, type Referral, type SettingKey, type Settings, finishSetup, meetingState, recentSessions, recordConsent, setSetting, settings, takeOpenedMeeting, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
+import { applyTheme } from "./theme";
 import { LocaleContext, type MessageKey, translator } from "./i18n";
 import { useLibraryChanges } from "./library-events";
 import { type IncomingFile, nextIncoming } from "./files";
 import { useIncomingFiles } from "./opened-files";
+import { useAppEvent } from "./app-event";
 
-type Page = "dictation" | "insights" | "dictionary" | "snippets" | "notes" | "files" | "transforms";
+type Page = "dictation" | "insights" | "dictionary" | "snippets" | "notes" | "files" | "kotib" | "transforms";
 
 const PAGES: { id: Page; label: MessageKey; Icon: typeof Mic }[] = [
   { id: "dictation", label: "nav.dictation", Icon: Mic },
@@ -31,6 +35,7 @@ const PAGES: { id: Page; label: MessageKey; Icon: typeof Mic }[] = [
   { id: "snippets", label: "nav.snippets", Icon: Scissors },
   { id: "notes", label: "nav.notes", Icon: NotebookPen },
   { id: "files", label: "nav.files", Icon: FileAudio },
+  { id: "kotib", label: "nav.kotib", Icon: NotebookText },
   { id: "transforms", label: "nav.transforms", Icon: Wand2 },
 ];
 
@@ -53,12 +58,6 @@ function rememberSideOpen(open: boolean) {
   } catch {
     // It opens again next time, nothing more.
   }
-}
-
-/** The chosen theme wins over the system's, and `system` leaves it to the stylesheet. */
-function applyTheme(theme: Settings["theme"]) {
-  if (theme === "system") document.documentElement.removeAttribute("data-theme");
-  else document.documentElement.setAttribute("data-theme", theme);
 }
 
 function isDark(theme: Settings["theme"]): boolean {
@@ -92,6 +91,30 @@ export function App() {
   const [inviteOpen, setInviteOpen] = useState(false);
   // A voice message opened with Yozma or dropped on the window, for the Files page to take.
   const [incoming, setIncoming] = useState<IncomingFile | null>(null);
+
+  // Kotib is not ready for everyone yet: only builds made for trying it have its page.
+  const [kotib, setKotib] = useState(false);
+  // The microphone is on for as long as a meeting is recorded: every page says so.
+  const [meetingOn, setMeetingOn] = useState(false);
+  const lookAtMeetings = useCallback(() => {
+    void meetingState().then((state) => {
+      setKotib(state.available);
+      setMeetingOn(state.recording !== null);
+    }, () => {});
+  }, []);
+  useEffect(lookAtMeetings, [lookAtMeetings]);
+  useAppEvent(MEETINGS_CHANGED, lookAtMeetings);
+  const [begun, setBegun] = useState(setupBegun);
+  const settingUp = current !== null && showsSetup(current.onboarded, begun);
+  useEffect(() => {
+    if (!settingUp) return;
+    rememberBegun(true);
+    setBegun(true);
+  }, [settingUp]);
+  const endSetup = useCallback(() => {
+    rememberBegun(false);
+    setBegun(false);
+  }, []);
 
   const locale = current?.locale ?? "uz-Latn";
   const t = translator(locale);
@@ -137,18 +160,34 @@ export function App() {
   }, []);
   const revealed = useCallback(() => setReminded(null), []);
 
+  // The call card brings the Hub, or opens it: its meeting opens on the Kotib page.
+  const [openedMeeting, setOpenedMeeting] = useState<number | null>(null);
+  useEffect(() => {
+    const look = () =>
+      void takeOpenedMeeting().then((id) => {
+        if (id === null) return;
+        setSheet(null);
+        setPage("kotib");
+        setOpenedMeeting(id);
+      }, () => {});
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, []);
+  const meetingOpened = useCallback(() => setOpenedMeeting(null), []);
+
   // Once set up and signed in: the invite phrase joins the snippets, and the invite window opens
-  // by itself on the first visit and then at most once a week.
-  const onboarded = current?.onboarded ?? false;
+  // by itself, once Yozma has been of some use, and then at most once a week.
+  const onboarded = current !== null && !settingUp;
   useEffect(() => {
     if (!onboarded) return;
     let gone = false;
-    void loadReferral().then((info) => {
+    void Promise.all([loadReferral(), recentSessions().catch(() => [])]).then(([info, sessions]) => {
       if (gone || !info) return;
       setInvite(info);
       void ensureInviteSnippet(info).catch(() => {});
       const now = Date.now();
-      if (!firstUse && inviteDue(info, lastInviteShown(), now)) {
+      if (inviteMayOpen(factsFrom(sessions).dictations, setupAt(), now) && inviteDue(info, lastInviteShown(), now)) {
         rememberInviteShown(now);
         setInviteOpen(true);
       }
@@ -156,7 +195,6 @@ export function App() {
     return () => {
       gone = true;
     };
-    // Only when setup finishes or the Hub opens; the first-use sheet waits for the next visit.
   }, [onboarded]);
 
   const showFile = useCallback((path: string) => {
@@ -190,15 +228,27 @@ export function App() {
   const finish = useCallback(async () => {
     try {
       await finishSetup();
+      rememberSetup(Date.now());
       // Written down where it can be shown later. Not getting through does not stop anyone.
       void recordConsent(LEGAL_VERSION).catch(() => {});
       setCurrent(await settings());
+      endSetup();
       setProblem(null);
-      setFirstUse(true);
+      return true;
     } catch {
-      setProblem("problem.save");
+      return false;
     }
-  }, []);
+  }, [endSetup]);
+
+  // The account went through it elsewhere, and the app has that written down by now.
+  const skipSetup = useCallback(
+    () =>
+      void settings().then((now) => {
+        setCurrent(now);
+        if (now.onboarded) endSetup();
+      }, () => {}),
+    [endSetup],
+  );
 
   if (!current) {
     return problem ? (
@@ -208,10 +258,10 @@ export function App() {
     ) : null;
   }
 
-  if (!current.onboarded) {
+  if (settingUp) {
     return (
       <LocaleContext.Provider value={locale}>
-        <Setup current={current} onChoose={(key, value) => void choose(key, value)} onFinish={() => void finish()} onSkip={rereadSettings} />
+        <Setup current={current} onChoose={(key, value) => void choose(key, value)} onFinish={finish} onSkip={skipSetup} />
       </LocaleContext.Provider>
     );
   }
@@ -250,7 +300,7 @@ export function App() {
               <span className="side-label">Yozma</span>
             </div>
             <div className="nav">
-              {PAGES.map(({ id, label, Icon }) => (
+              {PAGES.filter(({ id }) => id !== "kotib" || kotib).map(({ id, label, Icon }) => (
                 <button
                   key={id}
                   type="button"
@@ -264,6 +314,7 @@ export function App() {
                 >
                   <Icon size={15} strokeWidth={1.6} />
                   <span className="side-label">{t(label)}</span>
+                  {id === "kotib" && meetingOn && <span className="live-dot" role="img" aria-label={t("kotib.recording")} />}
                 </button>
               ))}
             </div>
@@ -296,7 +347,8 @@ export function App() {
             )}
             {page === "dictation" && (
               <DictationPage
-                hotkey={current.hotkey}
+                current={current}
+                onSettings={rereadSettings}
                 onFirstUse={() => setFirstUse(true)}
                 onOpenVoice={() => {
                   setInsightsTab("voice");
@@ -315,6 +367,21 @@ export function App() {
             {page === "snippets" && <SnippetsPage />}
             {page === "notes" && <NotesPage hotkey={current.hotkey} reveal={reminded} onRevealed={revealed} />}
             {page === "files" && <FilesPage onPlans={() => setPlansOpen(true)} incoming={incoming} />}
+            {page === "kotib" && (
+              <KotibPage
+                detect={current.kotib_detect === "on"}
+                onDetect={(on) => void choose("kotib_detect", on ? "on" : "off")}
+                auto={current.kotib_summary === "on"}
+                onAuto={(on) => void choose("kotib_summary", on ? "on" : "off")}
+                naming={current.kotib_title === "on"}
+                onNaming={(on) => void choose("kotib_title", on ? "on" : "off")}
+                remind={current.kotib_remind === "on"}
+                onRemind={(on) => void choose("kotib_remind", on ? "on" : "off")}
+                opened={openedMeeting}
+                onOpened={meetingOpened}
+                onPlans={() => setPlansOpen(true)}
+              />
+            )}
             {page === "transforms" && <TransformsPage current={current} onChoose={(key, value) => void choose(key, value)} />}
             <LearnedNotice />
           </main>

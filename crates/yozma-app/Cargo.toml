@@ -10,9 +10,10 @@ description = "Connects hook, audio, speech, text, insertion, bar and storage in
 log = { version = "0.4", features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 serde_json = "1"
-tokio = { version = "1", features = ["io-util", "net", "rt"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }
 yozma-audio = { path = "../yozma-audio" }
 yozma-bar = { path = "../yozma-bar" }
+yozma-calendar = { path = "../yozma-calendar" }
 yozma-cloud = { path = "../yozma-cloud" }
 yozma-core = { path = "../yozma-core" }
 yozma-store = { path = "../yozma-store" }
@@ -22,10 +23,12 @@ yozma-stt = { path = "../yozma-stt" }
 yozma-win = { path = "../yozma-win" }
 # Test builds only: tinyasr is GPL-3.0 (see yozma-local).
 yozma-local = { path = "../yozma-local", optional = true }
+# Kotib writes meetings down only with it, so the voices in them are told apart only then.
+yozma-voices = { path = "../yozma-voices", optional = true }
 
 [features]
 # Uzbek speech to text on the computer (tinyasr), the backend as the way out. Test builds only.
-local-stt = ["dep:yozma-local"]
+local-stt = ["dep:yozma-local", "dep:yozma-voices"]
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"

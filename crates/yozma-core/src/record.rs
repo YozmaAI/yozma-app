@@ -16,6 +16,8 @@ pub struct LatencyReport {
 pub enum InsertMethod {
     Paste,
     Type,
+    /// Yozma's own page puts it in its field.
+    Page,
     Undo,
 }
 
@@ -24,6 +26,7 @@ impl InsertMethod {
         match self {
             InsertMethod::Paste => "paste",
             InsertMethod::Type => "type",
+            InsertMethod::Page => "page",
             InsertMethod::Undo => "undo",
         }
     }

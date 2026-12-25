@@ -131,6 +131,12 @@ jobs:
       - name: No dev data in the build
         run: |
           if grep -l 'Sinov Akkaunti' apps/desktop/dist/assets/*.js; then echo "dev data reached the build"; exit 1; fi
+      # Without this macOS gives the app silence instead of the microphone, and asks nobody.
+      - name: Check that the app may use the microphone
+        run: |
+          codesign -d --entitlements - --xml target/release/bundle/macos/Yozma.app > entitlements.xml
+          grep -q com.apple.security.device.audio-input entitlements.xml
+          codesign -dv target/release/bundle/macos/Yozma.app
       - uses: actions/upload-artifact@v4
         with:
           name: yozma-plus-mac

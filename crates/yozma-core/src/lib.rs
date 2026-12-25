@@ -6,6 +6,7 @@
 
 pub mod adpcm;
 pub mod audio;
+pub mod calls;
 pub mod engine;
 pub mod errors;
 pub mod fake;
@@ -15,6 +16,7 @@ pub mod pipeline;
 pub mod ports;
 pub mod record;
 pub mod resample;
+pub mod sentences;
 pub mod session;
 pub mod settings;
 pub mod strings;

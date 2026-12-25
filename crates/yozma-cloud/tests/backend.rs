@@ -2,13 +2,13 @@
 //! The real backend answers the same way in `tools/dictation-test/cloud-probe.ps1`.
 
 use base64::Engine as _;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use yozma_cloud::{
-    Cloud, CloudConfig, CredentialStore, ErrorKind, LoginCheck, LoginProblem, MemoryCredentials, Provider, SyncReport, UnsentEvent,
-    UsageOutbox, flush_usage, sync_library,
+    Cloud, CloudConfig, CredentialStore, ErrorKind, LoginCheck, LoginProblem, MeetingAnswer, MeetingWords, MemoryCredentials, Provider,
+    SummaryTurn, SyncReport, UnsentEvent, UsageOutbox, flush_usage, sync_library,
 };
 use yozma_core::library::{LibraryCursor, LibraryData, LibraryItem, LibraryKind, LibraryStore, RemoteStat, StatKind, StatRow};
 use yozma_core::ports::{SttFailure, SttRequest};
@@ -588,6 +588,76 @@ async fn a_promo_code_that_cannot_be_used_says_so_and_the_login_stays() {
     let error = cloud.redeem_promo("YOZMA-XXXX").await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::PromoInvalid);
     assert!(credentials.load().is_some());
+}
+
+fn words() -> MeetingWords {
+    let turns = vec![SummaryTurn { side: "them", person: None, start_ms: 2_000, text: "Qachon?".into() }];
+    MeetingWords { id: "uid-1".into(), seconds: 60, locale: Locale::UzLatin, notes: "eslatma".into(), turns, people: BTreeMap::new() }
+}
+
+#[tokio::test]
+async fn who_said_it_goes_along_when_it_is_known() {
+    let refresh = pair("a", "r2");
+    let answer = r#"{"answer":"Zarina.","moments":[],"usage":{}}"#;
+    let (url, seen, _) = backend(vec![(200, &refresh), (200, answer), (200, answer)]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    let mut words = words();
+    cloud.ask_meeting(&words, "Kim?", None, &[]).await.unwrap();
+    words.turns[0].person = Some(2);
+    words.people.insert(2, "Zarina".into());
+    cloud.ask_meeting(&words, "Kim?", None, &[]).await.unwrap();
+    let requests = seen.lock().unwrap();
+    let (unknown, known) = (requests[1].json(), requests[2].json());
+    assert!(unknown.get("people").is_none() && unknown["turns"][0].get("person").is_none(), "{unknown}");
+    assert_eq!(known["turns"], serde_json::json!([{ "side": "them", "person": 2, "startMs": 2000, "text": "Qachon?" }]));
+    assert_eq!(known["people"], serde_json::json!([{ "person": 2, "name": "Zarina" }]));
+}
+
+#[tokio::test]
+async fn a_question_goes_with_the_meeting_and_what_was_asked_before() {
+    let refresh = pair("a", "r2");
+    let (url, seen, _) = backend(vec![(200, &refresh), (200, r#"{"answer":"Juma kuni.","moments":[2000],"usage":{}}"#)]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    let earlier =
+        [MeetingAnswer { question: String::new(), command: Some("todos".into()), answer: "Sinov haqida.".into(), moments: vec![0] }];
+    let answer = cloud.ask_meeting(&words(), "Qachon?", None, &earlier).await.unwrap();
+    assert_eq!(answer, MeetingAnswer { question: "Qachon?".into(), command: None, answer: "Juma kuni.".into(), moments: vec![2_000] });
+    let requests = seen.lock().unwrap();
+    assert!(requests[1].line.starts_with("POST /v1/kotib/meetings/uid-1/ask "), "{}", requests[1].line);
+    let body = requests[1].json();
+    assert_eq!((&body["question"], &body["locale"], &body["seconds"]), (&"Qachon?".into(), &"uz-Latn".into(), &60.into()));
+    assert_eq!(body["earlier"], serde_json::json!([{ "question": "", "command": "todos", "answer": "Sinov haqida." }]));
+    assert!(body.get("id").is_none());
+}
+
+#[tokio::test]
+async fn a_meeting_goes_as_text_and_its_summary_comes_back() {
+    const SUMMARY: &str = r#"{"summary":{"title":"Sinov","tldr":"Juma kuni.","topics":[{"title":"Reja","points":[{"text":"Sinov","startMs":2000}]}],"decisions":[],"nextSteps":[{"action":"Yuborish","owner":null,"due":"juma","startMs":9000}],"openQuestions":[],"corrections":[{"turn":1,"wrong":"juna","right":"juma"}]},"usage":{}}"#;
+    let refresh = pair("a", "r2");
+    let (url, seen, _) = backend(vec![(200, &refresh), (200, SUMMARY)]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    let summary = cloud.summarize_meeting(&words(), "sales", false).await.unwrap();
+    assert_eq!(summary.next_steps[0].due.as_deref(), Some("juma"));
+    assert_eq!(summary.corrections[0].right, "juma");
+    // The corrections go into the transcript, not beside the summary.
+    let kept = serde_json::to_string(&summary).unwrap();
+    assert!(!kept.contains("corrections") && !kept.contains("draft"), "{kept}");
+    assert_eq!((summary.template.as_deref(), summary.draft), (Some("sales"), false));
+    let requests = seen.lock().unwrap();
+    assert!(requests[1].line.starts_with("POST /v1/kotib/meetings/uid-1/summary "), "{}", requests[1].line);
+    let body = requests[1].json();
+    assert_eq!((&body["seconds"], &body["locale"], &body["notes"]), (&60.into(), &"uz-Latn".into(), &"eslatma".into()));
+    assert_eq!((&body["template"], &body["draft"]), (&"sales".into(), &false.into()));
+    assert_eq!(body["turns"], serde_json::json!([{ "side": "them", "startMs": 2000, "text": "Qachon?" }]));
+}
+
+#[tokio::test]
+async fn a_summary_the_plan_does_not_include_says_so() {
+    let refresh = pair("a", "r2");
+    let (url, _, _) = backend(vec![(200, &refresh), (403, r#"{"error":{"code":"PLAN_REQUIRED"}}"#)]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    let error = cloud.summarize_meeting(&words(), "general", true).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::PlanRequired);
 }
 
 const REFERRAL: &str = r#"{"enabled":true,"mode":"words","code":"ABCD2345","link":"https://yozma.app/?ref=ABCD2345","invited":2,"qualified":1,"rewardWords":300,"bonusWords":300,"trial":{"friends":3,"days":7,"words":3000,"granted":false},"canEnterCode":true,"invitedBy":false}"#;
