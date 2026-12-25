@@ -1,59 +1,42 @@
-# Temporary: checks on Windows that the test copy's installer puts the app and the models in place.
+# Temporary: checks on Windows that the test copy's installer works over the released app.
 name: Test copy check
 on:
   push:
     branches: ["claude/project-thread-gi38nt"]
 permissions:
   contents: read
-  actions: read
 jobs:
   check:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: yozma-plus-windows
-          run-id: 51711550935
-          github-token: ${{ github.token }}
-          path: app
       - shell: bash
         run: |
           set -euo pipefail
-          mkdir models && cd models
-          base="https://raw.githubusercontent.com/dkaraush/tinyasr/fcb04d3b46fde69a6f73461a75567f94d613f0f9/models"
-          for f in uz.tzf en-ru-uk.tzf silero_vad.onnx; do curl -fsSL --retry 3 "$base/$f.gz" | gunzip > "$f"; done
-          ls -la
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/dkaraush/tinyasr/fcb04d3b46fde69a6f73461a75567f94d613f0f9/models/uz.tzf.gz | gunzip > uz.tzf
+          curl -fsSL --retry 3 -o live.exe https://yozma.app/download/Yozma-setup.exe
+          sha256sum uz.tzf live.exe
+          # A model that differs from the released one in its last weights, so the swap can be seen.
+          python -c "b=bytearray(open('uz.tzf','rb').read()); b[-64:]=bytes(64); open('new.tzf','wb').write(b)"
       - shell: pwsh
         run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
-          $app = (Get-ChildItem app\*.exe)[0].FullName
-          # As the released copy is there first, install that, then the test copy over it.
-          Invoke-WebRequest https://yozma.app/download/Yozma-setup.exe -OutFile live.exe
-          Start-Process -Wait .\live.exe -ArgumentList '/S'
-          (Get-Item "$env:LOCALAPPDATA\Yozma\Yozma.exe").VersionInfo.ProductVersion
-          & "C:\Program Files (x86)\NSIS\makensis.exe" /V2 "/DOUT=$PWD\Yozma-sinov-setup.exe" "/DAPP=$app" "/DMODELS=$PWD\models" tools\test-copy\sinov.nsi
+          $nsis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Select-Object -Last 3 }
+          python tools\test-copy\yigish.py live.exe uz.tzf new.tzf Yozma-sinov-setup.exe $nsis
           if ($LASTEXITCODE) { exit 1 }
-          Start-Process "$env:LOCALAPPDATA\Yozma\Yozma.exe"; Start-Sleep 8
-          $p = Start-Process -Wait -PassThru .\Yozma-sinov-setup.exe -ArgumentList '/S'
-          "installer exit $($p.ExitCode)"
-          Get-ChildItem -Recurse "$env:LOCALAPPDATA\Yozma" | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
-          (Get-Item "$env:LOCALAPPDATA\Yozma\Yozma.exe").VersionInfo.ProductVersion
-          foreach ($f in 'uz.tzf','en-ru-uk.tzf','silero_vad.onnx') {
-            if ((Get-FileHash "$env:LOCALAPPDATA\Yozma\tinyasr\$f").Hash -ne (Get-FileHash "models\$f").Hash) { "$f differs"; exit 1 }
+          $exe = "$env:LOCALAPPDATA\Yozma\Yozma.exe"
+          foreach ($round in 'fresh', 'over a running copy') {
+            $p = Start-Process -Wait -PassThru .\Yozma-sinov-setup.exe -ArgumentList '/S'
+            "$round : installer exit $($p.ExitCode)"
+            if ($p.ExitCode) { exit 1 }
+            "version $((Get-Item $exe).VersionInfo.ProductVersion), $((Get-FileHash $exe).Hash.ToLower())"
+            $a = Start-Process -PassThru $exe; Start-Sleep 15
+            "running: $(-not $a.HasExited)"
+            if ($a.HasExited) { "exit code $($a.ExitCode)" }
+            Get-Process Yozma -ErrorAction SilentlyContinue | Format-Table Id, StartTime, Responding
           }
-          $a = Start-Process -PassThru "$env:LOCALAPPDATA\Yozma\Yozma.exe"; Start-Sleep 15
-          "running: $(-not $a.HasExited)"
-          Get-ChildItem "$env:LOCALAPPDATA\Yozma\logs" -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -Tail 40 }
-          if ($a.HasExited) { exit 1 }
-      - uses: dtolnay/rust-toolchain@stable
-      # The same speech code as the app, on Windows, with the installed folder and a spoken test tone.
-      - shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.Speech
-          $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
-          $s.SetOutputToWaveFile("$PWD\say.wav", (New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 16000, Sixteen, Mono))
-          $s.Speak("Good morning, the meeting starts at ten."); $s.Dispose()
-          "$PWD\say.wav" | Out-File -Encoding ascii list.txt
-          cargo run -q --release -p yozma-local --example local_check -- "$env:LOCALAPPDATA\Yozma\tinyasr" list.txt
+          Get-ChildItem -Recurse "$env:LOCALAPPDATA\Yozma" | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+          Get-ChildItem "$env:LOCALAPPDATA\Yozma\logs" -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -Tail 30 }
+          if (-not (Get-Process Yozma -ErrorAction SilentlyContinue)) { exit 1 }
+          Get-Process Yozma | Stop-Process -Force
