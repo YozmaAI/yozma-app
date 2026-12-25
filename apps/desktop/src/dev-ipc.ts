@@ -4,6 +4,8 @@
 //   http://localhost:1420/?setup            the first-run steps
 //   http://localhost:1420/?setup&signedout  the same, not signed in yet
 //   http://localhost:1420/?setup&step=signIn&login=expired   or offline, or restricted
+//   http://localhost:1420/?setup&step=try&said   the first sentence, heard; &mac=new for a Mac on 27.3
+//   http://localhost:1420/?cards=voice      a card on the first page, or typing (with &mac=new), handsFree, source
 //   http://localhost:1420/?empty            a window with no dictations yet
 //   http://localhost:1420/?locale=ru&theme=dark
 //   http://localhost:1420/?page=settings&section=system    or account, or privacy
@@ -20,12 +22,14 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { withMerged, withName } from "./meetings";
-import type { Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, Transform } from "./api";
+import type { Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, SystemAccess, Transform } from "./api";
 
 const query = new URLSearchParams(location.search);
 const now = Date.now();
 
 if (query.has("invite")) localStorage.removeItem("yozma.invite-shown");
+if (query.get("cards") === "typing") localStorage.setItem("yozma.typing-wanted", "0");
+if (query.has("cards")) localStorage.setItem("yozma.cards", JSON.stringify({ seen: [], current: query.get("cards"), day: new Date().toDateString() }));
 const invite: Referral = {
   enabled: true,
   mode: query.has("words") ? "words" : query.has("trial") ? "plus_trial" : "discount",
@@ -91,6 +95,7 @@ let sessions: Session[] = query.has("empty")
         text: "Oʻzbekiston Respublikasi poytaxti Toshkent shahri hisoblanadi.",
         hasAudio: true,
         original: "oʻzbekiston respublikasi poytaxti toshkent shahri hisoblanadi",
+        handsFree: false,
       },
       {
         id: "b",
@@ -104,6 +109,7 @@ let sessions: Session[] = query.has("empty")
         text: "Salom, bugun soat uchda uchrashamiz.",
         hasAudio: true,
         original: null,
+        handsFree: false,
       },
       {
         id: "c",
@@ -117,6 +123,7 @@ let sessions: Session[] = query.has("empty")
         text: null,
         hasAudio: true,
         original: null,
+        handsFree: false,
       },
     ];
 
@@ -189,7 +196,6 @@ const profile: Account = {
   allowed: true,
 };
 
-let testing = 0;
 
 /** One second of a soft tone, so the play button has something to play in a browser. */
 function toneWav(): ArrayBuffer {
@@ -624,11 +630,6 @@ mockIPC((command, args) => {
       return undefined;
     case "mic_level":
       return { level: 0.25 + 0.25 * Math.sin(Date.now() / 160), failure: query.get("micfail") } satisfies MicLevel;
-    case "key_state": {
-      testing += 1;
-      const phase = testing % 30;
-      return { held: phase > 10 && phase < 22, presses: testing > 10 ? 1 : 0 } satisfies KeyState;
-    }
     case "plugin:app|version":
       return "0.3.2";
     case "file_transcribe_path":
@@ -811,23 +812,34 @@ mockIPC((command, args) => {
     case "mic_test_start":
     case "mic_test_stop":
     case "open_mic_settings":
-    case "key_test_start":
-    case "key_test_stop":
     case "shortcut_capture_start":
     case "shortcut_capture_stop":
     case "open_keyboard_settings":
       return undefined;
     case "shortcut_capture_take":
       return null;
-    // `?mac` shows the Mac's windows; `=typing`, `=mic`, `=asking` or `=misplaced` what stands in the way.
-    case "system_access":
+    // `?mac` shows the Mac's windows: `=old` with one switch, `=new` as on macOS 27.3, `=chosen` with only
+    // some apps allowed there, `=blocked` or `=asking` for the microphone, `=misplaced`.
+    case "system_access": {
+      const mac = query.get("mac") ?? "";
+      const allowed = Date.now() > typingGivenAt || !["old", "new", "chosen", "asking"].includes(mac);
       return {
-        typing: query.get("mac") !== "typing" || Date.now() > typingGivenAt,
-        mic: query.get("mac") === "mic" ? "blocked" : query.get("mac") === "asking" ? "not_asked" : "given",
-        misplaced: query.get("mac") === "misplaced",
-      };
+        typing: allowed ? "all" : mac === "chosen" ? "chosen" : "no",
+        picker: ["new", "chosen", "asking"].includes(mac),
+        mic: mac === "blocked" ? "blocked" : mac === "asking" ? "not_asked" : "given",
+        misplaced: mac === "misplaced",
+      } satisfies SystemAccess;
+    }
+    // With `?said` the first sentence is heard a moment after the page asks for it.
+    case "first_try":
+      if ((args as { on: boolean }).on && query.has("said"))
+        setTimeout(() => {
+          sessions = [{ id: `first-${Date.now()}`, state: "done", startedAtMs: Date.now(), wordCount: 3, appCategory: "other", errorCode: null, releaseToTextMs: 700, durationMs: 2400, text: "Yaxşi, rahmat! Özingçi?", hasAudio: true, original: null, handsFree: false }, ...sessions];
+        }, 1500);
+      return undefined;
     case "ask_for_typing":
-      typingGivenAt = Date.now() + 2500;
+      // `&slow` leaves the help on the screen.
+      if (!query.has("slow")) typingGivenAt = Date.now() + 2500;
       return undefined;
     case "open_again":
       return undefined;

@@ -8,6 +8,7 @@
 //! The dictation key is Fn (Globe) by default: Caps Lock cannot be held on a Mac. What macOS itself
 //! does on Fn is a system setting that nothing here changes; the app shows where to turn it off.
 
+use crate::access::{KeySight, Typing};
 use crate::gesture::{Gesture, GestureAction};
 use crate::mac_ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFMachPortRef, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
@@ -16,11 +17,15 @@ use crate::mac_ffi::{
     CGEventTapEnable, CGEventTapIsEnabled, FLAG_CAPS_LOCK, FLAG_COMMAND, FLAG_CONTROL, FLAG_OPTION, FLAG_RIGHT_OPTION, FLAG_SHIFT,
     K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_SOURCE_STATE_HID, K_CG_EVENT_SOURCE_USER_DATA,
     K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_HEAD_INSERT_EVENT_TAP,
-    K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_SESSION_EVENT_TAP, PlatformError, is_accessible, kCFAllocatorDefault, kCFRunLoopDefaultMode,
+    K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_SESSION_EVENT_TAP, PlatformError, kCFAllocatorDefault, kCFRunLoopDefaultMode,
 };
+use crate::system::{gives_typing_app_by_app, typing};
 use crate::typing::{INJECTED_MARKER, MouseSide, tap_key};
+use block2::RcBlock;
+use objc2_app_kit::{NSEvent, NSEventMask};
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -244,6 +249,7 @@ struct HookState {
     is_down: bool,
     /// A key whose press we swallowed: its release must go the same way.
     swallowed_key: Option<u32>,
+    sight: KeySight,
 }
 
 thread_local! {
@@ -255,9 +261,44 @@ static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 /// An event has come through the tap, so it is a live one.
 static HEARD: AtomicBool = AtomicBool::new(false);
 
-/// Whether macOS gave the tap, which is what its permission is for.
-pub fn has_tap() -> bool {
-    !TAP.load(Ordering::SeqCst).is_null()
+/// The keys that can be looked at without a tap, the default first.
+const MODIFIERS: [u32; 4] = [FN_KEY, RIGHT_OPTION, RIGHT_COMMAND, RIGHT_CONTROL];
+
+/// What macOS reports of one of `MODIFIERS`, beside what it answers when asked.
+struct Reported {
+    is_down: AtomicBool,
+    presses: AtomicU32,
+}
+
+static REPORTED: [Reported; 4] = [const { Reported { is_down: AtomicBool::new(false), presses: AtomicU32::new(0) } }; 4];
+
+fn reported(code: u32) -> Option<&'static Reported> {
+    MODIFIERS.iter().position(|modifier| *modifier == code).map(|index| &REPORTED[index])
+}
+
+fn note_report(event: &NSEvent) {
+    let code = u32::from(event.keyCode());
+    let (Some(reported), Some(bit)) = (reported(code), modifier_bit(code)) else { return };
+    let is_down = event.modifierFlags().bits() as u64 & bit != 0;
+    if !reported.is_down.swap(is_down, Ordering::SeqCst) && is_down {
+        reported.presses.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Has macOS report the modifier keys too, in other apps and in Yozma's own windows. It needs no
+/// permission. Once, on the main thread, where the reports arrive.
+pub fn watch_modifiers() {
+    let elsewhere = RcBlock::new(|event: NonNull<NSEvent>| note_report(unsafe { event.as_ref() }));
+    let here = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        note_report(unsafe { event.as_ref() });
+        event.as_ptr()
+    });
+    let watching = [NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::FlagsChanged, &elsewhere), unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::FlagsChanged, &here)
+    }];
+    log::info!("modifier keys reported elsewhere: {}, here: {}", watching[0].is_some(), watching[1].is_some());
+    // For as long as the app runs.
+    std::mem::forget(watching);
 }
 
 fn begin_event(state: &mut HookState) -> u64 {
@@ -495,6 +536,7 @@ fn run(control: Arc<HookControl>, on_event: OnEvent) {
             control: control.clone(),
             is_down: false,
             swallowed_key: None,
+            sight: KeySight::default(),
         });
     });
     let asker = Arc::new(Asker::default());
@@ -561,11 +603,17 @@ impl Default for Asker {
     }
 }
 
+/// Where macOS allows some apps and not others, a tap that hears only those would leave the key dead in
+/// the rest: there the tap is for whoever allowed every app.
 fn keep_asking(control: &HookControl, asker: &Asker) {
     let mut allowed = false;
     while !control.stop.load(Ordering::SeqCst) {
-        let now = is_accessible();
+        let now = typing() == Typing::All;
         if asker.wanted.load(Ordering::SeqCst) {
+            if !now && gives_typing_app_by_app() {
+                std::thread::sleep(PERMISSION_LOOK);
+                continue;
+            }
             let port = Tap::create();
             if !port.is_null() {
                 asker.lost.store(false, Ordering::SeqCst);
@@ -574,7 +622,7 @@ fn keep_asking(control: &HookControl, asker: &Asker) {
             }
         } else if allowed && !now {
             // Only a yes that turned into a no: a late answer is not a refusal.
-            log::warn!("Accessibility was taken away");
+            log::warn!("typing into every app is no longer allowed");
             asker.lost.store(true, Ordering::SeqCst);
         }
         allowed = now;
@@ -589,15 +637,20 @@ fn needs_tick() -> bool {
 /// Without a tap: is the dictation key down now? For choosing another, any that could be one.
 fn look_at_modifiers(state: &mut HookState) {
     let is_down = |code: u32| unsafe { CGEventSourceKeyState(K_CG_EVENT_SOURCE_STATE_HID, code as u16) };
+    let report =
+        |code: u32| reported(code).map_or((false, 0), |key| (key.is_down.load(Ordering::SeqCst), key.presses.load(Ordering::SeqCst)));
     if state.control.capturing.load(Ordering::SeqCst) {
-        if let Some(code) = [FN_KEY, RIGHT_OPTION, RIGHT_COMMAND, RIGHT_CONTROL].into_iter().find(|code| is_down(*code)) {
+        if let Some(code) = MODIFIERS.into_iter().find(|code| is_down(*code) || report(*code).0) {
             state.control.capture(code);
         }
         return;
     }
     let Hotkey::Key(code) = state.control.hotkey() else { return };
     if modifier_bit(code).is_some() {
-        on_look(state, is_down(code));
+        let (reported, presses) = report(code);
+        let now = state.started.elapsed().as_millis() as u64;
+        let down = state.sight.is_down(now, is_down(code), reported, presses);
+        on_look(state, down);
     }
 }
 
@@ -730,6 +783,7 @@ mod tests {
             control: control.clone(),
             is_down: false,
             swallowed_key: None,
+            sight: KeySight::default(),
         };
         (state, control, heard)
     }

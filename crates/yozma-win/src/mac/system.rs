@@ -1,10 +1,12 @@
 //! Links, starting at login, one running copy.
 
-use crate::mac_ffi::{PlatformError, ask_for_accessibility, is_accessible};
+use crate::access::{Typing, gives_app_by_app, typing_state};
+use crate::mac_ffi::{PlatformError, ask_for_accessibility, controls_every_app, is_accessible};
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 pub const MIC_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 pub const SOUND_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.sound";
@@ -26,15 +28,29 @@ pub fn fn_key_is_free() -> bool {
 
 const BUNDLE_ID: &str = "app.yozma.desktop";
 
-/// Whether macOS lets Yozma type the text into other apps (its Accessibility permission). Hearing the
-/// dictation key does not need it.
-pub fn typing_allowed() -> bool {
-    is_accessible() || crate::hook::has_tap()
+/// Whether macOS lets Yozma type the text into other apps: its Accessibility permission, which macOS
+/// 27.3 renamed "System & App Protection Override". Hearing the dictation key does not need it.
+pub fn typing() -> Typing {
+    typing_state(is_accessible(), gives_typing_app_by_app(), controls_every_app)
+}
+
+/// Whether this macOS gives that permission app by app, through a list instead of one switch.
+/// `sw_vers` is asked because macOS may tell an app built for an older one an older version.
+pub fn gives_typing_app_by_app() -> bool {
+    static ANSWER: OnceLock<bool> = OnceLock::new();
+    *ANSWER.get_or_init(|| {
+        let output = Command::new("/usr/bin/sw_vers").arg("-productVersion").output().ok().filter(|output| output.status.success());
+        let version = output.map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
+        let answer = gives_app_by_app(version.as_deref());
+        log::info!("macOS {}, typing allowed app by app: {answer}", version.as_deref().unwrap_or("of an unknown version"));
+        answer
+    })
 }
 
 /// Has macOS show its question, which also puts Yozma on the list, and opens the list itself: the
-/// question comes only once, and whoever has seen it needs the switch. What was allowed is never taken
-/// away here: macOS may be late in telling of it.
+/// question comes only once, and whoever has seen it needs the switch. macOS 27.3 asks nothing, and
+/// there Yozma has to be added to the list by hand. What was allowed is never taken away here: macOS
+/// may be late in telling of it.
 pub fn ask_for_typing() {
     log::info!("typing: asked macOS for Accessibility, allowed: {}", ask_for_accessibility());
     open_uri(TYPING_SETTINGS);

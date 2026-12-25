@@ -1,12 +1,13 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { AudioLines, Check, CircleUser, CreditCard, Laptop, Lock, RefreshCw, ShieldCheck, SlidersHorizontal, Type } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { AccountPanel, PlansDialog, usePlan } from "./AccountPanel";
 import { HistorySync } from "./HistorySync";
 import { withKeycap } from "./Keycap";
 import { Select } from "./Select";
 import { MicDialog } from "./MicDialog";
 import { ShortcutDialog } from "./ShortcutDialog";
+import { TypingDialog, askLabel, useSystemAccess } from "./SystemAccess";
 import { type MicDevice, type SettingKey, type Settings, account, clearHistory, deleteVoices, micDevices, setVoiceDonation, updateCheck, updateInstall } from "./api";
 import { VOICE_CONSENT_VERSION } from "../../../packages/shared/src/plans";
 import { LOCALES, LOCALE_NAMES, type MessageKey, useT } from "./i18n";
@@ -220,6 +221,30 @@ function PlusSpeech({ current, onChoose }: Shared) {
   );
 }
 
+/** On a Mac: whether the text is typed for the person, and the way to change that. */
+function TypingRow() {
+  const t = useT();
+  const access = useSystemAccess();
+  const [helping, setHelping] = useState(false);
+  const close = useCallback(() => setHelping(false), []);
+  if (access === null) return null;
+  const typed = access.typing === "all";
+  return (
+    <div className="group-row">
+      <div>
+        <h3>{t("settings.typing")}</h3>
+        <p>{t(typed ? "settings.typingOn" : access.typing === "chosen" ? "mac.typingChosen" : "settings.typingOff")}</p>
+      </div>
+      {!typed && (
+        <button type="button" className="btn wide" onClick={() => setHelping(true)}>
+          {t(access.typing === "chosen" ? "typing.fix" : askLabel(access))}
+        </button>
+      )}
+      {helping && <TypingDialog access={access} onClose={close} />}
+    </div>
+  );
+}
+
 function System({ current, onChoose }: Shared) {
   const t = useT();
   return (
@@ -228,6 +253,7 @@ function System({ current, onChoose }: Shared) {
       <h2 className="group-title">{t("settings.appGroup")}</h2>
       <div className="group">
         <ToggleRow label="settings.startup" on={current.launch_at_login === "on"} onChange={(on) => onChoose("launch_at_login", on ? "on" : "off")} />
+        <TypingRow />
         <SelectRow
           current={current}
           onChoose={onChoose}

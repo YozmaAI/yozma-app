@@ -1,6 +1,7 @@
 //! Windows platform layer. The gesture and insertion decisions are plain logic so they
 //! can be tested anywhere; only the thin Win32 wrappers need a real desktop.
 
+pub mod access;
 pub mod alphabet;
 pub mod gesture;
 pub mod insert;

@@ -183,7 +183,7 @@ impl ErrorCode {
             ErrorCode::TargetElevated => ("Oyna administrator huquqida, matn tayyor", "Nusxalaş"),
             ErrorCode::TargetPassword => ("Parol maydoniga kiritilmaydi, matn tayyor", "Nusxalaş"),
             ErrorCode::TargetNotEditable => ("Matn maydoniga bosing, matn tayyor", "Nusxalaş"),
-            ErrorCode::TypingNotAllowed => ("Matn nusxalandi, kerakli joyga qöying", "Nusxalaş"),
+            ErrorCode::TypingNotAllowed => ("Nusxalandi, ⌘V bosing", "Nusxalaş"),
             ErrorCode::TargetFocusChanged => ("Oyna özgardi, matn tayyor", "Nusxalaş"),
             ErrorCode::TargetUncertain => ("Maydonni tekşirib bölmadi, matn tayyor", "Nusxalaş"),
             ErrorCode::InsertFailed => ("Kiritib bölmadi, matn tayyor", "Nusxalaş"),
@@ -209,7 +209,7 @@ impl ErrorCode {
             ErrorCode::TargetElevated => ("Ойна администратор ҳуқуқида, матн тайёр", "Нусхалаш"),
             ErrorCode::TargetPassword => ("Парол майдонига киритилмайди, матн тайёр", "Нусхалаш"),
             ErrorCode::TargetNotEditable => ("Матн майдонига босинг, матн тайёр", "Нусхалаш"),
-            ErrorCode::TypingNotAllowed => ("Матн нусхаланди, керакли жойга қўйинг", "Нусхалаш"),
+            ErrorCode::TypingNotAllowed => ("Нусхаланди, ⌘V босинг", "Нусхалаш"),
             ErrorCode::TargetFocusChanged => ("Ойна ўзгарди, матн тайёр", "Нусхалаш"),
             ErrorCode::TargetUncertain => ("Майдонни текшириб бўлмади, матн тайёр", "Нусхалаш"),
             ErrorCode::InsertFailed => ("Киритиб бўлмади, матн тайёр", "Нусхалаш"),
@@ -235,7 +235,7 @@ impl ErrorCode {
             ErrorCode::TargetElevated => ("Окно запущено от администратора, текст готов", "Копировать"),
             ErrorCode::TargetPassword => ("В поле пароля текст не вставляется, текст готов", "Копировать"),
             ErrorCode::TargetNotEditable => ("Нажмите на поле ввода, текст готов", "Копировать"),
-            ErrorCode::TypingNotAllowed => ("Текст скопирован, вставьте его", "Копировать"),
+            ErrorCode::TypingNotAllowed => ("Скопировано, нажмите ⌘V", "Копировать"),
             ErrorCode::TargetFocusChanged => ("Окно сменилось, текст готов", "Копировать"),
             ErrorCode::TargetUncertain => ("Не удалось проверить поле, текст готов", "Копировать"),
             ErrorCode::InsertFailed => ("Не удалось вставить, текст готов", "Копировать"),
@@ -261,7 +261,7 @@ impl ErrorCode {
             ErrorCode::TargetElevated => ("Window runs as administrator, text is ready", "Copy"),
             ErrorCode::TargetPassword => ("Never typed into password fields, text is ready", "Copy"),
             ErrorCode::TargetNotEditable => ("Click a text field, text is ready", "Copy"),
-            ErrorCode::TypingNotAllowed => ("Text copied, paste it where you need it", "Copy"),
+            ErrorCode::TypingNotAllowed => ("Copied, press ⌘V", "Copy"),
             ErrorCode::TargetFocusChanged => ("The window changed, text is ready", "Copy"),
             ErrorCode::TargetUncertain => ("Could not check this field, text is ready", "Copy"),
             ErrorCode::InsertFailed => ("Could not insert, text is ready", "Copy"),
@@ -332,7 +332,7 @@ mod tests {
         for code in ErrorCode::ALL {
             let message = code.message(Locale::UzCyrillic);
             for text in [message.text, message.action] {
-                let cleaned = text.replace("Windows", "").replace("macOS", "").replace("Clipboard", "");
+                let cleaned = text.replace("Windows", "").replace("macOS", "").replace("Clipboard", "").replace("⌘V", "");
                 assert!(!cleaned.chars().any(|ch| ch.is_ascii_alphabetic()), "{code:?}: {text}");
             }
         }

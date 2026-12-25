@@ -1,147 +1,73 @@
 import { describe, expect, it } from "vitest";
-import type { Account } from "./api";
-import {
-  SPEECH_MODEL_MB,
-  STAGES,
-  canLeave,
-  correctLength,
-  hintsFor,
-  hoursSaved,
-  isSkippable,
-  languagesOf,
-  micProblem,
-  needsProof,
-  progressOf,
-  setupDoneElsewhere,
-  signInStatus,
-  stageState,
-  stepsFor,
-  timesFaster,
-  toggleLanguage,
-  typingRate,
-  writingSample,
-} from "./setup-flow";
+import type { Account, Session } from "./api";
+import { LOCALES } from "./i18n";
+import { firstTry, isSkippable, micProblem, setupDoneElsewhere, signInStatus, speechFor, stepFromKept, stepsFor, timesFaster, writingSample } from "./setup-flow";
+
+const WINDOWS = { mac: false, typing: null };
 
 describe("the steps", () => {
-  it("run in the planned order and end with being ready", () => {
-    expect(stepsFor(true)).toEqual(["signIn", "about", "languages", "mic", "key", "practice", "handsFree", "result", "savings"]);
+  it("are two on Windows and three on a Mac", () => {
+    expect(stepsFor(true, WINDOWS)).toEqual(["signIn", "try"]);
+    expect(stepsFor(true, { mac: true, typing: "no" })).toEqual(["signIn", "try", "typing"]);
+    expect(stepsFor(true, { mac: true, typing: "chosen" }), "a few apps are not all of them").toContain("typing");
+    expect(stepsFor(true, { mac: true, typing: null }), "not known yet").toContain("typing");
+  });
+
+  it("do not ask how the text gets into other apps where macOS allows it already", () => {
+    expect(stepsFor(true, { mac: true, typing: "all" })).toEqual(["signIn", "try"]);
   });
 
   it("leave out signing in when there is no backend to sign in to", () => {
-    expect(stepsFor(false)).not.toContain("signIn");
+    expect(stepsFor(false, WINDOWS)).toEqual(["try"]);
   });
 
-  it("ask about giving voices right after the languages, only while the server collects them", () => {
-    expect(stepsFor(true)).not.toContain("voice");
-    expect(stepsFor(true, true)).toEqual(["signIn", "about", "languages", "voice", "mic", "key", "practice", "handsFree", "result", "savings"]);
-    expect(stepsFor(false, true), "no backend, nobody to give to").not.toContain("voice");
-  });
-
-  it("let only a login the backend has confirmed past signing in", () => {
-    expect(canLeave("signIn", { signIn: "verified" })).toBe(true);
-    for (const signIn of ["checking", "signedOut", "restricted", "noAnswer"] as const) {
-      expect(canLeave("signIn", { signIn }), signIn).toBe(false);
-    }
-    expect(canLeave("mic", { signIn: "signedOut" })).toBe(true);
+  it("can all be put off, but for signing in", () => {
     expect(isSkippable("signIn")).toBe(false);
+    expect(isSkippable("try")).toBe(true);
+    expect(isSkippable("typing")).toBe(true);
   });
 
-  it("let the microphone check and the practice be skipped, since nothing depends on them", () => {
-    for (const step of ["mic", "practice", "handsFree"] as const) expect(isSkippable(step), step).toBe(true);
-    expect(isSkippable("key")).toBe(false);
-  });
-
-  it("keep Continue for what has actually worked", () => {
-    for (const step of ["mic", "key", "practice", "handsFree"] as const) expect(needsProof(step), step).toBe(true);
-    for (const step of ["about", "languages", "result", "savings"] as const) expect(needsProof(step), step).toBe(false);
-    expect(isSkippable("languages"), "a speech setting has to come out of it").toBe(false);
-  });
-
-  it("never leave a step with neither way forward", () => {
-    // The key has no skip, and it does not need one: without the key nothing can be dictated.
-    for (const step of stepsFor(true)) {
-      if (needsProof(step) && step !== "key") expect(isSkippable(step), step).toBe(true);
-    }
+  it("go on from a step an older version kept, never to an empty window", () => {
+    expect(stepFromKept(null)).toBeNull();
+    expect(stepFromKept("typing")).toBe("typing");
+    for (const old of ["practice", "handsFree", "savings", "anything"]) expect(stepFromKept(old), old).toBe("try");
   });
 });
 
-describe("the strip along the top", () => {
-  const steps = stepsFor(true, true);
-
-  it("has a stage for every step, in order, with none left out", () => {
-    expect(STAGES.flatMap((stage) => stage.steps)).toEqual(steps);
-  });
-
-  it("knows what is behind, what is now and what is ahead", () => {
-    expect(STAGES.map((stage) => stageState(stage, "key", steps))).toEqual(["past", "now", "later", "later"]);
-    expect(STAGES.map((stage) => stageState(stage, "languages", steps))).toEqual(["past", "now", "later", "later"]);
-    expect(STAGES.map((stage) => stageState(stage, "signIn", steps))).toEqual(["now", "later", "later", "later"]);
-  });
-
-  it("moves its line forward with every step and never quite ends", () => {
-    const line = steps.map((step) => progressOf(step, steps));
-    expect(line).toEqual([...line].sort((a, b) => a - b));
-    expect(new Set(line).size).toBe(steps.length);
-    expect(line[line.length - 1]).toBeLessThan(100);
+describe("the speech language to start from", () => {
+  it("is Russian for the Russian screens and Uzbek for the rest", () => {
+    expect(LOCALES.map(speechFor)).toEqual(["uz-UZ,en-US", "uz-UZ,en-US", "ru-RU,en-US", "uz-UZ,en-US"]);
   });
 });
 
-describe("the languages", () => {
-  it("start from what the speech setting says", () => {
-    expect(languagesOf("uz-UZ,en-US")).toEqual(["uz"]);
-    expect(languagesOf("ru-RU,en-US")).toEqual(["ru"]);
+describe("the first sentence", () => {
+  const session = (state: string, text: string | null, startedAtMs = 200, errorCode: string | null = null): Session => ({
+    id: state, state, startedAtMs, wordCount: 1, appCategory: "other", errorCode, releaseToTextMs: null, durationMs: 1000, text, hasAudio: false, original: null, handsFree: false,
   });
 
-  it("make the speech setting, Uzbek first whenever it is chosen", () => {
-    expect(hintsFor(["uz"])).toBe("uz-UZ,en-US");
-    expect(hintsFor(["ru"])).toBe("ru-RU,en-US");
-    expect(hintsFor(["ru", "uz"])).toBe("uz-UZ,en-US");
-    expect(hintsFor([]), "nothing chosen saves nothing").toBeNull();
+  it("is there once a dictation has text, typed or copied alike", () => {
+    for (const state of ["done", "copied"]) expect(firstTry([session(state, "Salom")], 100).said?.text, state).toBe("Salom");
   });
 
-  it("tick on and off and keep their order", () => {
-    expect(toggleLanguage(["uz"], "ru")).toEqual(["uz", "ru"]);
-    expect(toggleLanguage(["ru"], "uz")).toEqual(["uz", "ru"]);
-    expect(toggleLanguage(["uz", "ru"], "uz")).toEqual(["ru"]);
-    expect(toggleLanguage(["uz"], "uz")).toEqual([]);
+  it("is not one from before, nor one still on its way", () => {
+    expect(firstTry([session("done", "Salom", 50)], 100)).toEqual({ said: null, failure: null });
+    expect(firstTry([session("processing", null)], 100)).toEqual({ said: null, failure: null });
+    expect(firstTry([], 100)).toEqual({ said: null, failure: null });
   });
 
-  it("each say how much room their model takes", () => {
-    for (const size of Object.values(SPEECH_MODEL_MB)) expect(size).toBeGreaterThan(0);
+  it("says why it did not come, until the next one does", () => {
+    const failed = session("failed", null, 200, "MIC_NOT_FOUND");
+    expect(firstTry([failed], 100).failure).toBe("MIC_NOT_FOUND");
+    expect(firstTry([session("done", "Salom", 300), failed], 100)).toMatchObject({ said: { text: "Salom" }, failure: null });
   });
 });
 
-describe("the numbers at the end", () => {
-  it("say how many times faster, and never less than once", () => {
+describe("how many times faster", () => {
+  it("is to one decimal, and never less than once", () => {
     expect(timesFaster(160, 40)).toBe(4);
     expect(timesFaster(130, 40)).toBe(3.3);
     expect(timesFaster(30, 90)).toBe(1);
     expect(timesFaster(130, 0)).toBe(1);
-  });
-
-  it("count a five-day week, and nobody saves less than nothing", () => {
-    expect(hoursSaved(6, 160, 40)).toBe(23);
-    expect(hoursSaved(6, 40, 90)).toBe(0);
-    expect(hoursSaved(6, 0, 40)).toBe(0);
-  });
-});
-
-describe("the typing race", () => {
-  const sample = "Oʻzbekiston goʻzal";
-
-  it("does not punish anyone for which sign they type in oʻ", () => {
-    for (const sign of ["'", "ʻ", "ʼ", "`", "‘", "’"]) expect(correctLength(`O${sign}zbek`, sample), sign).toBe(6);
-  });
-
-  it("stops counting at the first mistake", () => {
-    expect(correctLength("Oʻzbx", sample)).toBe(4);
-    expect(correctLength("", sample)).toBe(0);
-  });
-
-  it("counts whole words a minute", () => {
-    expect(typingRate("Oʻzbekiston goʻzal", sample, 6)).toBe(20);
-    expect(typingRate("", sample, 30)).toBe(0);
-    expect(typingRate("Oʻzbekiston", sample, 0)).toBe(0);
   });
 });
 
