@@ -1117,12 +1117,12 @@
 }
 
 .floor-inner .lead {
-  max-width: 440px;
+  max-width: 470px;
   margin-top: 11px;
   color: var(--ink-soft);
   font-size: 14.5px;
   line-height: 1.55;
-  text-wrap: balance;
+  text-wrap: pretty;
 }
 
 .floor .dialog {
