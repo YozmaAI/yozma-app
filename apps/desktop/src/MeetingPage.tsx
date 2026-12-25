@@ -240,6 +240,14 @@ export function MeetingView({ id, at, state, onPlans, onBack }: { id: number; at
           }}
         />
       )}
+      {tab === "text" && !live && !finishing && !writing && none && meeting.turns.length > 0 && (
+        <div className="meeting-next">
+          <span>{t("kotibIntro.next")}</span>
+          <button type="button" className="btn solid" onClick={() => setTab("summary")}>
+            {t("kotib.summary")}
+          </button>
+        </div>
+      )}
       {tab === "text" && <Transcript meeting={meeting} live={live} seen={seen.current} jump={jump} onJumped={() => setJump(null)} onRename={rename} onMerge={merge} />}
       <MeetingQuestions meeting={meeting} live={live} open={asking} onOpen={setAsking} seen={seen.current} onPlans={onPlans} onAnswered={readAgain} onJump={showInText} />
     </div>

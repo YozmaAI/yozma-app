@@ -1,4 +1,4 @@
-import { AudioLines, CalendarPlus, Search, Settings2 } from "lucide-react";
+import { AudioLines, CalendarPlus, CircleHelp, Search, Settings2 } from "lucide-react";
 import { useCallback, useContext, useEffect, useState } from "react";
 import { useAppEvent } from "./app-event";
 import {
@@ -16,6 +16,7 @@ import { CalendarRows, ConnectDialog, UpcomingMeetings, useCalendar } from "./Ca
 import { clock } from "./files";
 import { dayKey, formatDay, formatTimeOfDay } from "./format";
 import { LocaleContext, type MessageKey, useT } from "./i18n";
+import { KotibIntro, introSeen } from "./KotibIntro";
 import { type MeetingTab, MeetingView, type Opening } from "./MeetingPage";
 import { startProblem } from "./meetings";
 import { PageHead } from "./PageHead";
@@ -37,6 +38,7 @@ export function KotibPage({
   opened,
   onOpened,
   onPlans,
+  onIntroduced,
 }: {
   detect: boolean;
   onDetect: (on: boolean) => void;
@@ -53,6 +55,8 @@ export function KotibPage({
   opened: number | null;
   onOpened: () => void;
   onPlans: () => void;
+  /** The introduction has been read, or passed over. */
+  onIntroduced: () => void;
 }) {
   const t = useT();
   const [state, setState] = useState<MeetingState | null>(null);
@@ -64,6 +68,7 @@ export function KotibPage({
   const [starting, setStarting] = useState(false);
   const [settings, setSettings] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [introducing, setIntroducing] = useState(() => !introSeen());
   const [problem, setProblem] = useState<MessageKey | null>(null);
   const { calendar, read: readCalendar } = useCalendar();
 
@@ -124,6 +129,17 @@ export function KotibPage({
   }
 
   const recording = state?.recording ?? null;
+  // Not in the way of a meeting going on.
+  if (introducing && state !== null && recording === null) {
+    return (
+      <KotibIntro
+        onDone={() => {
+          setIntroducing(false);
+          onIntroduced();
+        }}
+      />
+    );
+  }
   return (
     <div className="page-inner narrow">
       <PageHead title={t("nav.kotib")} badge={t("kotib.badge")}>
@@ -145,6 +161,9 @@ export function KotibPage({
               <Search size={14} strokeWidth={1.6} />
             </button>
           ))}
+        <button type="button" className="icon-btn" aria-label={t("kotibIntro.again")} title={t("kotibIntro.again")} onClick={() => setIntroducing(true)}>
+          <CircleHelp size={14} strokeWidth={1.6} />
+        </button>
         <button type="button" className="icon-btn" aria-label={t("kotib.settings")} title={t("kotib.settings")} aria-expanded={settings} onClick={() => setSettings(!settings)}>
           <Settings2 size={14} strokeWidth={1.6} />
         </button>

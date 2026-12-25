@@ -6,6 +6,7 @@ import { GuideCard } from "./GuideCard";
 import "./fonts.css";
 import "./styles.css";
 import "./setup.css";
+import "./kotib-intro.css";
 import { IS_MAC } from "./shortcut";
 
 const root = document.getElementById("root");

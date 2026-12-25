@@ -11,7 +11,7 @@ import { VOICE_CONSENT_VERSION } from "../../../packages/shared/src/plans";
 const today = () => new Date().toDateString();
 
 /** One question or tip on the first page, once Yozma has been used enough for it to make sense. */
-export function LaterCard({ sessions, current, onSettings }: { sessions: Session[]; current: Settings; onSettings: () => void }) {
+export function LaterCard({ sessions, current, kotibNew, onKotib, onSettings }: { sessions: Session[]; current: Settings; kotibNew: boolean; onKotib: () => void; onSettings: () => void }) {
   const t = useT();
   const access = useSystemAccess();
   const [cards, setCards] = useState(shownCards);
@@ -37,6 +37,7 @@ export function LaterCard({ sessions, current, onSettings }: { sessions: Session
     daysSince: daysBetween(setupAt() ?? Date.now(), Date.now()),
     typing,
     voiceOpen: mayAskVoice && collecting,
+    kotibNew,
     seen: cards.seen,
     shownToday: cards.day === today(),
   });
@@ -54,7 +55,7 @@ export function LaterCard({ sessions, current, onSettings }: { sessions: Session
   };
 
   const card = cards.day === today() ? cards.current : null;
-  if (card === null || (card === "typing" && typing !== "no") || (card === "voice" && current.voice_donation === "on")) return null;
+  if (card === null || (card === "typing" && typing !== "no") || (card === "voice" && current.voice_donation === "on") || (card === "kotib" && !kotibNew)) return null;
   return (
     <section className="later-card" aria-label={t(TITLES[card])}>
       <h2>{t(TITLES[card])}</h2>
@@ -72,6 +73,16 @@ export function LaterCard({ sessions, current, onSettings }: { sessions: Session
             </button>
           </div>
           {helping && <TypingDialog access={access} onClose={() => setHelping(false)} />}
+        </>
+      )}
+      {card === "kotib" && (
+        <>
+          <p>{t("kotibIntro.openBody")}</p>
+          <div className="later-actions">
+            <button type="button" className="btn solid" onClick={onKotib}>
+              {t("kotibIntro.openGo")}
+            </button>
+          </div>
         </>
       )}
       {card === "voice" && <VoiceQuestion onClose={close} onAgreed={onSettings} />}
@@ -114,7 +125,7 @@ export function LaterCard({ sessions, current, onSettings }: { sessions: Session
   );
 }
 
-const TITLES: Record<Card, MessageKey> = { typing: "later.typingTitle", voice: "donate.title", handsFree: "later.handsTitle", source: "about.sourceTitle" };
+const TITLES: Record<Card, MessageKey> = { kotib: "kotibIntro.openTitle", typing: "later.typingTitle", voice: "donate.title", handsFree: "later.handsTitle", source: "about.sourceTitle" };
 
 /**
  * The voice donation question, asked once. Nothing is collected unless "I agree" is pressed;

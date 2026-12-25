@@ -1,0 +1,425 @@
+/* Kotib's introduction: words on the left, and the thing itself moving on the right. */
+
+.kotib-intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+  min-height: 100%;
+}
+
+.intro-words {
+  display: flex;
+  flex-direction: column;
+  padding: 44px 40px 34px 52px;
+}
+
+.intro-dots {
+  display: flex;
+  gap: 6px;
+}
+
+.intro-dots i {
+  width: 22px;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--line-strong);
+  transition: background 260ms ease;
+}
+
+.intro-dots i.on {
+  background: var(--lit);
+}
+
+.intro-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  max-width: 370px;
+  padding: 24px 0 20px;
+  animation: page-in 320ms var(--ease) backwards;
+}
+
+.intro-page h1 {
+  font: 600 27px/1.2 var(--font-display);
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+.intro-page p {
+  margin: 14px 0 0;
+  color: var(--ink-soft);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.intro-page .btn {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 7px;
+  margin-top: 14px;
+}
+
+.intro-ways,
+.intro-facts {
+  display: grid;
+  gap: 15px;
+  margin: 20px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.intro-ways li {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.intro-ways svg {
+  box-sizing: border-box;
+  width: 34px;
+  height: 34px;
+  padding: 9px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.intro-facts {
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.intro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 28px;
+}
+
+.intro-actions .btn.solid {
+  min-width: 128px;
+}
+
+.intro-actions .btn.link {
+  margin-left: 6px;
+}
+
+/* The same paper in the dark: the little things on it keep their colours. */
+.intro-stage {
+  display: grid;
+  place-items: center;
+  padding: 34px;
+  border-radius: 0 16px 16px 0;
+  background:
+    radial-gradient(70% 60% at 18% 6%, rgb(30 77 56 / 0.13), transparent 70%),
+    radial-gradient(60% 56% at 96% 100%, rgb(217 107 67 / 0.15), transparent 72%),
+    #f3efe6;
+  color: #111;
+}
+
+:root[data-theme="dark"] .intro-stage {
+  background:
+    radial-gradient(70% 60% at 18% 6%, rgb(30 77 56 / 0.2), transparent 70%),
+    #dcd8ce;
+}
+
+.intro-scene {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: min(350px, 100%);
+}
+
+.intro-scene [style*="--at"] {
+  animation: intro-come 460ms var(--at) cubic-bezier(0.2, 0.8, 0.3, 1) backwards;
+}
+
+@keyframes intro-come {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+}
+
+.mini-page {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 20px 22px;
+  border-radius: 18px;
+  background: #fdfbf7;
+  box-shadow: 0 18px 44px rgb(17 17 17 / 0.12);
+}
+
+.intro-scene p,
+.intro-scene h3 {
+  margin: 0;
+}
+
+.mini-line {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.mini-line + .mini-line {
+  margin-top: 12px;
+}
+
+.mini-line b,
+.mini-bubble b {
+  display: block;
+  color: #d96b43;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.mini-line.you b {
+  color: #1e4d38;
+}
+
+.mini-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px 5px 10px;
+  border-radius: 9px;
+  background: #153a2a;
+  color: #fdfbf7;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-clock i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #d96b43;
+}
+
+.mini-keys {
+  display: flex;
+  gap: 9px;
+}
+
+.mini-keys kbd {
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  height: 46px;
+  padding: 0 13px;
+  border: 1px solid rgb(17 17 17 / 0.14);
+  border-bottom-width: 4px;
+  border-radius: 11px;
+  background: #fdfbf7;
+  font: 600 14px var(--font-ui);
+}
+
+.intro-scene .mini-keys kbd[style] {
+  animation: intro-press 700ms var(--at) ease-in-out;
+}
+
+@keyframes intro-press {
+  40%,
+  60% {
+    border-bottom-width: 1px;
+    background: #cfe0d6;
+    transform: translateY(3px);
+  }
+}
+
+.intro-scene.start {
+  gap: 26px;
+}
+
+.mini-desk {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: 176px;
+  border: 7px solid #111;
+  border-radius: 16px;
+  background: linear-gradient(160deg, #cddad1, #efd9c4);
+  box-shadow: 0 18px 44px rgb(17 17 17 / 0.14);
+}
+
+.mini-idle,
+.mini-desk .mini-clock {
+  position: absolute;
+  bottom: 9px;
+  left: 50%;
+  translate: -50% 0;
+}
+
+.mini-idle {
+  width: 40px;
+  height: 7px;
+  border-radius: 7px;
+  background: rgb(21 58 42 / 0.62);
+}
+
+.intro-scene .mini-idle[style] {
+  opacity: 0;
+  animation: intro-go 200ms var(--at) linear backwards;
+}
+
+@keyframes intro-go {
+  from {
+    opacity: 1;
+  }
+}
+
+.intro-scene .mini-desk .mini-clock[style] {
+  transform-origin: 50% 100%;
+  animation: intro-unfold 380ms var(--at) cubic-bezier(0.12, 0.85, 0.2, 1) backwards;
+}
+
+@keyframes intro-unfold {
+  from {
+    opacity: 0;
+    transform: scale(0.6, 0.3);
+  }
+}
+
+.mini-page h3 {
+  color: #5d5c57;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.mini-page .mini-point {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 7px 0 20px;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.mini-page .mini-point:last-child {
+  margin-bottom: 0;
+}
+
+.mini-point em {
+  flex: none;
+  color: #1e4d38;
+  font-size: 11.5px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-ask {
+  display: flex;
+  align-items: center;
+  align-self: flex-end;
+  gap: 9px;
+  padding: 7px 8px 7px 15px;
+  border-radius: 20px;
+  background: #1e4d38;
+  color: #fdfbf7;
+  font-size: 12.5px;
+}
+
+.mini-ask svg {
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  padding: 4px;
+  border-radius: 50%;
+  background: #fdfbf7;
+  color: #1e4d38;
+}
+
+.mini-answer {
+  align-self: flex-start;
+  max-width: 88%;
+  padding: 10px 15px;
+  border-radius: 6px 17px 17px;
+  background: #fdfbf7;
+  box-shadow: 0 6px 18px rgb(17 17 17 / 0.08);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.mini-bubble {
+  align-self: flex-start;
+  max-width: 82%;
+  padding: 11px 16px;
+  border-radius: 6px 18px 18px;
+  background: #fdfbf7;
+  box-shadow: 0 8px 24px rgb(17 17 17 / 0.09);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.mini-bubble.mine {
+  align-self: flex-end;
+  border-radius: 18px 18px 6px;
+  background: #1e4d38;
+  color: #fdfbf7;
+}
+
+@media (max-width: 860px) {
+  .intro-words {
+    padding: 34px 26px 26px 30px;
+  }
+
+  .intro-stage {
+    padding: 20px;
+  }
+
+  .intro-page h1 {
+    font-size: 23px;
+  }
+}
+
+/* What to do with a meeting that has just ended. */
+.meeting-next {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 16px;
+  padding: 11px 12px 11px 16px;
+  border-radius: 13px;
+  background: var(--accent-soft);
+  font-size: 13px;
+  animation: line-in 300ms var(--ease) backwards;
+}
+
+.meeting-next .btn {
+  flex: none;
+}
+
+.nav-new {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: var(--pill);
+  background: var(--clay);
+  color: #111;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+/* No room for a word beside the page's name: only a dot. */
+@media (max-width: 860px) {
+  .nav-new {
+    width: 8px;
+    height: 8px;
+    padding: 0;
+    overflow: hidden;
+    color: transparent;
+    font-size: 0;
+  }
+}

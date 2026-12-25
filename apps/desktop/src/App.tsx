@@ -9,6 +9,7 @@ import { type Section, SettingsSheet } from "./SettingsPage";
 import { Setup } from "./Setup";
 import { NotesPage } from "./NotesPage";
 import { FilesPage } from "./FilesPage";
+import { introSeen } from "./KotibIntro";
 import { KotibPage } from "./KotibPage";
 import { SnippetsPage } from "./SnippetsPage";
 import { TransformsPage } from "./TransformsPage";
@@ -92,8 +93,9 @@ export function App() {
   // A voice message opened with Yozma or dropped on the window, for the Files page to take.
   const [incoming, setIncoming] = useState<IncomingFile | null>(null);
 
-  // Kotib is not ready for everyone yet: only builds made for trying it have its page.
+  // Kotib is opened account by account, and has no page for anyone else.
   const [kotib, setKotib] = useState(false);
+  const [introduced, setIntroduced] = useState(introSeen);
   // The microphone is on for as long as a meeting is recorded: every page says so.
   const [meetingOn, setMeetingOn] = useState(false);
   const lookAtMeetings = useCallback(() => {
@@ -315,6 +317,7 @@ export function App() {
                   <Icon size={15} strokeWidth={1.6} />
                   <span className="side-label">{t(label)}</span>
                   {id === "kotib" && meetingOn && <span className="live-dot" role="img" aria-label={t("kotib.recording")} />}
+                  {id === "kotib" && !meetingOn && !introduced && <span className="nav-new side-label">{t("kotibIntro.new")}</span>}
                 </button>
               ))}
             </div>
@@ -354,6 +357,8 @@ export function App() {
                   setInsightsTab("voice");
                   setPage("insights");
                 }}
+                kotibNew={kotib && !introduced}
+                onKotib={() => setPage("kotib")}
               />
             )}
             {page === "insights" && <InsightsPage tab={insightsTab} onTab={setInsightsTab} />}
@@ -379,6 +384,7 @@ export function App() {
                 onRemind={(on) => void choose("kotib_remind", on ? "on" : "off")}
                 opened={openedMeeting}
                 onOpened={meetingOpened}
+                onIntroduced={() => setIntroduced(true)}
                 onPlans={() => setPlansOpen(true)}
               />
             )}

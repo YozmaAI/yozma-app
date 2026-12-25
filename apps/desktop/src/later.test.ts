@@ -3,8 +3,8 @@ import type { Session } from "./api";
 import { type CardFacts, daysBetween, factsFrom, inviteMayOpen, nextCard, readCards, rememberVoiceKept, showsSetup, voiceKept } from "./later";
 
 const DAY = 24 * 60 * 60 * 1000;
-const everything: CardFacts = { dictations: 9, daysSince: 9, longestHoldMs: 60_000, copiedPastes: 9, typing: "no", voiceOpen: true, seen: [], shownToday: false };
-const nothing: CardFacts = { dictations: 0, daysSince: 0, longestHoldMs: 0, copiedPastes: 0, typing: "all", voiceOpen: false, seen: [], shownToday: false };
+const everything: CardFacts = { dictations: 9, daysSince: 9, longestHoldMs: 60_000, copiedPastes: 9, typing: "no", voiceOpen: true, kotibNew: false, seen: [], shownToday: false };
+const nothing: CardFacts = { dictations: 0, daysSince: 0, longestHoldMs: 0, copiedPastes: 0, typing: "all", voiceOpen: false, kotibNew: false, seen: [], shownToday: false };
 
 describe("the cards after the setup", () => {
   it("come one at a time, each once, in order", () => {
@@ -87,6 +87,15 @@ describe("the invite window", () => {
     expect(inviteMayOpen(4, noon - DAY, noon)).toBe(false);
     expect(inviteMayOpen(5, noon - DAY, noon)).toBe(true);
     expect(inviteMayOpen(5, null, noon), "set up before this version").toBe(true);
+  });
+});
+
+describe("the news that Kotib is open", () => {
+  it("comes first, once, and on a day that has had its card", () => {
+    expect(nextCard({ ...nothing, kotibNew: true, shownToday: true })).toBe("kotib");
+    expect(nextCard({ ...everything, kotibNew: true })).toBe("kotib");
+    expect(nextCard({ ...nothing, kotibNew: true, seen: ["kotib"] })).toBeNull();
+    expect(nextCard(nothing)).toBeNull();
   });
 });
 

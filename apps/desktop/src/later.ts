@@ -1,7 +1,7 @@
 import type { Session, SystemAccess } from "./api";
 
 /** What the setup no longer asks: said on the first page instead, one at a time, never in a dialog. */
-export type Card = "typing" | "voice" | "handsFree" | "source";
+export type Card = "kotib" | "typing" | "voice" | "handsFree" | "source";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PASTES_BEFORE_TYPING = 3;
@@ -20,12 +20,16 @@ export interface CardFacts {
   typing: SystemAccess["typing"];
   /** The server takes voices, and this person does not give theirs. */
   voiceOpen: boolean;
+  /** Kotib was opened to this account, and nobody here has been shown what it is. */
+  kotibNew: boolean;
   seen: readonly Card[];
   shownToday: boolean;
 }
 
 /** The next card to show, if any: each once, and no more than one new one a day. */
 export function nextCard(facts: CardFacts): Card | null {
+  // News, not a tip: it waits for nothing.
+  if (facts.kotibNew && !facts.seen.includes("kotib")) return "kotib";
   if (facts.shownToday) return null;
   const due: [Card, boolean][] = [
     // With only some apps chosen there is a mistake to put right, and the notice above says it.
