@@ -221,6 +221,9 @@ pub struct Account {
     /// Whether Kotib is shown to this account. An older backend has no Kotib to show.
     #[serde(default)]
     pub kotib_open: bool,
+    /// A plan given to this person that waits to be opened. An older backend gives none.
+    #[serde(default)]
+    pub gift: Option<Gift>,
     /// A short note from the owner, already in the person's language.
     #[serde(default)]
     pub announcement: Option<Announcement>,
@@ -238,6 +241,16 @@ pub struct Account {
     /// or one that could not read them just then.
     #[serde(default)]
     pub entitlements: Option<Entitlements>,
+}
+
+/// See `Account::gift`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Gift {
+    pub plan: String,
+    /// How long it lasts once opened.
+    pub days: u32,
+    /// What this person has said so far, on every device.
+    pub words: u64,
 }
 
 /// What the plan opens beyond words (docs/api/plus-contract.md in the server's repository). Only
@@ -778,6 +791,14 @@ impl Cloud {
     /// Whatever the code gives is on the account the moment this returns.
     pub async fn redeem_promo(&self, code: &str) -> Result<Account, CloudError> {
         let account: Account = self.post_json("/v1/me/promo", serde_json::json!({ "code": code }).to_string()).await?;
+        self.tell_access(account.access);
+        self.tell_account(&account);
+        Ok(account)
+    }
+
+    /// Opens the gift that waits for this account: its plan begins now.
+    pub async fn open_gift(&self) -> Result<Account, CloudError> {
+        let account: Account = self.post_json("/v1/me/gift", "{}".to_string()).await?;
         self.tell_access(account.access);
         self.tell_account(&account);
         Ok(account)

@@ -18,7 +18,7 @@ const DIAL_WAIT_MS = 650;
 const DIAL_MS = 1400;
 
 /** A number that runs up to its value, and from the last one to the next when that changes. */
-function useCountUp(value: number, wait = 0, lasts = COUNT_UP_MS): number {
+export function useCountUp(value: number, wait = 0, lasts = COUNT_UP_MS): number {
   const [shown, setShown] = useState(0);
   const from = useRef(0);
   useEffect(() => {
@@ -244,7 +244,7 @@ function TypingRace({ speaking, onClose, onMeasured }: TypingRaceProps) {
 const CONFETTI = 34;
 
 /** Thrown once, over everything and in the way of nothing. */
-function Confetti() {
+export function Confetti() {
   const pieces = useMemo(
     () =>
       Array.from({ length: CONFETTI }, () => ({
@@ -266,7 +266,7 @@ function Confetti() {
   );
 }
 
-const Swoosh = () => (
+export const Swoosh = () => (
   <svg className="swoosh" viewBox="0 0 560 220" preserveAspectRatio="none" fill="none" aria-hidden="true">
     <path className="draw" pathLength={1} d="M-10 200 C90 90 180 40 290 70 C400 100 450 170 510 130 C548 104 560 50 575 -10" />
   </svg>

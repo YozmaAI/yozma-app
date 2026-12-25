@@ -485,6 +485,11 @@ impl CloudLink {
         self.runtime.spawn(async move { cloud.redeem_promo(&code).await }).await.expect("the promo request panicked")
     }
 
+    pub async fn open_gift(&self) -> Result<Account, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.open_gift().await }).await.expect("the gift request panicked")
+    }
+
     pub async fn referral(&self) -> Result<yozma_cloud::Referral, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
         self.runtime.spawn(async move { cloud.referral().await }).await.expect("the invite request panicked")

@@ -7,6 +7,7 @@
 
 mod bar_card;
 mod call_card;
+mod gift;
 mod guide_card;
 mod updates;
 
@@ -2143,6 +2144,7 @@ fn main() {
         .manage(ReminderShown::default())
         .manage(MeetingToOpen::default())
         .manage(KotibGate::default())
+        .manage(gift::Gift::default())
         .manage(call_card::CallCard::default())
         .invoke_handler(tauri::generate_handler![
             update_ready,
@@ -2260,6 +2262,11 @@ fn main() {
             open_typing_settings,
             open_again,
             hub_to_front,
+            gift::gift_card,
+            gift::gift_open,
+            gift::gift_close,
+            gift::gift_save,
+            gift::take_kotib_request,
             guide_card::guide_show,
             guide_card::guide_hide,
             open_keyboard_settings
@@ -2339,6 +2346,17 @@ fn main() {
                         log::error!("could not keep whether Kotib is open: {error}");
                     }
                     open_kotib(&for_gate, account.kotib_open);
+                    gift::tell(&for_gate, account);
+                });
+                // The first answer may have come before anyone here was listening for it.
+                let for_first = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(link) = for_first.state::<App>().cloud()
+                        && link.is_signed_in()
+                        && let Err(error) = link.account().await
+                    {
+                        log::warn!("could not read the profile at the start: {error}");
+                    }
                 });
             }
             // A fix taught the dictionary a word: the Hub says so, with Undo, if it is open.
