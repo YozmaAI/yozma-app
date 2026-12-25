@@ -70,13 +70,15 @@ interface PermissionProps {
   waiting: boolean;
   why?: string;
   problem?: string | null;
+  /** A word of help, not a fault. */
+  hint?: string | null;
   action: string;
   onAllow: () => void;
   children?: React.ReactNode;
 }
 
 /** One line until its turn comes, then with a button of its own. */
-function Permission({ title, body, open, waiting, why, problem, action, onAllow, children }: PermissionProps) {
+function Permission({ title, body, open, waiting, why, problem, hint, action, onAllow, children }: PermissionProps) {
   const t = useT();
   const [explained, setExplained] = useState(false);
   if (!open) return <li className="permission">{title}</li>;
@@ -89,6 +91,7 @@ function Permission({ title, body, open, waiting, why, problem, action, onAllow,
           {problem}
         </p>
       )}
+      {hint && <p role="status">{hint}</p>}
       <div className="permission-actions">
         <button type="button" className="btn solid" data-action="allow" onClick={onAllow}>
           {action}
@@ -190,7 +193,7 @@ export function AccessStep({ nav, backOnly, access, onOpenAgain, onNext }: Acces
             waiting={waiting}
             why={t("typing.why")}
             action={waiting ? t("typing.openSettings") : t("access.allow")}
-            problem={late ? t("mac.typingLate") : null}
+            hint={late ? t("mac.typingLate") : null}
             onAllow={() => {
               setAsked("typing");
               void askForTyping().catch(() => undefined);
