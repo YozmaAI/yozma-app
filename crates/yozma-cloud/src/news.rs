@@ -38,6 +38,8 @@ pub enum NewsAction {
     Page,
     /// Opens the address in `target` in the browser.
     Link,
+    /// Opens Yozma's bot, on this account's own link.
+    Telegram,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,7 +112,7 @@ impl NewsButton {
         is_id(&self.id)
             && !self.label.trim().is_empty()
             && match self.action {
-                NewsAction::Close => true,
+                NewsAction::Close | NewsAction::Telegram => true,
                 NewsAction::Page => !target.is_empty(),
                 NewsAction::Link => target.starts_with("https://"),
             }
@@ -237,6 +239,13 @@ mod tests {
         assert_eq!((news.look, news.body.as_str(), news.buttons.len()), (NewsLook::Green, "", 0));
         let unknown_look = read(json!({ "id": "a", "kind": "news", "title": "Salom", "look": { "night": true } })).unwrap();
         assert_eq!(unknown_look.look, NewsLook::Green);
+    }
+
+    #[test]
+    fn a_button_may_open_the_bot_with_no_address_of_its_own() {
+        let mut news = question();
+        news["buttons"] = json!([{ "id": "a", "label": "Oç", "action": "telegram", "target": null }]);
+        assert_eq!(read(news).unwrap().buttons[0].action, NewsAction::Telegram);
     }
 
     #[test]

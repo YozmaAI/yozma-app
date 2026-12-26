@@ -165,7 +165,7 @@ describe("the measures at the end", () => {
 });
 
 describe("signInStatus", () => {
-  const account: Account = { displayName: "Sinov", email: null, plan: "free", planUntil: null, usedWords: 0, limitWords: 1000, period: "week", resetsAt: 0, paymentsEnabled: false, freeTier: true, allowed: true, voiceDonationEnabled: false, announcement: null, updateRequired: false, waitlistPosition: null };
+  const account: Account = { displayName: "Sinov", email: null, plan: "free", planUntil: null, usedWords: 0, limitWords: 1000, period: "week", resetsAt: 0, paymentsEnabled: false, freeTier: true, allowed: true, voiceDonationEnabled: false, announcement: null, updateRequired: false, waitlistPosition: null, telegram: "off" };
 
   it("does not take a token kept in Windows for a login", () => {
     expect(signInStatus(true, null), "not asked yet").toBe("checking");
@@ -189,7 +189,7 @@ describe("signInStatus", () => {
 });
 
 describe("setupDoneElsewhere", () => {
-  const account: Account = { displayName: "Sinov", email: null, plan: "free", planUntil: null, usedWords: 0, limitWords: 1000, period: "week", resetsAt: 0, paymentsEnabled: false, freeTier: true, allowed: true, voiceDonationEnabled: false, announcement: null, updateRequired: false, waitlistPosition: null };
+  const account: Account = { displayName: "Sinov", email: null, plan: "free", planUntil: null, usedWords: 0, limitWords: 1000, period: "week", resetsAt: 0, paymentsEnabled: false, freeTier: true, allowed: true, voiceDonationEnabled: false, announcement: null, updateRequired: false, waitlistPosition: null, telegram: "off" };
 
   it("skips the setup for an account that went through it on a computer before", () => {
     expect(setupDoneElsewhere({ status: "verified", account: { ...account, onboardedDesktop: true } })).toBe(true);
