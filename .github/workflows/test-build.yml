@@ -237,10 +237,22 @@ jobs:
         run: |
           apt-get install -y -q ./target/release/bundle/deb/*.deb
           grep -q '^MimeType=x-scheme-handler/yozma;' /usr/share/applications/*.desktop
-          ldd /usr/bin/yozma | grep "not found" && exit 1
+          if ldd /usr/bin/yozma | grep "not found"; then exit 1; fi
+          apt-get install -y -q dbus-x11 imagemagick openbox xauth xdotool xvfb
+          bash apps/desktop/e2e/linux-opens.sh /usr/bin/yozma "$PWD/package.png"
+          bash apps/desktop/e2e/linux-opens.sh target/release/bundle/appimage/*.AppImage "$PWD/appimage.png"
           touch /etc/udev/rules.d/70-yozma.rules 2> /dev/null || { mkdir -p /etc/udev/rules.d && touch /etc/udev/rules.d/70-yozma.rules; }
           apt-get remove -y -q yozma
           [ ! -e /etc/udev/rules.d/70-yozma.rules ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-opened
+          path: |
+            package.png
+            appimage.png
+          if-no-files-found: ignore
+          retention-days: 2
       - uses: actions/upload-artifact@v4
         with:
           name: yozma-plus-linux
