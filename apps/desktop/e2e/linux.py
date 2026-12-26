@@ -6,6 +6,7 @@ the desktop up. Speech is made up (`YOZMA_STT=live:`), and everything around it 
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -180,7 +181,8 @@ def into_a_terminal() -> None:
         time.sleep(1.5)
         tap(key.KEY_ENTER)
         time.sleep(0.3)
-        check("a terminal gets the sentence", field() == WRITTEN + " \n", field())
+        # A command line: nothing is made a capital there.
+        check("a terminal gets the sentence", field() == WRITTEN.lower() + " \n", field())
 
 
 def not_into_a_password() -> None:
@@ -256,6 +258,10 @@ finally:
     except subprocess.TimeoutExpired:
         app.kill()
     log.close()
+    own = OUT / "data" / "logs" / "yozma.log"
+    if own.exists():
+        shutil.copy(own, OUT / "yozma.log")
+        print(own.read_text(encoding="utf-8", errors="replace"))
 
 print(f"{len(failures)} failed" if failures else "all good")
 sys.exit(bool(failures))

@@ -224,6 +224,7 @@ impl Window {
         conn.change_property32(PropMode::REPLACE, id, atoms._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, &kind).map_err(failed)?;
         conn.change_property32(PropMode::REPLACE, id, atoms._NET_WM_PID, AtomEnum::CARDINAL, &[std::process::id()]).map_err(failed)?;
         conn.change_property8(PropMode::REPLACE, id, atoms._NET_WM_NAME, atoms.UTF8_STRING, b"Yozma Bar").map_err(failed)?;
+        conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, b"Yozma Bar").map_err(failed)?;
         conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"yozma-bar\0Yozma\0").map_err(failed)?;
         let gc = conn.generate_id().map_err(failed)?;
         conn.create_gc(gc, id, &CreateGCAux::new()).map_err(failed)?;
