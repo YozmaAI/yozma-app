@@ -68,9 +68,13 @@ pub fn decide(context: InsertContext) -> InsertDecision {
 /// Terminals where Ctrl+V is unreliable or means something else.
 const TYPE_INSTEAD_OF_PASTE: &[&str] = &["conhost.exe", "cmd.exe", "mintty.exe", "putty.exe", "kitty.exe"];
 
+/// Any terminal on Linux goes by this name (`linux/target.rs`). On a Mac it is the Terminal, where ⌘V is
+/// an ordinary paste.
+const LINUX_TERMINAL: &str = "terminal.exe";
+
 pub fn prefers_typing(process_name: &str) -> bool {
     let name = process_name.to_ascii_lowercase();
-    TYPE_INSTEAD_OF_PASTE.contains(&name.as_str())
+    TYPE_INSTEAD_OF_PASTE.contains(&name.as_str()) || (cfg!(target_os = "linux") && name == LINUX_TERMINAL)
 }
 
 /// Text as the Windows clipboard expects it: every line ends in CR LF. Notepad, older edit
