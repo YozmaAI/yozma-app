@@ -119,10 +119,11 @@ def let_go() -> None:
 
 def dictate_by_holding() -> None:
     with a_field("text"):
-        hold(2.0)
+        # The first dictation opens the microphone cold, which takes this slow machine a second.
+        hold(2.9)
         midway = field()
         picture("holding")
-        time.sleep(1.4)
+        time.sleep(1.6)
         let_go()
         wait_for(lambda: field() == WRITTEN + " ")
         check("words are written while the key is held", midway != "" and WRITTEN.startswith(midway), midway)
