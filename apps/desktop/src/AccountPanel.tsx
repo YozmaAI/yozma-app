@@ -567,7 +567,7 @@ function TelegramRow({ state }: { state: Account["telegram"] }) {
     <div className="group-row">
       <div>
         <h3>{t("telegram.title")}</h3>
-        <p>{t(linked ? "telegram.linked" : looks > 0 ? "telegram.waiting" : "telegram.hint")}</p>
+        <p>{t(state === "on" ? "telegram.linked" : state === "paused" ? "telegram.paused" : looks > 0 ? "telegram.waiting" : "telegram.hint")}</p>
         {problem && <p className="inline-problem">{t("telegram.problem")}</p>}
       </div>
       {linked ? (
