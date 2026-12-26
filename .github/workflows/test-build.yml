@@ -109,8 +109,8 @@ jobs:
 
   mac:
     needs: version
-    # macos-14 was retired by GitHub (November 2026). 15 is Apple Silicon too.
-    runs-on: macos-15
+    # As in release.yml: macos-15 jobs wait for a machine and are dropped.
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
