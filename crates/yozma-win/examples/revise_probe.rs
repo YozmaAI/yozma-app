@@ -58,7 +58,7 @@ fn main() {
     wait_for("the click to be noticed", || control.touches().1 == before.1 + 1);
     control.watch_clicks(false);
 
-    let _ = notepad.kill();
+    let _ = notepad.kill().and_then(|()| notepad.wait());
     println!("written, put right, and the person's own key and click noticed");
 }
 
