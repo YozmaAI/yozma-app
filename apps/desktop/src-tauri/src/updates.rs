@@ -16,6 +16,7 @@ use yozma_core::ports::Notice;
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// After a check, a download or an installation that failed: the connection may be back by then.
+/// Twice as long each time after that.
 const TRY_AGAIN: Duration = Duration::from_secs(30 * 60);
 const TICK: Duration = Duration::from_secs(60);
 /// For the question whether there is an update, not for the update itself.
@@ -261,6 +262,11 @@ fn quiet_before_install(required: bool, hub_open: bool) -> Duration {
     Duration::from_secs(minutes * 60)
 }
 
+/// A line that breaks half way through every time must not cost the person gigabytes a day.
+fn try_again_after(failures: u32) -> Duration {
+    TRY_AGAIN.saturating_mul(1 << failures.saturating_sub(1).min(10)).min(CHECK_EVERY)
+}
+
 /// Only the installed copy updates itself: a build run from a folder has nothing to replace.
 pub fn start(handle: AppHandle, installed: bool) {
     if !installed && test_address().is_none() {
@@ -276,6 +282,7 @@ pub fn start(handle: AppHandle, installed: bool) {
         let mut stamp = handle.state::<App>().hook().input_stamp();
         let mut quiet_since = Instant::now();
         let (mut was_required, mut was_ready) = (false, false);
+        let mut failures = 0;
         loop {
             let app = handle.state::<App>();
             let now_stamp = app.hook().input_stamp();
@@ -294,14 +301,23 @@ pub fn start(handle: AppHandle, installed: bool) {
             let mut ready = updates.ready_version().is_some();
             if was_ready && !ready {
                 // It was taken to be installed, and yet this version is still the one running.
-                next_check = Instant::now() + TRY_AGAIN;
+                failures += 1;
+                next_check = Instant::now() + try_again_after(failures);
             }
             if !ready && Instant::now() >= next_check {
                 let found = tauri::async_runtime::block_on(get_ready(&handle));
-                next_check = Instant::now() + if found.is_ok() { CHECK_EVERY } else { TRY_AGAIN };
                 match found {
-                    Ok(version) => ready = version.is_some(),
-                    Err(error) => log::warn!("could not get an update: {error}"),
+                    Ok(version) => {
+                        ready = version.is_some();
+                        next_check = Instant::now() + CHECK_EVERY;
+                        // One that is here may still fail to install, and that counts on.
+                        failures = if ready { failures } else { 0 };
+                    }
+                    Err(error) => {
+                        log::warn!("could not get an update: {error}");
+                        failures += 1;
+                        next_check = Instant::now() + try_again_after(failures);
+                    }
                 }
                 // Getting it may have taken an hour, and what was typed meanwhile was not seen here.
                 quiet_since = Instant::now();
@@ -400,6 +416,13 @@ mod tests {
         assert!(!file.exists());
         forget_kept(&file);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_line_that_keeps_breaking_is_tried_less_and_less_often() {
+        let hours: Vec<f64> = (1..=6).map(|failures| try_again_after(failures).as_secs_f64() / 3600.0).collect();
+        assert_eq!(hours, [0.5, 1.0, 2.0, 4.0, 6.0, 6.0]);
+        assert_eq!(try_again_after(u32::MAX), CHECK_EVERY);
     }
 
     #[test]
