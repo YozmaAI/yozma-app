@@ -1,0 +1,273 @@
+/* News and questions from Yozma. The window itself is in popup.css. */
+
+.news-window {
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+}
+
+.news-window.asks {
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+}
+
+.news-window.look-paper {
+  background:
+    radial-gradient(60% 84% at 40% 0%, rgb(30 77 56 / 0.1), transparent 72%),
+    #fdfbf7;
+}
+
+.news-window.look-clay {
+  background:
+    radial-gradient(54% 74% at 0% 100%, rgb(217 107 67 / 0.16), transparent 72%),
+    #fdfbf7;
+}
+
+/* The words may be long: they scroll, and what is pressed stays in its place. */
+.news-words {
+  min-height: 0;
+  padding: 40px 26px 30px 46px;
+}
+
+.news-text {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  /* Room for the words to rise into place without a scrollbar flashing by. */
+  margin-bottom: -14px;
+  padding: 0 14px 14px 0;
+  mask-image: linear-gradient(#000 calc(100% - 14px), transparent);
+  scrollbar-width: thin;
+  scrollbar-color: rgb(17 17 17 / 0.2) transparent;
+}
+
+.news-text > *,
+.news-words > .popup-actions,
+.news-answers {
+  animation: popup-word 560ms cubic-bezier(0.2, 0.8, 0.3, 1) backwards;
+}
+
+.news-text > :nth-child(2) {
+  animation-delay: 70ms;
+}
+
+.news-text > :nth-child(n + 3) {
+  animation-delay: 140ms;
+}
+
+.news-words > .popup-actions,
+.news-answers {
+  flex: none;
+  animation-delay: 210ms;
+}
+
+.news-text h1 {
+  font-size: 35px;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.news-text h1:first-child {
+  margin-top: 0;
+}
+
+.news-text > p:not(.popup-over) {
+  margin: 14px 0 0;
+  color: #45443f;
+  font-size: 14.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.news-text > p:not(.popup-over) + p {
+  margin-top: 10px;
+}
+
+.news-words .popup-actions .btn {
+  max-width: 100%;
+  min-height: 40px;
+  height: auto;
+  padding-block: 8px;
+  line-height: 1.25;
+  white-space: normal;
+}
+
+/* ---- A question ---- */
+
+.news-window.asks .news-text h1 {
+  font-size: 30px;
+}
+
+.news-answers {
+  margin-top: 20px;
+}
+
+.news-answers .popup-actions {
+  margin-top: 14px;
+}
+
+.news-options {
+  display: grid;
+  gap: 8px;
+}
+
+.news-options.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.news-option {
+  min-height: 46px;
+  padding: 9px 17px;
+  border: 1px solid rgb(17 17 17 / 0.13);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 0.72);
+  color: #111;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.news-options.two .news-option {
+  min-height: 42px;
+  padding: 7px 15px;
+  font-size: 13.5px;
+}
+
+.news-option:hover {
+  border-color: rgb(30 77 56 / 0.55);
+  background: #fff;
+}
+
+.news-option[aria-pressed="true"] {
+  border-color: #1e4d38;
+  background: rgb(30 77 56 / 0.09);
+  box-shadow: inset 0 0 0 1px #1e4d38;
+}
+
+.news-answers textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 10px;
+  padding: 11px 15px;
+  border: 1px solid rgb(17 17 17 / 0.13);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 0.72);
+  color: #111;
+  font-size: 14px;
+  line-height: 1.45;
+  resize: none;
+}
+
+.news-answers textarea:first-child {
+  margin-top: 0;
+}
+
+.news-thanks > * {
+  animation: popup-word 420ms cubic-bezier(0.2, 0.8, 0.3, 1) backwards;
+}
+
+.news-thanks p {
+  margin: 10px 0 0;
+  color: #45443f;
+  font-size: 14.5px;
+}
+
+.news-tick {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background: #1e4d38;
+  color: #fdfbf7;
+}
+
+/* ---- The other side: a picture, or something drawn ---- */
+
+.news-side {
+  position: relative;
+  margin: 12px 12px 12px 0;
+  overflow: hidden;
+  border-radius: 20px;
+  background:
+    radial-gradient(82% 62% at 100% 100%, rgb(217 107 67 / 0.72), transparent 72%),
+    linear-gradient(150deg, #12331f, #1e4d38 56%, #2d6a52);
+}
+
+.news-window.look-paper .news-side {
+  background:
+    radial-gradient(76% 58% at 100% 100%, rgb(217 107 67 / 0.2), transparent 72%),
+    linear-gradient(150deg, #f6f1e6, #ece4d3);
+}
+
+.news-window.look-clay .news-side {
+  background:
+    radial-gradient(80% 60% at 0% 0%, rgb(253 251 247 / 0.24), transparent 72%),
+    linear-gradient(150deg, #e07a52, #d96b43 46%, #a94a28);
+}
+
+.news-side .popup-rosette {
+  top: 50%;
+  width: 178%;
+}
+
+.news-window.look-paper .popup-rosette ellipse {
+  stroke: rgb(30 77 56 / 0.2);
+}
+
+.news-window.look-clay .popup-rosette ellipse {
+  stroke: rgb(253 251 247 / 0.24);
+}
+
+.news-seal {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 104px;
+  height: 104px;
+  border-radius: 50%;
+  background: #fdfbf7;
+  box-shadow: 0 12px 26px rgb(17 17 17 / 0.24), inset 0 0 0 5px #fdfbf7, inset 0 0 0 6.5px rgb(30 77 56 / 0.3);
+  translate: -50% -50%;
+}
+
+.news-seal img {
+  width: 54px;
+  border-radius: 14px;
+}
+
+.news-picture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: news-picture 420ms ease-out backwards;
+}
+
+@keyframes news-picture {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The cross stands on the picture, whatever is on it. */
+.news-window .popup-close {
+  top: 22px;
+  right: 22px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: rgb(253 251 247 / 0.9);
+  color: #111;
+}
+
+.news-window .popup-close:hover {
+  background: #fff;
+}

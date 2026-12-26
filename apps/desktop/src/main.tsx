@@ -4,11 +4,14 @@ import { App } from "./App";
 import { CallCard } from "./CallCard";
 import { GiftWindow } from "./GiftWindow";
 import { GuideCard } from "./GuideCard";
+import { NewsWindow } from "./NewsWindow";
 import "./fonts.css";
 import "./styles.css";
 import "./setup.css";
 import "./kotib-intro.css";
+import "./popup.css";
 import "./gift.css";
+import "./news.css";
 import { IS_MAC } from "./shortcut";
 
 const root = document.getElementById("root");
@@ -21,7 +24,7 @@ if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
 
 if (IS_MAC) document.documentElement.dataset.platform = "mac";
 
-// The app marks its small windows; in a plain browser `?card=call`, `?card=guide` and `?card=gift` show them.
+// The app marks its small windows; in a plain browser `?card=call`, `guide`, `gift` and `news` show them.
 const shows = (mark: string, card: string) => mark in window || (import.meta.env.DEV && new URLSearchParams(location.search).get("card") === card);
 
 const page = shows("yozmaCallCard", "call") ? <CallCard /> : shows("yozmaGuide", "guide") ? <GuideCard /> : null;
@@ -32,7 +35,7 @@ if (page) {
   document.documentElement.dataset.dock = "yozmaDock" in window ? String(window.yozmaDock) : (new URLSearchParams(location.search).get("dock") ?? "bottom");
 }
 
-const gift = shows("yozmaGift", "gift");
-if (gift) document.documentElement.dataset.window = "gift";
+const popup = shows("yozmaGift", "gift") ? <GiftWindow /> : shows("yozmaNews", "news") ? <NewsWindow /> : null;
+if (popup) document.documentElement.dataset.window = "popup";
 
-createRoot(root).render(<StrictMode>{gift ? <GiftWindow /> : (page ?? <App />)}</StrictMode>);
+createRoot(root).render(<StrictMode>{popup ?? page ?? <App />}</StrictMode>);

@@ -406,6 +406,8 @@ pub trait SessionStore: Send {
     /// Inserts or updates by id; drafts and attempts already written are left untouched.
     /// Must return quickly: it runs between the transcript arriving and the text being inserted.
     fn save(&self, record: SessionRecord);
+    /// One more use of a part of the app, for its numbers. Must return at once.
+    fn count(&self, _name: &'static str) {}
     fn dictionary(&self) -> Vec<DictionaryEntry>;
     fn settings(&self) -> Settings;
     fn snippets(&self) -> Vec<Snippet>;

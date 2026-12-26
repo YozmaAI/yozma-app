@@ -1,11 +1,12 @@
-import { Download, Share2, X } from "lucide-react";
+import { Download, Share2 } from "lucide-react";
 import { type CSSProperties, type PointerEvent, useEffect, useState } from "react";
 import { type GiftCard, type Settings, giftCard, giftClose, giftOpen, giftSave, settings } from "./api";
 import { Art } from "./Art";
 import { formatDate, formatNumber } from "./format";
-import { type GiftWords, ROSETTE, giftPicture } from "./gift-picture";
+import { type GiftWords, giftPicture } from "./gift-picture";
 import { type Locale, LocaleContext, useT } from "./i18n";
 import { withEmphasis } from "./Keycap";
+import { PopupWindow, Rosette } from "./PopupWindow";
 import { Confetti, Swoosh, useCountUp } from "./SetupFinale";
 import { applyTheme } from "./theme";
 
@@ -61,19 +62,15 @@ function Gift({ gift, locale }: { gift: GiftCard; locale: Locale }) {
   };
 
   return (
-    <main className={`gift-window ${state}`}>
-      <div className="gift-bar" data-tauri-drag-region />
-      <button type="button" className="icon-btn gift-close" aria-label={t("window.close")} onClick={() => void giftClose(false)}>
-        <X size={16} strokeWidth={1.7} />
-      </button>
-      <section className="gift-words" key={opened ? "open" : "closed"}>
-        <p className="gift-over">{t("gift.over")}</p>
+    <PopupWindow className={`gift-window ${state}`} onClose={() => void giftClose(false)}>
+      <section className="popup-words gift-words" key={opened ? "open" : "closed"}>
+        <p className="popup-over">{t("gift.over")}</p>
         {opened ? (
           <>
             <h1>{withEmphasis(gift.kotib ? t("gift.title") : t("gift.titlePlan", { days: gift.days, plan }))}</h1>
             <p>{t(gift.kotib ? "gift.body" : "gift.bodyPlan", { days: gift.days, plan })}</p>
             {until !== null && <p className="gift-until">{t("gift.until", { plan, date: formatDate(until, locale) })}</p>}
-            <div className="gift-actions">
+            <div className="popup-actions">
               {gift.kotib && (
                 <button type="button" className="btn solid" onClick={() => void giftClose(true)}>
                   {t("gift.kotib")}
@@ -86,7 +83,7 @@ function Gift({ gift, locale }: { gift: GiftCard; locale: Locale }) {
           <>
             <h1>{withEmphasis(t("gift.sealed"))}</h1>
             <p>{t("gift.sealedBody")}</p>
-            <div className="gift-actions">
+            <div className="popup-actions">
               <button type="button" className="btn solid" disabled={state === "opening"} onClick={() => void open()}>
                 {t(state === "opening" ? "gift.opening" : "gift.open")}
               </button>
@@ -103,7 +100,7 @@ function Gift({ gift, locale }: { gift: GiftCard; locale: Locale }) {
         {opened && <Front gift={gift} plan={plan} />}
       </Turning>
       {opened && <Confetti />}
-    </main>
+    </PopupWindow>
   );
 }
 
@@ -133,14 +130,6 @@ function Turning({ opened, onOpen, children }: { opened: boolean; onOpen: () => 
     </div>
   );
 }
-
-const Rosette = () => (
-  <svg className="gift-rosette" viewBox="-100 -100 200 200" fill="none" aria-hidden="true">
-    {ROSETTE.map((turn) => (
-      <ellipse key={turn} rx={96} ry={41} transform={`rotate(${turn})`} />
-    ))}
-  </svg>
-);
 
 function Front({ gift, plan }: { gift: GiftCard; plan: string }) {
   const t = useT();

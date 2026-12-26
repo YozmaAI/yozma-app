@@ -262,6 +262,7 @@ impl Meetings {
             }
         }
         *recording = Some(Recording { id, mic, system, to_worker });
+        self.0.store.count_use("kotib.start");
         drop(recording);
         self.0.show_clock(Some(began));
         log::info!("meeting: started{}", if only_mic { ", microphone only" } else { "" });
@@ -341,6 +342,7 @@ impl Shared {
             log::error!("meeting: {error}");
         }
         *self.finishing.lock().unwrap() = None;
+        self.store.count_use("kotib.finish");
         self.tell(&MeetingNews::Finished { id });
     }
 }

@@ -477,6 +477,7 @@ function Privacy({ current, onChoose }: Shared) {
         />
         <ToggleRow label="settings.saveAudio" hint="settings.saveAudioHint" on={current.save_audio === "on"} onChange={(on) => onChoose("save_audio", on ? "on" : "off")} />
         <ToggleRow label="settings.learnWords" hint="settings.learnWordsHint" on={current.dictionary_learning === "on"} onChange={(on) => onChoose("dictionary_learning", on ? "on" : "off")} />
+        <ToggleRow label="settings.usageCounts" hint="settings.usageCountsHint" on={current.usage_counts === "on"} onChange={(on) => onChoose("usage_counts", on ? "on" : "off")} />
         <div className="group-row">
           <div>
             <h3>{t("settings.clearTitle")}</h3>
