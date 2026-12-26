@@ -67,6 +67,7 @@
       Delete "$LOCALAPPDATA\Yozma\yozma.db-shm"
       Delete "$LOCALAPPDATA\Yozma\crash-report.txt"
       RMDir /r "$LOCALAPPDATA\Yozma\logs"
+      RMDir /r "$LOCALAPPDATA\Yozma\audio"
       RMDir "$LOCALAPPDATA\Yozma"
     ${EndIf}
   ${EndIf}
