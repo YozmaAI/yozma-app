@@ -60,12 +60,13 @@ const server = createServer(async (request, response) => {
   response.setHeader("content-length", installer.length);
   const step = Math.ceil(installer.length / ((DOWNLOAD_SECONDS * 1000) / STEP_MS));
   for (let at = 0; at < installer.length && !response.destroyed; at += step) {
-    response.write(installer.subarray(at, at + step));
     // By the clock, so that late timers do not add up.
-    await sleep(Math.max(0, from + (at / step + 1) * STEP_MS - Date.now()));
+    await sleep(Math.max(0, from + (at / step) * STEP_MS - Date.now()));
+    response.write(installer.subarray(at, at + step));
+    // Yozma hangs up as soon as it has the last byte, so the time is taken here and not after the end.
+    if (at + step >= installer.length && !response.destroyed) download.seconds = Math.round((Date.now() - from) / 1000);
   }
   response.end();
-  if (!response.destroyed) download.seconds = Math.round((Date.now() - from) / 1000);
 });
 await new Promise((resolve) => server.listen(PORT, "127.0.0.1", resolve));
 
