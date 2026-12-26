@@ -275,6 +275,9 @@ fn modifier(code: u32) -> Option<u32> {
 type OnEvent = Box<dyn Fn(HookEvent) + Send>;
 
 struct HookState {
+    /// Called just before a shortcut is told of. On X11 it ends the server's hold on the keyboard for
+    /// that shortcut: whatever Yozma types in answer would come back to Yozma until the key is let go.
+    before_shortcut: Box<dyn Fn() + Send>,
     gesture: Gesture,
     started: Instant,
     on_event: OnEvent,
@@ -285,7 +288,15 @@ struct HookState {
 
 impl HookState {
     fn new(control: Arc<HookControl>, on_event: OnEvent) -> Self {
-        Self { gesture: Gesture::default(), started: Instant::now(), on_event, control, is_down: false, down: HashSet::new() }
+        Self {
+            before_shortcut: Box::new(|| ()),
+            gesture: Gesture::default(),
+            started: Instant::now(),
+            on_event,
+            control,
+            is_down: false,
+            down: HashSet::new(),
+        }
     }
 
     fn begin_event(&mut self) -> u64 {
@@ -349,6 +360,7 @@ impl HookState {
             return;
         }
         if let Some(event) = self.shortcut(code) {
+            (self.before_shortcut)();
             return (self.on_event)(event);
         }
         // Shift and Ctrl change nothing in the app in front until another key comes with them.
@@ -444,20 +456,36 @@ fn change_grabs(x: &X, held: &mut HashSet<(u32, u16)>, wanted: HashSet<(u32, u16
     *held = wanted;
 }
 
+/// The keyboard every key sent by a program comes from, Yozma's too. A person's do as well when they work
+/// from another computer, so it alone does not tell whose a key is.
+fn keyboard_of_programs(x: &X) -> Option<u16> {
+    let devices = x.conn.xinput_xi_query_device(u16::from(xinput::Device::ALL)).ok()?.reply().ok()?.infos;
+    let found = devices.iter().find(|device| {
+        device.type_ == xinput::DeviceType::SLAVE_KEYBOARD && String::from_utf8_lossy(&device.name).contains("XTEST keyboard")
+    });
+    found.map(|device| device.deviceid)
+}
+
 fn listen_to_x(state: &mut HookState) -> Result<(), PlatformError> {
-    let x = X::open()?;
+    let x = Arc::new(X::open()?);
     x.conn.prefetch_extension_information(xinput::X11_EXTENSION_NAME).map_err(failed)?;
     x.conn.xinput_xi_query_version(2, 2).map_err(failed)?.reply().map_err(failed)?;
     let mask = xinput::XIEventMask::RAW_KEY_PRESS | xinput::XIEventMask::RAW_KEY_RELEASE | xinput::XIEventMask::RAW_BUTTON_PRESS;
     let masks = [xinput::EventMask { deviceid: u16::from(xinput::Device::ALL_MASTER), mask: vec![mask] }];
     x.conn.xinput_xi_select_events(x.root, &masks).map_err(failed)?.check().map_err(failed)?;
+    let sender = keyboard_of_programs(&x);
+    let for_shortcuts = x.clone();
+    state.before_shortcut = Box::new(move || {
+        // Waited for: the answer to the shortcut comes from another connection.
+        let _ = for_shortcuts.conn.ungrab_keyboard(x11rb::CURRENT_TIME).map(|cookie| cookie.check());
+    });
     log::info!("the keyboard is heard through the X server");
     let mut grabs = HashSet::new();
     while !state.control.stop.load(Ordering::SeqCst) {
         while let Some(event) = x.conn.poll_for_event().map_err(failed)? {
-            let (detail, is_press) = match event {
-                Event::XinputRawKeyPress(event) => (event.detail, true),
-                Event::XinputRawKeyRelease(event) => (event.detail, false),
+            let (detail, source, is_press) = match event {
+                Event::XinputRawKeyPress(event) => (event.detail, event.sourceid, true),
+                Event::XinputRawKeyRelease(event) => (event.detail, event.sourceid, false),
                 // The buttons past the third are the wheel.
                 Event::XinputRawButtonPress(event) if event.detail <= 3 => {
                     state.control.clicked.fetch_add(1, Ordering::SeqCst);
@@ -466,7 +494,8 @@ fn listen_to_x(state: &mut HookState) -> Result<(), PlatformError> {
                 _ => continue,
             };
             let Some(code) = u16::try_from(detail).ok().and_then(|detail| detail.checked_sub(X_OFFSET)) else { continue };
-            if !is_own(code, is_press) {
+            // A key of the person's own is never taken for one of these, however close it comes.
+            if sender.is_some_and(|sender| sender != source) || !is_own(code, is_press) {
                 state.on_key(u32::from(code), is_press);
             }
         }

@@ -172,7 +172,7 @@ def own_keys_are_safe() -> None:
         time.sleep(1.2)
         tap(key.KEY_RIGHTCTRL)
         time.sleep(1.5)
-        check("a key of the person's own stops the writing and stays", field() == midway + "x", (midway, field()))
+        check("a key of the person's own stops the writing and stays", len(midway) > 1 and field() == midway + "x", (midway, field()))
         picture("own-key")
 
 
@@ -225,6 +225,8 @@ def dictate_on_wayland() -> None:
 
 def the_bar_takes_clicks() -> None:
     with a_field("text"):
+        # Undo of the dictation before has to be over: until then its buttons stand there.
+        time.sleep(7)
         width, height = (int(part) for part in run("xdotool", "getdisplaygeometry").split())
         run("xdotool", "mousemove", str(width // 2), str(height - 14))
         time.sleep(0.8)
