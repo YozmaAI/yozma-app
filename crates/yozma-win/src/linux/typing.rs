@@ -5,19 +5,21 @@
 
 use super::devices;
 use super::hook;
-use super::session::{PlatformError, failed, is_wayland, x};
+use super::session::{PlatformError, X, failed, is_wayland, x};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt as _, KEY_PRESS_EVENT, KEY_RELEASE_EVENT};
 use x11rb::protocol::xtest::ConnectionExt as _;
 
 /// The kernel's names of the keys, which the settings use too. An X key code is 8 more.
+const KEY_BACKSPACE: u16 = 14;
 const KEY_LEFTCTRL: u16 = 29;
 const KEY_LEFTSHIFT: u16 = 42;
 const KEY_Z: u16 = 44;
 const KEY_INSERT: u16 = 110;
 pub(crate) const X_OFFSET: u16 = 8;
 
+const SYM_BACKSPACE: u32 = 0xFF08;
 const SYM_SHIFT: u32 = 0xFFE1;
 const SYM_CONTROL: u32 = 0xFFE3;
 const SYM_INSERT: u32 = 0xFF63;
@@ -50,21 +52,53 @@ fn key_writing(symbol: u32, usual: u16) -> u8 {
     (first..=last).find(|key| writes(*key)).unwrap_or(usual)
 }
 
+fn send_step(x: &X, code: u8, is_press: bool) -> Result<(), PlatformError> {
+    hook::expect(u16::from(code) - X_OFFSET, is_press);
+    let kind = if is_press { KEY_PRESS_EVENT } else { KEY_RELEASE_EVENT };
+    x.conn.xtest_fake_input(kind, code, 0, x.root, 0, 0, 0).map_err(failed)?.check().map_err(failed)
+}
+
 fn send_through_x(keys: &[(u32, u16)]) -> Result<(), PlatformError> {
     let x = x().ok_or_else(|| PlatformError("no X server".into()))?;
     let codes: Vec<u8> = keys.iter().map(|(symbol, usual)| key_writing(*symbol, *usual)).collect();
     let steps = codes.iter().map(|code| (*code, true)).chain(codes.iter().rev().map(|code| (*code, false)));
     for (code, is_press) in steps {
-        hook::expect(u16::from(code) - X_OFFSET, is_press);
-        let kind = if is_press { KEY_PRESS_EVENT } else { KEY_RELEASE_EVENT };
-        x.conn.xtest_fake_input(kind, code, 0, x.root, 0, 0, 0).map_err(failed)?.check().map_err(failed)?;
+        send_step(x, code, is_press)?;
     }
     Ok(())
 }
 
+/// Takes back so many characters before the cursor and puts others in their place. Only on X11: on
+/// Wayland nobody tells of a click or of another app coming to the front (`HookControl::sees_touches`).
+///
+/// The dictation key may be held down all the while, and Right Ctrl with Backspace is a whole word. The
+/// server is told it is up; the person's hand is told nothing.
+pub fn revise(remove: usize, add: &str) -> Result<(), PlatformError> {
+    let x = x().ok_or_else(|| PlatformError("no X server".into()))?;
+    for code in hook::held_modifiers() {
+        send_step(x, (code + X_OFFSET) as u8, false)?;
+    }
+    if remove > 0 {
+        let backspace = key_writing(SYM_BACKSPACE, KEY_BACKSPACE);
+        for _ in 0..remove {
+            send_step(x, backspace, true)?;
+            send_step(x, backspace, false)?;
+        }
+    }
+    if add.is_empty() {
+        return Ok(());
+    }
+    super::clipboard::paste_piece(add, || send_through_x(&PASTE))
+}
+
+/// What was on the clipboard before the first piece may come back.
+pub fn revising_over() {
+    super::clipboard::pieces_over();
+}
+
 fn chord(keys: &[(u32, u16)]) -> Result<(), PlatformError> {
     let asked = Instant::now();
-    while hook::modifiers_held() && asked.elapsed() < LET_GO_PATIENCE {
+    while !hook::held_modifiers().is_empty() && asked.elapsed() < LET_GO_PATIENCE {
         std::thread::sleep(Duration::from_millis(5));
     }
     if is_wayland() {
@@ -75,8 +109,10 @@ fn chord(keys: &[(u32, u16)]) -> Result<(), PlatformError> {
     }
 }
 
+const PASTE: [(u32, u16); 2] = [(SYM_SHIFT, KEY_LEFTSHIFT), (SYM_INSERT, KEY_INSERT)];
+
 pub fn send_paste() -> Result<(), PlatformError> {
-    chord(&[(SYM_SHIFT, KEY_LEFTSHIFT), (SYM_INSERT, KEY_INSERT)])
+    chord(&PASTE)
 }
 
 pub fn send_undo() -> Result<(), PlatformError> {

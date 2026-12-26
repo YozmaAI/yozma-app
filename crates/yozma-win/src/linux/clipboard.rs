@@ -8,10 +8,12 @@
 //! the X11 clipboard over to Wayland and back, so there and on X11 it is the X server's.
 
 use super::session::{PlatformError, X, failed, is_wayland};
+use super::target::foreground_window;
 use super::typing::{send_copy, send_paste};
+use crate::insert::prefers_typing;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -79,13 +81,15 @@ struct Keeper {
     x: X,
     window: u32,
     offers: Mutex<HashMap<u32, Vec<(u32, Vec<u8>)>>>,
+    /// How many times what was offered has been taken.
+    taken: AtomicU64,
 }
 
 impl Keeper {
     fn start() -> Result<Arc<Self>, PlatformError> {
         let x = X::open()?;
         let window = make_window(&x)?;
-        let keeper = Arc::new(Self { x, window, offers: Mutex::default() });
+        let keeper = Arc::new(Self { x, window, offers: Mutex::default(), taken: AtomicU64::new(0) });
         let for_thread = keeper.clone();
         std::thread::Builder::new().name("yozma-clipboard".into()).spawn(move || for_thread.answer()).map_err(failed)?;
         Ok(keeper)
@@ -172,7 +176,11 @@ impl Keeper {
             property: if given.is_some() { property } else { x11rb::NONE },
         };
         conn.send_event(false, request.requestor, EventMask::NO_EVENT, answer).map_err(failed)?;
-        conn.flush().map_err(failed)
+        conn.flush().map_err(failed)?;
+        if given.is_some() && request.target != atoms.TARGETS {
+            self.taken.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
     }
 }
 
@@ -381,7 +389,11 @@ fn paste_on(boards: &'static [Board], text: &str) -> Result<Instant, PlatformErr
     }
     let sent = send_paste();
     let at = Instant::now();
-    let text = text.to_string();
+    restore_later(saved, text.to_string(), at);
+    sent.map(|()| at)
+}
+
+fn restore_later(saved: Vec<(Board, Contents)>, text: String, at: Instant) {
     let restore = std::thread::Builder::new().name("yozma-restore".into()).spawn(move || {
         // A paste under way needs a moment even then.
         let least = RESTORE_AFTER / 4;
@@ -399,7 +411,45 @@ fn paste_on(boards: &'static [Board], text: &str) -> Result<Instant, PlatformErr
     if let Ok(thread) = restore {
         *PENDING_RESTORE.lock().unwrap() = Some(thread);
     }
-    sent.map(|()| at)
+}
+
+/// The pieces of a dictation written while it is said: what was on the clipboard before the first, and
+/// the last one put there.
+static PIECES: Mutex<Option<(Vec<(Board, Contents)>, String)>> = Mutex::new(None);
+/// The next piece would take this one's place before a slow app had read it.
+const TAKEN_PATIENCE: Duration = Duration::from_millis(250);
+const TAKEN_LEAST: Duration = Duration::from_millis(40);
+
+/// Puts one piece in, and returns once the app in front has most likely read it.
+pub(crate) fn paste_piece(text: &str, send: impl Fn() -> Result<(), PlatformError>) -> Result<(), PlatformError> {
+    let mut pieces = PIECES.lock().unwrap();
+    let (saved, last) = match pieces.as_mut() {
+        Some(pieces) => pieces,
+        None => {
+            wait_for_pending_restore();
+            let in_terminal = foreground_window().is_some_and(|window| prefers_typing(&window.process_name));
+            let boards: &[Board] = if in_terminal { &[Board::Clipboard, Board::Selection] } else { &[Board::Clipboard] };
+            pieces.insert((boards.iter().map(|board| (*board, read(*board))).collect(), String::new()))
+        }
+    };
+    *last = text.to_string();
+    for (board, _) in saved.iter() {
+        write(*board, &text_contents(text, true))?;
+    }
+    let keeper = keeper()?;
+    let taken = keeper.taken.load(Ordering::SeqCst);
+    send()?;
+    let sent = Instant::now();
+    while sent.elapsed() < TAKEN_LEAST || (keeper.taken.load(Ordering::SeqCst) == taken && sent.elapsed() < TAKEN_PATIENCE) {
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    Ok(())
+}
+
+pub(crate) fn pieces_over() {
+    if let Some((saved, text)) = PIECES.lock().unwrap().take() {
+        restore_later(saved, text, Instant::now());
+    }
 }
 
 /// Which app is in front cannot be known on Wayland, and it may be a terminal.

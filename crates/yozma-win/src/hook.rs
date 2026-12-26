@@ -1,5 +1,6 @@
 //! Low-level keyboard hook running on its own thread, and a mouse hook only for whoever dictates
-//! with a side button: every mouse move in Windows would otherwise pass through us for nothing.
+//! with a side button, or while words are written as they are said: every mouse move in Windows would
+//! otherwise pass through us for nothing.
 //!
 //! The hook callback must return fast or Windows removes the hook, so it only updates the
 //! gesture and hands the result to a callback; all real work happens elsewhere.
@@ -15,15 +16,18 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, MAPVK_VK_TO_CHAR, MapVirtualKeyExW, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_K,
-    VK_LMENU, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT, VK_X, VK_Z,
+    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_X, VK_Z,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
     KillTimer, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 const REINSTALL_MESSAGE: u32 = WM_APP + 1;
+/// `HookControl::watch_clicks` was turned on or off.
+const MOUSE_MESSAGE: u32 = WM_APP + 2;
 const TICK_MS: u32 = 15;
 const WATCHDOG_MS: u32 = 30_000;
 /// Windows can remove a hook without notice, after a stall or across sleep. Silence this long
@@ -165,6 +169,10 @@ pub struct HookControl {
     capturing: AtomicBool,
     /// `Hotkey::encoded` of the key or side button pressed while capturing, or 0.
     captured: AtomicU32,
+    /// Keys that went to the app in front, and clicks while `watching_clicks`.
+    touched: AtomicU64,
+    clicked: AtomicU64,
+    watching_clicks: AtomicBool,
 }
 
 impl HookControl {
@@ -240,6 +248,23 @@ impl HookControl {
     /// Changes whenever the user presses a key anywhere.
     pub fn input_stamp(&self) -> u64 {
         self.input_stamp.load(Ordering::SeqCst)
+    }
+
+    /// Whether `touches` can be relied on. Here they always can.
+    pub fn sees_touches(&self) -> bool {
+        true
+    }
+
+    /// Keys the person has pressed in other apps so far, and clicks while they are watched.
+    pub fn touches(&self) -> (u64, u64) {
+        (self.touched.load(Ordering::SeqCst), self.clicked.load(Ordering::SeqCst))
+    }
+
+    pub fn watch_clicks(&self, on: bool) {
+        let thread = self.thread_id.load(Ordering::SeqCst);
+        if self.watching_clicks.swap(on, Ordering::SeqCst) != on && thread != 0 {
+            let _ = unsafe { PostThreadMessageW(thread, MOUSE_MESSAGE, WPARAM(0), LPARAM(0)) };
+        }
     }
 
     /// The next key pressed is only noted, for choosing the dictation key: it reaches no app and
@@ -564,6 +589,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 })
             });
             if let Some((swallow, replay, presses, letter)) = decided {
+                if is_press && !is_silent(info.vkCode) && (!swallow || presses.is_some() || letter.is_some()) {
+                    note(|control| &control.touched);
+                }
                 if let Some(letter) = letter {
                     let _ = type_char(letter);
                 }
@@ -583,8 +611,26 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// Changes nothing in the app in front until another key comes with it.
+fn is_silent(vk: u32) -> bool {
+    [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL].iter().any(|key| u32::from(key.0) == vk)
+}
+
+fn note(counter: impl Fn(&HookControl) -> &AtomicU64) {
+    STATE.with(|cell| {
+        if let Ok(slot) = cell.try_borrow()
+            && let Some(state) = slot.as_ref()
+        {
+            counter(&state.control).fetch_add(1, Ordering::SeqCst);
+        }
+    });
+}
+
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let message = wparam.0 as u32;
+    if code == HC_ACTION as i32 && matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+        note(|control| &control.clicked);
+    }
     if code == HC_ACTION as i32 && (message == WM_XBUTTONDOWN || message == WM_XBUTTONUP) {
         // SAFETY: for HC_ACTION, Windows guarantees lparam points to an MSLLHOOKSTRUCT.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
@@ -694,6 +740,12 @@ fn run_hook_thread(on_event: OnEvent, control: Arc<HookControl>, ready: std::syn
                     reinstall(state);
                 }
             });
+        } else if message.message == MOUSE_MESSAGE {
+            STATE.with_borrow_mut(|slot| {
+                if let Some(state) = slot {
+                    reinstall_mouse(state);
+                }
+            });
         }
         unsafe {
             let _ = TranslateMessage(&message);
@@ -716,10 +768,14 @@ fn reinstall(state: &mut HookState) {
         let _ = unsafe { UnhookWindowsHookEx(state.hook) };
         state.hook = fresh;
     }
+    reinstall_mouse(state);
+}
+
+fn reinstall_mouse(state: &mut HookState) {
     if let Some(mouse) = state.mouse_hook.take() {
         let _ = unsafe { UnhookWindowsHookEx(mouse) };
     }
-    if matches!(state.control.hotkey(), Hotkey::Mouse(_)) {
+    if matches!(state.control.hotkey(), Hotkey::Mouse(_)) || state.control.watching_clicks.load(Ordering::SeqCst) {
         state.mouse_hook = install_mouse().ok();
     }
 }

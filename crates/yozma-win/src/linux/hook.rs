@@ -120,6 +120,9 @@ pub struct HookControl {
     capturing: AtomicBool,
     /// The code of the key pressed while capturing, or 0.
     captured: AtomicU32,
+    /// Keys meant for the app in front, and clicks.
+    touched: AtomicU64,
+    clicked: AtomicU64,
 }
 
 impl HookControl {
@@ -188,6 +191,18 @@ impl HookControl {
         self.input_stamp.load(Ordering::SeqCst)
     }
 
+    /// Whether `touches` can be relied on. On Wayland clicks are not told of.
+    pub fn sees_touches(&self) -> bool {
+        !is_wayland()
+    }
+
+    /// Keys the person has pressed in other apps so far, and clicks.
+    pub fn touches(&self) -> (u64, u64) {
+        (self.touched.load(Ordering::SeqCst), self.clicked.load(Ordering::SeqCst))
+    }
+
+    pub fn watch_clicks(&self, _on: bool) {}
+
     /// The next key pressed is only noted, for choosing the dictation key: it starts nothing.
     pub fn start_capture(&self) {
         self.captured.store(0, Ordering::SeqCst);
@@ -240,11 +255,11 @@ const SHIFT: u32 = 2;
 const ALT: u32 = 4;
 const SUPER: u32 = 8;
 
-/// The modifiers down now, as this thread has heard them.
-static HELD: AtomicU32 = AtomicU32::new(0);
+/// The modifier keys down now, as this thread has heard them.
+static HELD: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 
-pub(crate) fn modifiers_held() -> bool {
-    HELD.load(Ordering::SeqCst) != 0
+pub(crate) fn held_modifiers() -> Vec<u16> {
+    HELD.lock().unwrap().clone()
 }
 
 fn modifier(code: u32) -> Option<u32> {
@@ -319,7 +334,7 @@ impl HookState {
         if !changed {
             return;
         }
-        HELD.store(self.down.iter().filter_map(|code| modifier(*code)).fold(0, |held, one| held | one), Ordering::SeqCst);
+        *HELD.lock().unwrap() = self.down.iter().filter(|code| modifier(**code).is_some()).map(|code| *code as u16).collect();
         let now = self.begin_event();
         if is_press {
             self.control.input_stamp.fetch_add(1, Ordering::SeqCst);
@@ -334,8 +349,13 @@ impl HookState {
             return;
         }
         if let Some(event) = self.shortcut(code) {
-            (self.on_event)(event);
-        } else if self.is_down {
+            return (self.on_event)(event);
+        }
+        // Shift and Ctrl change nothing in the app in front until another key comes with them.
+        if modifier(code).is_none_or(|one| one & (SHIFT | CTRL) == 0) {
+            self.control.touched.fetch_add(1, Ordering::SeqCst);
+        }
+        if self.is_down {
             // Another key with the dictation key down, like Right Ctrl+C: it was meant as a shortcut.
             let action = self.gesture.on_other_key(now);
             self.deliver(action);
@@ -343,7 +363,7 @@ impl HookState {
     }
 
     fn shortcut(&self, code: u32) -> Option<HookEvent> {
-        let held = HELD.load(Ordering::SeqCst);
+        let held = self.down.iter().filter_map(|code| modifier(*code)).fold(0, |held, one| held | one);
         if code == KEY_ESC && self.control.cancel_armed.load(Ordering::SeqCst) {
             return Some(HookEvent::Cancel);
         }
@@ -428,7 +448,7 @@ fn listen_to_x(state: &mut HookState) -> Result<(), PlatformError> {
     let x = X::open()?;
     x.conn.prefetch_extension_information(xinput::X11_EXTENSION_NAME).map_err(failed)?;
     x.conn.xinput_xi_query_version(2, 2).map_err(failed)?.reply().map_err(failed)?;
-    let mask = xinput::XIEventMask::RAW_KEY_PRESS | xinput::XIEventMask::RAW_KEY_RELEASE;
+    let mask = xinput::XIEventMask::RAW_KEY_PRESS | xinput::XIEventMask::RAW_KEY_RELEASE | xinput::XIEventMask::RAW_BUTTON_PRESS;
     let masks = [xinput::EventMask { deviceid: u16::from(xinput::Device::ALL_MASTER), mask: vec![mask] }];
     x.conn.xinput_xi_select_events(x.root, &masks).map_err(failed)?.check().map_err(failed)?;
     log::info!("the keyboard is heard through the X server");
@@ -438,6 +458,11 @@ fn listen_to_x(state: &mut HookState) -> Result<(), PlatformError> {
             let (detail, is_press) = match event {
                 Event::XinputRawKeyPress(event) => (event.detail, true),
                 Event::XinputRawKeyRelease(event) => (event.detail, false),
+                // The buttons past the third are the wheel.
+                Event::XinputRawButtonPress(event) if event.detail <= 3 => {
+                    state.control.clicked.fetch_add(1, Ordering::SeqCst);
+                    continue;
+                }
                 _ => continue,
             };
             let Some(code) = u16::try_from(detail).ok().and_then(|detail| detail.checked_sub(X_OFFSET)) else { continue };
@@ -610,7 +635,7 @@ mod tests {
             }
         }
         assert_eq!(*heard.lock().unwrap(), [HookEvent::InsertLast, HookEvent::Transform(3)]);
-        assert!(!modifiers_held());
+        assert!(held_modifiers().is_empty());
     }
 
     #[test]

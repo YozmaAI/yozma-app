@@ -28,6 +28,9 @@ pub const K_CG_SESSION_EVENT_TAP: u32 = 1;
 pub const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
 pub const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
 pub const K_CG_HID_EVENT_TAP: u32 = 0;
+pub const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+pub const K_CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
+pub const K_CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
 pub const K_CG_EVENT_KEY_DOWN: u32 = 10;
 pub const K_CG_EVENT_KEY_UP: u32 = 11;
 pub const K_CG_EVENT_FLAGS_CHANGED: u32 = 12;
@@ -64,6 +67,7 @@ unsafe extern "C" {
     pub fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     pub fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
     pub fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    pub fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
     pub fn CGEventSourceCreate(state: i32) -> CGEventSourceRef;
     pub fn CGEventCreateKeyboardEvent(source: CGEventSourceRef, key: u16, down: bool) -> CGEventRef;
     pub fn CGEventKeyboardSetUnicodeString(event: CGEventRef, length: usize, text: *const u16);

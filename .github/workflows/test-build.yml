@@ -44,7 +44,7 @@ jobs:
       - name: Hub types and tests
         working-directory: apps/desktop
         run: pnpm exec tsc --noEmit && pnpm exec vitest run
-      # The crates that build on Linux; the desktop shell needs Windows or a Mac.
+      # What the systems share. The Linux app has a job of its own below.
       - name: Rust format, lint and tests
         run: |
           cargo fmt --all --check
@@ -143,6 +143,107 @@ jobs:
           path: target/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
+
+  # The Linux app the way a person has it: its own tests, then the real window, key, clipboard and sound
+  # on a desktop without a screen (apps/desktop/e2e/linux.sh). The pictures tell what it looks like.
+  linux-desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-build-linux-desktop
+      - name: What it is built with and tried on
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libssl-dev \
+            xserver-xorg-core xserver-xorg-video-dummy xserver-xorg-input-libinput x11-utils x11-xserver-utils xdotool xclip xterm openbox \
+            imagemagick ffmpeg pulseaudio pulseaudio-utils dbus-x11 at-spi2-core gir1.2-gtk-3.0 python3-gi python3-evdev fonts-dejavu-core xvfb
+      - run: pnpm install --frozen-lockfile
+      - name: The Hub's pages
+        working-directory: apps/desktop
+        run: pnpm build
+      - name: Lint and tests
+        run: |
+          crates="-p yozma-win -p yozma-bar -p yozma-audio -p yozma-app -p yozma-desktop"
+          cargo clippy $crates --all-targets -- -D warnings
+          YOZMA_TEST_DESKTOP=1 xvfb-run -a dbus-run-session -- cargo test $crates
+      - name: As a person uses it
+        run: |
+          cargo build -p yozma-desktop
+          bash apps/desktop/e2e/linux.sh target/debug/yozma-desktop "$RUNNER_TEMP/seen"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-seen
+          path: |
+            ${{ runner.temp }}/seen/*.png
+            ${{ runner.temp }}/seen/*.log
+          retention-days: 2
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    # Built on the oldest system it has to run on: a program needs at least the C library it was built with.
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    env:
+      # An AppImage cannot mount itself inside a container.
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - name: What it is built with
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q build-essential ca-certificates curl file git jq libasound2-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev patchelf pkg-config wget xdg-utils \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-build-linux
+      - run: pnpm install --frozen-lockfile
+      - name: Build the package and the AppImage
+        working-directory: apps/desktop
+        env:
+          VERSION: ${{ needs.version.outputs.desktop }}
+        run: |
+          export YOZMA_VERSION="$VERSION"
+          pnpm exec tauri build --config "{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":false}}"
+          ls -la ../../target/release/bundle/*
+      - name: No dev data in the build
+        run: |
+          if grep -l 'Sinov Akkaunti' apps/desktop/dist/assets/*.js; then echo "dev data reached the build"; exit 1; fi
+      - name: The package installs, starts and goes away whole
+        run: |
+          apt-get install -y -q ./target/release/bundle/deb/*.deb
+          grep -q '^MimeType=x-scheme-handler/yozma;' /usr/share/applications/*.desktop
+          ldd /usr/bin/yozma | grep "not found" && exit 1
+          touch /etc/udev/rules.d/70-yozma.rules 2> /dev/null || { mkdir -p /etc/udev/rules.d && touch /etc/udev/rules.d/70-yozma.rules; }
+          apt-get remove -y -q yozma
+          [ ! -e /etc/udev/rules.d/70-yozma.rules ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yozma-plus-linux
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+          retention-days: 7
 
   android:
     needs: version

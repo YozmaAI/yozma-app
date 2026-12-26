@@ -16,6 +16,7 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// Some apps lose a modifier that comes in the same instant as its key.
 const BETWEEN: Duration = Duration::from_millis(6);
 
+#[cfg(test)]
 pub(crate) const RULE_FILE: &str = "/etc/udev/rules.d/70-yozma.rules";
 
 /// Run as root, once, by `pkexec`. The rule gives access to the person at the screen and to nobody

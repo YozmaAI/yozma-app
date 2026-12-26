@@ -70,16 +70,21 @@ pub fn forget_older_build() {
     log::info!("typing: an older build's answer taken away: {}", done.is_ok_and(|output| output.status.success()));
 }
 
-/// Opens this app again once it has quit, which the caller does next. macOS may tell a running app of a
+/// Opens this app again once it has quit, which the caller does next, with its window or quietly. macOS may tell a running app of a
 /// new permission late; one just opened always knows. Through `open`, so that macOS sees Yozma itself
 /// asking and not a shell. False when this is no app bundle.
-pub fn open_again_after_quit() -> bool {
+pub fn open_again_after_quit(hub: bool) -> bool {
     let Some(bundle) = std::env::current_exe().ok().and_then(|exe| exe.ancestors().nth(3).map(Path::to_path_buf)) else { return false };
     if bundle.extension().is_none_or(|extension| extension != "app") {
         return false;
     }
-    let wait_and_open = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; open "$2" --args --hub"#;
-    let opened = Command::new("/bin/sh").args(["-c", wait_and_open, "sh"]).arg(std::process::id().to_string()).arg(&bundle).spawn();
+    let wait_and_open = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; open "$2" --args "$3""#;
+    let opened = Command::new("/bin/sh")
+        .args(["-c", wait_and_open, "sh"])
+        .arg(std::process::id().to_string())
+        .arg(&bundle)
+        .arg(if hub { "--hub" } else { "--quiet" })
+        .spawn();
     opened.inspect_err(|error| log::warn!("could not open Yozma again: {error}")).is_ok()
 }
 

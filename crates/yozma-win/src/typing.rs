@@ -3,8 +3,8 @@
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V, VK_Z,
+    KEYEVENTF_UNICODE, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_BACK, VK_C, VK_CONTROL, VK_LCONTROL,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V, VK_Z,
 };
 
 /// Value of `dwExtraInfo` on everything we inject. "YOZM" in ASCII.
@@ -123,6 +123,20 @@ pub fn type_char(letter: char) -> windows::core::Result<()> {
         .collect();
     send(&inputs)
 }
+
+/// Takes back so many characters before the cursor and types others in their place.
+pub fn revise(remove: usize, add: &str) -> windows::core::Result<()> {
+    release_modifiers()?;
+    let backspace = [key_input(VK_BACK, 0, KEYBD_EVENT_FLAGS(0)), key_input(VK_BACK, 0, KEYEVENTF_KEYUP)];
+    let inputs: Vec<INPUT> = std::iter::repeat_n(backspace, remove).flatten().collect();
+    for batch in inputs.chunks(512) {
+        send(batch)?;
+    }
+    if add.is_empty() { Ok(()) } else { type_unicode(add) }
+}
+
+/// Nothing is held between one `revise` and the next here.
+pub fn revising_over() {}
 
 /// Types text as Unicode key events, independent of the keyboard layout. Never a line break: in
 /// the terminals that get typed text, that would be Enter (`insert::for_typing`).

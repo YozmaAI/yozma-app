@@ -3,17 +3,17 @@ import { LIST_STEPS } from "./AccessDemo";
 import { type SystemAccess, askForTyping, guideHide, guideShow, openAgain, openMicSettings, systemAccess } from "./api";
 import { type MessageKey, useT } from "./i18n";
 import { rememberTyping, wantsTyping } from "./later";
-import { IS_MAC } from "./shortcut";
+import { IS_LINUX, IS_MAC } from "./shortcut";
 
 const LOOK_MS = 700;
 /** Long enough to find the switch and turn it on. */
 const LATE_MS = 15_000;
 
-/** What macOS allows Yozma, looked at again and again: it changes in another app. Null elsewhere. */
+/** What macOS or Wayland allows Yozma, looked at again and again: it changes elsewhere. Null on Windows. */
 export function useSystemAccess(): SystemAccess | null {
   const [access, setAccess] = useState<SystemAccess | null>(null);
   useEffect(() => {
-    if (!IS_MAC) return;
+    if (!IS_MAC && !IS_LINUX) return;
     let current = true;
     const look = () => void systemAccess().then((now) => current && setAccess(now), () => undefined);
     look();
@@ -70,7 +70,7 @@ export function TypingHelp({ access, onLater, onOpenAgain }: { access: SystemAcc
         <button type="button" className="btn" onClick={() => void askForTyping()}>
           {t("typing.openSettings")}
         </button>
-        {late && (
+        {late && !IS_LINUX && (
           <button type="button" className="btn" onClick={onOpenAgain}>
             {t("mac.openAgain")}
           </button>
@@ -110,7 +110,8 @@ export function accessProblem(access: SystemAccess | null, wanted: boolean): Pro
   // Not asked yet is no problem: the first dictation asks.
   if (access.mic === "blocked") return "mic";
   if (access.typing === "chosen") return "chosen";
-  return access.typing === "no" && wanted ? "lost" : null;
+  // Without it Wayland keeps even the dictation key from Yozma, wanted or not.
+  return access.typing === "no" && (wanted || IS_LINUX) ? "lost" : null;
 }
 
 const NOTICES: Record<Problem, MessageKey> = { misplaced: "mac.misplaced", mic: "mac.micBlocked", chosen: "mac.typingChosen", lost: "mac.typingLost" };
@@ -133,7 +134,7 @@ export function AccessNotice({ only }: { only?: "misplaced" }) {
   return (
     <div className={`${typing ? "good-note" : "problem"} access-notice`} role="status">
       <p>{t(NOTICES[problem])}</p>
-      {problem === "lost" && (
+      {problem === "lost" && !IS_LINUX && (
         <button
           type="button"
           className="btn link"

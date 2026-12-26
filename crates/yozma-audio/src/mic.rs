@@ -282,6 +282,10 @@ pub fn input_device_names() -> Vec<String> {
     let host = cpal::default_host();
     let Ok(devices) = host.input_devices() else { return Vec::new() };
     let mut names: Vec<String> = devices.filter_map(|device| device_name(&device)).collect();
+    // On Linux every pair of speakers is among them, as what can be listened to.
+    if cfg!(target_os = "linux") {
+        names.retain(|name| !is_loopback(name));
+    }
     names.dedup();
     names
 }

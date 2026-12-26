@@ -116,6 +116,8 @@ pub enum SttChoice {
     LocalKey,
     /// Always answers with this text, with no network involved.
     Fake(String),
+    /// The same, with its words told one after another while the audio comes.
+    FakeLive(String),
 }
 
 #[derive(Debug, Clone)]
@@ -141,14 +143,17 @@ const BACKEND_URL: &str = match option_env!("YOZMA_API_URL") {
 };
 
 impl AppConfig {
-    /// `%LOCALAPPDATA%\Yozma`, or Application Support on a Mac, unless `YOZMA_DATA_DIR` says otherwise.
+    /// `%LOCALAPPDATA%\Yozma`, Application Support on a Mac or `~/.local/share` on Linux, unless
+    /// `YOZMA_DATA_DIR` says otherwise.
     pub fn default_data_dir() -> PathBuf {
         if let Some(dir) = std::env::var_os("YOZMA_DATA_DIR") {
             return PathBuf::from(dir);
         }
         #[cfg(target_os = "macos")]
         let base = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from).join("Library/Application Support");
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        let base = yozma_win::system::data_home();
+        #[cfg(windows)]
         let base = std::env::var_os("LOCALAPPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from);
         base.join("Yozma")
     }
@@ -332,6 +337,10 @@ fn no_speech(runtime: &tokio::runtime::Handle) -> Speech {
 fn speech_providers(config: &AppConfig, limits: &Arc<PlanLimits>, device: Option<Device>, runtime: &tokio::runtime::Handle) -> Speech {
     match &config.stt {
         SttChoice::Fake(text) => Speech { primary: Arc::new(FakeStt::text(text)), russian: None, fallback: None, backend: None },
+        SttChoice::FakeLive(text) => {
+            limits.set_live_text(true);
+            Speech { primary: Arc::new(FakeStt::speaking(text)), russian: None, fallback: None, backend: None }
+        }
         SttChoice::Backend { url } => backend_speech(url, config, limits, device, runtime).unwrap_or_else(|error| {
             log::error!("the backend address is not usable: {error}");
             no_speech(runtime)

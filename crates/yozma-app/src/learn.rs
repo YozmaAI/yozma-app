@@ -6,14 +6,14 @@
 //! Hub shows "Yozma learned" with Undo.
 //!
 //! Reads the field's value the way assistive software does (UI Automation on Windows, `AXValue`
-//! on a Mac), never keystrokes. Never a password field (`read_focused_field` returns nothing for
+//! on a Mac, AT-SPI on Linux), never keystrokes. Never a password field (`read_focused_field` returns nothing for
 //! one, before reading any text), never another field, nothing while the switch is off. Only the
 //! dictionary word and what was heard are kept; the field's text is not stored or sent anywhere.
 //! Several lines are watched like one: the comparison evens out white space, so CR LF in Notepad
 //! or CR in a rich edit box do not matter.
 
 // Where no field can be read, the watch's timings and the engine link wait unused.
-#![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#![cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -62,7 +62,7 @@ impl Learner {
         let _ = std::thread::Builder::new().name("yozma-learn".into()).spawn(move || learner.watch(ticket, &text));
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     fn watch(&self, ticket: u64, text: &str) {
         use yozma_text::Look;
         use yozma_win::target::read_focused_field;
@@ -88,7 +88,7 @@ impl Learner {
     }
 
     /// No other system lets another app's field be read.
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     fn watch(&self, _ticket: u64, _text: &str) {}
 
     fn learn(&self, text: &str, before: &str, last: &str) {

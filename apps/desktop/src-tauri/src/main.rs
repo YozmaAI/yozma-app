@@ -609,6 +609,10 @@ fn kotib_shown(handle: &AppHandle) -> bool {
 }
 
 fn open_kotib(handle: &AppHandle, open: bool) {
+    // Hearing the other side of a call is not written for Linux yet.
+    if cfg!(target_os = "linux") {
+        return;
+    }
     let (gate, core) = (handle.state::<KotibGate>(), handle.state::<App>());
     let open = open || cfg!(debug_assertions) || cfg!(feature = "dev-sources");
     let state = core.meetings().state();
@@ -1729,7 +1733,7 @@ fn hub_to_front(handle: AppHandle) {
 /// For a permission a running app has not been told of.
 #[tauri::command]
 fn open_again(handle: AppHandle) {
-    if yozma_win::system::open_again_after_quit() {
+    if yozma_win::system::open_again_after_quit(true) {
         handle.exit(0);
     }
 }
@@ -1945,7 +1949,7 @@ fn update_install(handle: AppHandle) -> Result<(), String> {
 }
 
 /// Whether this is the copy the installer put in place, not a build run from some folder.
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 fn is_installed_copy(exe: &Path, local_app_data: Option<&Path>) -> bool {
     local_app_data.is_some_and(|base| exe.starts_with(base.join("Yozma")))
 }
@@ -1956,7 +1960,13 @@ fn this_copy_is_installed() -> bool {
     std::env::current_exe().is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
 }
 
-#[cfg(not(target_os = "macos"))]
+/// From the package, or an AppImage, which is whole wherever it lies.
+#[cfg(target_os = "linux")]
+fn this_copy_is_installed() -> bool {
+    yozma_win::system::app_image().is_some() || std::env::current_exe().is_ok_and(|exe| exe.starts_with("/usr"))
+}
+
+#[cfg(windows)]
 fn this_copy_is_installed() -> bool {
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     // The installer lets a person pick another folder, and that copy must still get security fixes.
@@ -2055,6 +2065,24 @@ fn tray_labels(locale: Locale) -> (&'static str, &'static str) {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn build_tray(app: &tauri::App, tray: TrayIconBuilder<tauri::Wry>) -> tauri::Result<()> {
+    tray.build(app).map(|_| ())
+}
+
+/// A Linux desktop may have no library for tray icons, and then the one that would load it panics.
+/// Yozma does without: opening it again from the list of apps shows the Hub.
+#[cfg(target_os = "linux")]
+fn build_tray(app: &tauri::App, tray: TrayIconBuilder<tauri::Wry>) -> tauri::Result<()> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tray.build(app))) {
+        Ok(built) => built.map(|_| ()),
+        Err(_) => {
+            log::warn!("this desktop has no tray icons");
+            Ok(())
+        }
+    }
+}
+
 struct TrayMenu {
     open: MenuItem<tauri::Wry>,
     quit: MenuItem<tauri::Wry>,
@@ -2103,7 +2131,7 @@ fn open_hub(handle: &AppHandle) {
 }
 
 /// For testing without speaking and without a Google account: `YOZMA_AUDIO=wav:a.wav,b.wav`,
-/// `YOZMA_STT=fake:text` or `YOZMA_STT=local-key`, and `YOZMA_API_URL=http://127.0.0.1:8787`.
+/// `YOZMA_STT=fake:text`, `YOZMA_STT=live:text` (its words come while you speak) or `YOZMA_STT=local-key`, and `YOZMA_API_URL=http://127.0.0.1:8787`.
 /// Ordinary release builds have none of this, so they can only ever use the backend's tokens.
 fn dev_overrides(config: &mut AppConfig) {
     if !(cfg!(debug_assertions) || cfg!(feature = "dev-sources")) {
@@ -2120,6 +2148,8 @@ fn dev_overrides(config: &mut AppConfig) {
         Some(value) => {
             if let Some(text) = value.strip_prefix("fake:") {
                 config.stt = SttChoice::Fake(text.to_string());
+            } else if let Some(text) = value.strip_prefix("live:") {
+                config.stt = SttChoice::FakeLive(text.to_string());
             }
         }
         None => {}
@@ -2132,6 +2162,8 @@ fn dev_sign_in() -> Option<String> {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    yozma_win::system::prepare_display();
     // The browser hands `yozma://` to a new process, but the running app is the one that asked.
     let link = std::env::args().skip(1).find(|arg| arg.starts_with("yozma://"));
     if link.as_deref().is_some_and(forward_deep_link) {
@@ -2164,6 +2196,8 @@ fn main() {
                 if let Err(error) = register_url_scheme("yozma", "Yozma", &exe) {
                     log::error!("sign-in links will not reach this app: {error}");
                 }
+                #[cfg(target_os = "linux")]
+                yozma_win::system::settle_in(&exe, include_bytes!("../icons/icon.png"));
             }
             Err(error) => log::error!("sign-in links will not reach this app: {error}"),
         }
@@ -2345,7 +2379,7 @@ fn main() {
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }
-            tray.build(app)?;
+            build_tray(app, tray)?;
             let core = app.state::<App>();
             start_with_windows_once(&core);
             say_if_updated(&core);
@@ -2563,7 +2597,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     #[test]
     fn only_the_copy_in_the_install_folder_counts_as_installed() {
         let local = Path::new("C:/Users/x/AppData/Local");
@@ -2597,9 +2631,12 @@ mod tests {
         assert!(is_valid_setting("mic_device", ""));
         assert!(is_valid_setting("mic_device", "(SHUNCCM) (USB)"));
         assert!(!is_valid_setting("mic_device", &"x".repeat(300)));
+        #[cfg(windows)]
         assert!(is_valid_setting("hotkey", "vk:20"));
+        assert!(is_valid_setting("hotkey", yozma_win::hook::DEFAULT_HOTKEY));
         assert!(is_valid_setting("new_alphabet_keyboard", "on"));
         assert!(!is_valid_setting("new_alphabet_keyboard", "yes"));
+        #[cfg(windows)]
         assert!(is_valid_setting("hotkey", "mouse:x2"));
         assert!(!is_valid_setting("hotkey", "vk:13"), "Enter is needed for typing");
         assert!(is_valid_setting("launch_at_login", "on"));

@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import { IS_MAC } from "./shortcut";
+import { IS_LINUX, IS_MAC } from "./shortcut";
 
 export const LOCALES = ["uz-Latn", "uz-Cyrl", "ru", "en"] as const;
 export type Locale = (typeof LOCALES)[number];
@@ -184,7 +184,7 @@ const UZ_LATIN = {
   "settings.speechRussian": "Rusça",
   "settings.speechNote": "Gap içidagi rusça va inglizça sözlar ham yoziladi.",
   "settings.liveText": "Gapirayotganda yozib boriş",
-  "settings.liveTextHint": "Yoqilgan: sözlar barda gapirgan sari çiqadi. Öçirilgan: matn tugmani qöyib yuborganingizda yoziladi.",
+  "settings.liveTextHint": "Yoqilgan: sözlar gapirganingiz sari kursor turgan joyga yozilib boradi. Öçirilgan: matn tugmani qöyib yuborganingizda yoziladi.",
   "settings.engine": "Nutqni taniş",
   "settings.engineHint": "Kompyuterdagi model tez va internetsiz işlaydi. Bulut modeli sekinroq, lekin öz uslubingizni tuşunadi. Internet yoki limit yetmasa, kompyuteringizdagi model yozib beradi.",
   "settings.engineDevice": "Kompyuterda",
@@ -470,6 +470,15 @@ const UZ_LATIN = {
   "mac.typingLate": "Bajardingiz, lekin oyna davom etmayaptimi? Yozmaʼni qayta oçing.",
   "mac.typingAsk": "Kalitni yoqiş",
   "mac.openAgain": "Qayta oçiş",
+  "linux.typingBody": "Yozma tugmani eşitişi va matnni yozişi uçun klaviaturaga ruxsat kerak. Bir marta, tizim parolingiz bilan.",
+  "linux.typingWhy": "Wayland klaviaturani hamma ilovadan yopib qöyadi. Ruxsat bersangiz, şu kompyuterdagi ilovalaringiz uni öqiy oladi: X11ʼda bu doim şunday. Yozma faqat öz tugmalarini eşitadi va yozganlaringizni heç qayerga yubormaydi. Parolni faqat tizimning öziga yozasiz.",
+  "linux.typingTitle": "Tizim parolini kiriting",
+  "linux.typingAgain": "Qayta söraş",
+  "linux.typingLate": "Bajardingiz, lekin oyna davom etmayaptimi? Tizimdan çiqib, qayta kiring.",
+  "linux.typingLost": "Klaviaturaga ruxsat yöq: tugma eşitilmaydi, matn esa faqat nusxalanadi.",
+  "linux.reserved": "Bu tugma yoziş uçun kerak. Öngdagi Ctrl va Alt, Pause, Scroll Lock yoki F13–F24 mos keladi.",
+  "linux.micDenied": "Tizim mikrofonni bermayapti. Ovoz sozlamalarini tekşiring.",
+  "linux.keyHelp": "Javob yöqmi? Klaviaturada öngdagi Ctrl bölmasa, «Tugmani özgartiriş»dan boşqasini tanlang.",
   "mac.keyHelp": "Javob yöqmi? Fn klaviaturaning çap pastki burçagida, 🌐 belgisi bilan turadi. Taşqi klaviaturada u bölmasligi mumkin: «Tugmani özgartiriş»dan boşqasini tanlang.",
   "mac.micAsking": "macOS mikrofon uçun ruxsat söraydi. «Allow» yoki «Ruxsat beriş»ni bosing.",
   "mac.micBlocked": "macOS Yozmaʼga mikrofonni bermagan. Sozlamada Yozma yonidagi kalitni yoqing.",
@@ -1168,7 +1177,7 @@ const UZ_CYRILLIC: Messages = {
   "settings.speechRussian": "Русча",
   "settings.speechNote": "Гап ичидаги русча ва инглизча сўзлар ҳам ёзилади.",
   "settings.liveText": "Гапираётганда ёзиб бориш",
-  "settings.liveTextHint": "Ёқилган: сўзлар барда гапирган сари чиқади. Ўчирилган: матн тугмани қўйиб юборганингизда ёзилади.",
+  "settings.liveTextHint": "Ёқилган: сўзлар гапирганингиз сари курсор турган жойга ёзилиб боради. Ўчирилган: матн тугмани қўйиб юборганингизда ёзилади.",
   "settings.engine": "Нутқни таниш",
   "settings.engineHint": "Компьютердаги модель тез ва интернетсиз ишлайди. Булут модели секинроқ, лекин ўз услубингизни тушунади. Интернет ёки лимит етмаса, компьютерингиздаги модель ёзиб беради.",
   "settings.engineDevice": "Компьютерда",
@@ -1454,6 +1463,15 @@ const UZ_CYRILLIC: Messages = {
   "mac.typingLate": "Бажардингиз, лекин ойна давом этмаяптими? Yozma’ни қайта очинг.",
   "mac.typingAsk": "Калитни ёқиш",
   "mac.openAgain": "Қайта очиш",
+  "linux.typingBody": "Yozma тугмани эшитиши ва матнни ёзиши учун клавиатурага рухсат керак. Бир марта, тизим паролингиз билан.",
+  "linux.typingWhy": "Wayland клавиатурани ҳамма иловадан ёпиб қўяди. Рухсат берсангиз, шу компьютердаги иловаларингиз уни ўқий олади: X11'да бу доим шундай. Yozma фақат ўз тугмаларини эшитади ва ёзганларингизни ҳеч қаерга юбормайди. Паролни фақат тизимнинг ўзига ёзасиз.",
+  "linux.typingTitle": "Тизим паролини киритинг",
+  "linux.typingAgain": "Қайта сўраш",
+  "linux.typingLate": "Бажардингиз, лекин ойна давом этмаяптими? Тизимдан чиқиб, қайта киринг.",
+  "linux.typingLost": "Клавиатурага рухсат йўқ: тугма эшитилмайди, матн эса фақат нусхаланади.",
+  "linux.reserved": "Бу тугма ёзиш учун керак. Ўнгдаги Ctrl ва Alt, Pause, Scroll Lock ёки F13–F24 мос келади.",
+  "linux.micDenied": "Тизим микрофонни бермаяпти. Овоз созламаларини текширинг.",
+  "linux.keyHelp": "Жавоб йўқми? Клавиатурада ўнгдаги Ctrl бўлмаса, «Тугмани ўзгартириш»дан бошқасини танланг.",
   "mac.keyHelp": "Жавоб йўқми? Fn клавиатуранинг чап пастки бурчагида, 🌐 белгиси билан туради. Ташқи клавиатурада у бўлмаслиги мумкин: «Тугмани ўзгартириш»дан бошқасини танланг.",
   "mac.micAsking": "macOS микрофон учун рухсат сўрайди. «Allow» ёки «Рухсат бериш»ни босинг.",
   "mac.micBlocked": "macOS Yozma’га микрофонни бермаган. Созламада Yozma ёнидаги калитни ёқинг.",
@@ -2152,7 +2170,7 @@ const RUSSIAN: Messages = {
   "settings.speechRussian": "Русский",
   "settings.speechNote": "Русские и английские слова внутри фразы тоже записываются.",
   "settings.liveText": "Писать во время речи",
-  "settings.liveTextHint": "Включено: слова появляются в панели по мере речи. Выключено: текст пишется, когда вы отпускаете клавишу.",
+  "settings.liveTextHint": "Включено: слова пишутся там, где стоит курсор, пока вы говорите. Выключено: текст пишется, когда вы отпускаете клавишу.",
   "settings.engine": "Распознавание речи",
   "settings.engineHint": "Модель на компьютере быстрая и работает без интернета. Облачная модель медленнее, зато понимает ваш собственный стиль. Если нет интернета или лимит исчерпан, текст запишет модель на компьютере.",
   "settings.engineDevice": "На компьютере",
@@ -2438,6 +2456,15 @@ const RUSSIAN: Messages = {
   "mac.typingLate": "Всё сделали, а окно не идёт дальше? Откройте Yozma заново.",
   "mac.typingAsk": "Включить",
   "mac.openAgain": "Открыть заново",
+  "linux.typingBody": "Чтобы слышать клавишу и писать текст, Yozma нужен доступ к клавиатуре. Один раз, с паролем системы.",
+  "linux.typingWhy": "Wayland закрывает клавиатуру от всех приложений. С этим разрешением её смогут читать ваши приложения на этом компьютере: в X11 так всегда. Yozma слушает только свои клавиши и никуда не отправляет то, что вы печатаете. Пароль вы вводите только в окне системы.",
+  "linux.typingTitle": "Введите пароль системы",
+  "linux.typingAgain": "Спросить снова",
+  "linux.typingLate": "Сделали, но ничего не происходит? Выйдите из системы и войдите снова.",
+  "linux.typingLost": "Нет доступа к клавиатуре: клавиша не слышна, а текст только копируется.",
+  "linux.reserved": "Эта клавиша нужна для набора. Подойдут правые Ctrl и Alt, Pause, Scroll Lock или F13–F24.",
+  "linux.micDenied": "Система не даёт доступ к микрофону. Проверьте настройки звука.",
+  "linux.keyHelp": "Нет ответа? Если на клавиатуре нет правого Ctrl, выберите другую через «Сменить клавишу».",
   "mac.keyHelp": "Нет ответа? Fn находится в левом нижнем углу клавиатуры, на ней значок 🌐. На внешней клавиатуре её может не быть: выберите другую через «Сменить клавишу».",
   "mac.micAsking": "macOS спрашивает о доступе к микрофону. Нажмите «Разрешить».",
   "mac.micBlocked": "macOS не даёт Yozma микрофон. Включите переключатель рядом с Yozma в настройках.",
@@ -3136,7 +3163,7 @@ const ENGLISH: Messages = {
   "settings.speechRussian": "Russian",
   "settings.speechNote": "Russian and English words inside a sentence are written too.",
   "settings.liveText": "Write while I speak",
-  "settings.liveTextHint": "On: words appear in the bar as you speak. Off: the text is written when you let go of the key.",
+  "settings.liveTextHint": "On: words are written where your cursor is as you speak. Off: the text is written when you let go of the key.",
   "settings.engine": "Speech recognition",
   "settings.engineHint": "The model on your computer is fast and works offline. The cloud model is slower, but it can follow your own style. Without internet or with the limit used up, the model on your computer writes it.",
   "settings.engineDevice": "On this computer",
@@ -3422,6 +3449,15 @@ const ENGLISH: Messages = {
   "mac.typingLate": "Did all that, but this window does not go on? Open Yozma again.",
   "mac.typingAsk": "Turn it on",
   "mac.openAgain": "Open again",
+  "linux.typingBody": "To hear its key and write the text, Yozma needs access to the keyboard. Once, with your system password.",
+  "linux.typingWhy": "Wayland keeps the keyboard from every app. With this permission the apps you run on this computer can read it, as they always can on X11. Yozma listens only for its own keys and sends nothing you type anywhere. You give the password only to the system itself.",
+  "linux.typingTitle": "Enter your system password",
+  "linux.typingAgain": "Ask again",
+  "linux.typingLate": "Done, but nothing happens? Sign out of the system and in again.",
+  "linux.typingLost": "No access to the keyboard: the key is not heard, and the text is only copied.",
+  "linux.reserved": "That key is needed for typing. The right Ctrl and Alt, Pause, Scroll Lock or F13–F24 will do.",
+  "linux.micDenied": "The system is blocking the microphone. Check the sound settings.",
+  "linux.keyHelp": "No response? If your keyboard has no right Ctrl, choose another key there.",
   "mac.keyHelp": "No response? Fn is in the bottom left corner of the keyboard, with a 🌐 on it. An external keyboard may not have it: choose another key there.",
   "mac.micAsking": "macOS is asking about the microphone. Press “Allow”.",
   "mac.micBlocked": "macOS does not give Yozma the microphone. Turn on the switch beside Yozma in the settings.",
@@ -3963,6 +3999,21 @@ export const MESSAGES: Record<Locale, Messages> = {
 export type MessageKey = keyof Messages;
 export type Translate = (key: MessageKey, values?: Record<string, string | number>) => string;
 
+/** What is said otherwise on Linux: there it is Wayland that keeps the keyboard, and not a setting. */
+const ON_LINUX: Partial<Record<MessageKey, MessageKey>> = {
+  "access.typingBody": "linux.typingBody",
+  "typing.why": "linux.typingWhy",
+  "typing.switchTitle": "linux.typingTitle",
+  "typing.switchBody": "typing.guideLead",
+  "typing.openSettings": "linux.typingAgain",
+  "mac.typingAsk": "access.allow",
+  "mac.typingLate": "linux.typingLate",
+  "mac.typingLost": "linux.typingLost",
+  "shortcut.reserved": "linux.reserved",
+  "setup.micDenied": "linux.micDenied",
+  "setup.keyHelp": "linux.keyHelp",
+};
+
 const TRANSLATORS = new Map<Locale, Translate>();
 
 /** One per language: effects depend on it, and a new one each render would run them each render. */
@@ -3971,7 +4022,11 @@ export function translator(locale: Locale): Translate {
   if (!translate) {
     const messages = MESSAGES[locale];
     // The words are written for Windows. On a Mac, only these two names differ.
-    const said = (key: MessageKey) => (IS_MAC ? messages[key].replaceAll("Windows", "macOS").replaceAll("Caps Lock", "Fn") : messages[key]);
+    const said = (key: MessageKey) => {
+      if (IS_MAC) return messages[key].replaceAll("Windows", "macOS").replaceAll("Caps Lock", "Fn");
+      if (IS_LINUX) return messages[ON_LINUX[key] ?? key].replaceAll("Windows", "Linux").replaceAll("Caps Lock", "Right Ctrl").replaceAll("⌘V", "Ctrl+V");
+      return messages[key];
+    };
     translate = (key, values = {}) => said(key).replace(/\{(\w+)\}/g, (whole, name: string) => String(values[name] ?? whole));
     TRANSLATORS.set(locale, translate);
   }

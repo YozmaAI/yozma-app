@@ -1,0 +1,261 @@
+"""Yozma on a real Linux desktop, as a person uses it: a debug build, a real X server and a keyboard the
+kernel makes, so that a key held down is held the way a hand holds it. Started by linux.sh, which has put
+the desktop up. Speech is made up (`YOZMA_STT=live:`), and everything around it is real.
+
+    linux.py <the app> <folder for pictures and logs>
+"""
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from evdev import UInput
+from evdev import ecodes as key
+
+APP, OUT = sys.argv[1], Path(sys.argv[2])
+HERE = Path(__file__).parent
+SAID = "bugun havo juda yaxshi ekan"
+WRITTEN = "Bugun havo juda yaxşi ekan"
+FIELD = OUT / "field.txt"
+
+failures: list[str] = []
+
+
+def run(*args: str, **more) -> str:
+    return subprocess.run(args, capture_output=True, text=True, **more).stdout.strip()
+
+
+def check(name: str, good: bool, saw: object) -> None:
+    print(f"{'ok  ' if good else 'FAIL'} {name}" + ("" if good else f": {saw!r}"), flush=True)
+    if not good:
+        failures.append(name)
+
+
+def picture(name: str) -> None:
+    subprocess.run(["import", "-window", "root", str(OUT / f"{name}.png")], check=False)
+
+
+def field() -> str:
+    return FIELD.read_text(encoding="utf-8") if FIELD.exists() else ""
+
+
+def wait_for(good, seconds: float = 6.0) -> bool:
+    until = time.time() + seconds
+    while time.time() < until:
+        if good():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+keyboard = UInput({key.EV_KEY: list(range(1, 128)) + list(range(183, 195))}, name="Sinov klaviaturasi")
+mouse = UInput(
+    {key.EV_KEY: [key.BTN_LEFT, key.BTN_RIGHT, key.BTN_MIDDLE], key.EV_REL: [key.REL_X, key.REL_Y, key.REL_WHEEL]}, name="Sinov sichqonchasi"
+)
+
+
+def press(device: UInput, code: int, down: int) -> None:
+    device.write(key.EV_KEY, code, down)
+    device.syn()
+    time.sleep(0.02)
+
+
+def tap(*codes: int) -> None:
+    for code in codes:
+        press(keyboard, code, 1)
+    for code in reversed(codes):
+        press(keyboard, code, 0)
+
+
+def click_at(x: int, y: int) -> None:
+    run("xdotool", "mousemove", str(x), str(y))
+    time.sleep(0.4)
+    press(mouse, key.BTN_LEFT, 1)
+    press(mouse, key.BTN_LEFT, 0)
+
+
+class Window:
+    """Something to dictate into, in front and with the focus."""
+
+    def __init__(self, title: str, *command: str):
+        FIELD.write_text("", encoding="utf-8")
+        self.process = subprocess.Popen(command)
+        assert wait_for(lambda: run("xdotool", "search", "--name", title)), f"{title} did not come up"
+        self.id = run("xdotool", "search", "--name", title).splitlines()[-1]
+        self.front()
+
+    def front(self) -> None:
+        run("xdotool", "windowactivate", "--sync", self.id)
+        time.sleep(0.5)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.terminate()
+        self.process.wait()
+        time.sleep(0.3)
+
+
+def a_field(kind: str) -> Window:
+    return Window(f"field-{kind}", "python3", str(HERE / "linux-field.py"), kind, str(FIELD))
+
+
+def hold(seconds: float) -> None:
+    press(keyboard, key.KEY_RIGHTCTRL, 1)
+    time.sleep(seconds)
+
+
+def let_go() -> None:
+    press(keyboard, key.KEY_RIGHTCTRL, 0)
+
+
+def dictate_by_holding() -> None:
+    with a_field("text"):
+        hold(2.0)
+        midway = field()
+        picture("holding")
+        time.sleep(1.4)
+        let_go()
+        wait_for(lambda: field() == WRITTEN + " ")
+        check("words are written while the key is held", midway != "" and WRITTEN.startswith(midway), midway)
+        check("the whole sentence stands in the end", field() == WRITTEN + " ", field())
+        picture("inserted")
+        # The bar still offers Undo.
+        time.sleep(0.3)
+
+
+def dictate_hands_free() -> None:
+    with a_field("text"):
+        tap(key.KEY_H, key.KEY_I)
+        before = field()
+        tap(key.KEY_RIGHTCTRL)
+        time.sleep(0.1)
+        tap(key.KEY_RIGHTCTRL)
+        time.sleep(1.9)
+        midway = field()
+        picture("hands-free")
+        time.sleep(1.2)
+        tap(key.KEY_RIGHTCTRL)
+        wait_for(lambda: field().endswith("ekan "))
+        check("hands-free writes while speaking", len(midway) > len(before), midway)
+        check("hands-free ends with the sentence after what was there", field() == f"{before}{WRITTEN} ", field())
+
+
+def cancel() -> None:
+    with a_field("text"):
+        tap(key.KEY_A)
+        hold(2.2)
+        midway = field()
+        tap(key.KEY_ESC)
+        let_go()
+        wait_for(lambda: field() == "a", 3)
+        check("Esc takes back what was written", len(midway) > 1 and field() == "a", (midway, field()))
+        picture("cancelled")
+
+
+def own_keys_are_safe() -> None:
+    with a_field("text"):
+        tap(key.KEY_RIGHTCTRL)
+        time.sleep(0.1)
+        tap(key.KEY_RIGHTCTRL)
+        time.sleep(1.9)
+        midway = field()
+        tap(key.KEY_X)
+        time.sleep(1.2)
+        tap(key.KEY_RIGHTCTRL)
+        time.sleep(1.5)
+        check("a key of the person's own stops the writing and stays", field() == midway + "x", (midway, field()))
+        picture("own-key")
+
+
+def into_a_terminal() -> None:
+    with Window("terminal-sinov", "xterm", "-T", "terminal-sinov", "-e", "bash", "--norc", "-c", f"cat > {FIELD}"):
+        time.sleep(0.5)
+        hold(3.2)
+        picture("terminal")
+        let_go()
+        time.sleep(1.5)
+        tap(key.KEY_ENTER)
+        time.sleep(0.3)
+        check("a terminal gets the sentence", field() == WRITTEN + " \n", field())
+
+
+def not_into_a_password() -> None:
+    with a_field("password"):
+        hold(2.6)
+        midway = field()
+        let_go()
+        time.sleep(1.5)
+        picture("password")
+        check("nothing goes into a password field", midway == "" and field() == "", (midway, field()))
+
+
+def clipboard_is_kept() -> None:
+    subprocess.run(["xclip", "-selection", "clipboard"], input="eski nusxa", text=True, check=True)
+    with a_field("text"):
+        hold(2.4)
+        let_go()
+        wait_for(lambda: field().endswith(" ") and len(field()) > 5)
+        time.sleep(1.8)
+        kept = run("xclip", "-selection", "clipboard", "-o", timeout=5)
+        check("what was copied before is still there", kept == "eski nusxa", kept)
+
+
+def the_bar_takes_clicks() -> None:
+    with a_field("text"):
+        width, height = (int(part) for part in run("xdotool", "getdisplaygeometry").split())
+        run("xdotool", "mousemove", str(width // 2), str(height - 14))
+        time.sleep(0.8)
+        picture("bar-hover")
+        click_at(width // 2, height - 14)
+        time.sleep(2.0)
+        picture("bar-listening")
+        # The check mark, on the right of the wider pill.
+        click_at(width // 2 + 29, height - 17)
+        wait_for(lambda: field().endswith(" "))
+        check("the bar starts and ends a dictation by itself", field().strip() != "" and WRITTEN.startswith(field().strip()), field())
+
+
+log = open(OUT / "app.log", "w", encoding="utf-8")
+app = subprocess.Popen(
+    [APP],
+    env={**os.environ, "YOZMA_DATA_DIR": str(OUT / "data"), "YOZMA_STT": f"live:{SAID}", "RUST_LOG": "info"},
+    stdout=log,
+    stderr=subprocess.STDOUT,
+)
+try:
+    check("the bar is on the screen", wait_for(lambda: run("xdotool", "search", "--name", "Yozma Bar"), 30), "no window")
+    check("the Hub comes up for the first steps", wait_for(lambda: run("xdotool", "search", "--name", "^Yozma$"), 30), "no window")
+    time.sleep(6)
+    picture("hub")
+    for part in (
+        dictate_by_holding,
+        dictate_hands_free,
+        cancel,
+        own_keys_are_safe,
+        into_a_terminal,
+        not_into_a_password,
+        clipboard_is_kept,
+        the_bar_takes_clicks,
+    ):
+        try:
+            part()
+        except Exception as error:  # noqa: BLE001 - one broken part must not hide the others
+            check(part.__name__, False, error)
+        time.sleep(1)
+        if app.poll() is not None:
+            check("the app keeps running", False, app.returncode)
+            break
+finally:
+    app.terminate()
+    try:
+        app.wait(5)
+    except subprocess.TimeoutExpired:
+        app.kill()
+    log.close()
+
+print(f"{len(failures)} failed" if failures else "all good")
+sys.exit(bool(failures))

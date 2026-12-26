@@ -49,9 +49,59 @@ pub fn build_mark() -> Option<String> {
 
 pub fn forget_older_build() {}
 
-/// Nothing here needs it.
-pub fn open_again_after_quit() -> bool {
-    false
+/// Opens this app again once it has quit, which the caller does next: only one copy runs at a time.
+pub fn open_again_after_quit(hub: bool) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let program = app_image().unwrap_or_else(|| without_deleted(&exe));
+    let wait_and_open = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2" "$3""#;
+    let mut shell = host_command("/bin/sh");
+    shell.args(["-c", wait_and_open, "sh"]).arg(std::process::id().to_string()).arg(program).arg(if hub { "--hub" } else { "--quiet" });
+    start(shell)
+}
+
+/// What the kernel calls a program whose file an update has just replaced.
+fn without_deleted(exe: &Path) -> PathBuf {
+    let name = exe.to_string_lossy();
+    PathBuf::from(name.strip_suffix(" (deleted)").unwrap_or(&name))
+}
+
+/// Before anything else, and before any other thread: GTK and WebKit read these as they start.
+pub fn prepare_display() {
+    let is_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let mut set = Vec::new();
+    // On Wayland a window cannot choose its place, and Yozma's cards have theirs beside the bar.
+    if is_set("DISPLAY") && !is_set("GDK_BACKEND") {
+        set.push(("GDK_BACKEND", "x11"));
+    }
+    // With NVIDIA's own driver WebKit draws its pages empty this way.
+    if Path::new("/proc/driver/nvidia/version").exists() && !is_set("WEBKIT_DISABLE_DMABUF_RENDERER") {
+        set.push(("WEBKIT_DISABLE_DMABUF_RENDERER", "1"));
+    }
+    for (name, value) in set {
+        // SAFETY: called first in `main`, while there is one thread.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
+/// What a package does as it is installed, for an AppImage, which nobody installs: its picture for the
+/// list of apps, and the login entry pointed at where the file lies now.
+pub fn settle_in(exe: &Path, icon: &[u8]) {
+    if exe.starts_with("/usr") {
+        return;
+    }
+    let picture = data_home().join("icons/hicolor/512x512/apps/yozma.png");
+    let there = std::fs::metadata(&picture).is_ok_and(|file| file.len() == icon.len() as u64);
+    if !there
+        && let Some(folder) = picture.parent()
+        && let Err(error) = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&picture, icon))
+    {
+        log::warn!("no picture for the list of apps: {error}");
+    }
+    if login_entry("Yozma").exists()
+        && let Err(error) = set_run_at_login("Yozma", Some(exe))
+    {
+        log::warn!("the login entry stays as it was: {error}");
+    }
 }
 
 /// Only a Mac app can be run from the image it came in.
@@ -200,9 +250,13 @@ pub fn register_url_scheme(scheme: &str, _description: &str, exe: &Path) -> Resu
     if start(default) { Ok(()) } else { Err(PlatformError("xdg-mime is not here".into())) }
 }
 
+fn login_entry(name: &str) -> PathBuf {
+    config_home().join("autostart").join(format!("{}.desktop", name.to_lowercase()))
+}
+
 /// `None` takes it away again.
 pub fn set_run_at_login(name: &str, exe: Option<&Path>) -> Result<(), PlatformError> {
-    let path = config_home().join("autostart").join(format!("{}.desktop", name.to_lowercase()));
+    let path = login_entry(name);
     let Some(exe) = exe else {
         return match std::fs::remove_file(&path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failed(error)),
@@ -263,6 +317,12 @@ mod tests {
         assert_eq!(without_app_dir("/tmp/.mount_YozmaAb12/usr/lib:/opt/lib", app).as_deref(), Some("/opt/lib"));
         assert_eq!(without_app_dir("/tmp/.mount_YozmaAb12/usr/lib", app), None);
         assert_eq!(without_app_dir("/usr/share", app).as_deref(), Some("/usr/share"));
+    }
+
+    #[test]
+    fn a_program_replaced_while_it_ran_is_opened_by_its_name() {
+        assert_eq!(without_deleted(Path::new("/usr/bin/Yozma (deleted)")), Path::new("/usr/bin/Yozma"));
+        assert_eq!(without_deleted(Path::new("/usr/bin/Yozma")), Path::new("/usr/bin/Yozma"));
     }
 
     #[test]

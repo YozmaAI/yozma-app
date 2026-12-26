@@ -1070,3 +1070,137 @@ fn whoever_turned_live_text_off_sees_none_even_on_a_paid_plan() {
     rig.wait_for_state("done");
     assert!(rig.bar.live.lock().unwrap().is_empty());
 }
+
+/// Hears what the test says, when it says so, and ends with the last of it.
+#[derive(Clone, Default)]
+struct Heard {
+    events: Arc<std::sync::Mutex<Option<SttEvents>>>,
+    last: Arc<std::sync::Mutex<String>>,
+}
+
+impl Heard {
+    fn say(&self, text: &str) {
+        *self.last.lock().unwrap() = text.to_string();
+        let events = self.events.lock().unwrap().clone().expect("a dictation is open");
+        events(SttEvent::Live(text.to_string()));
+    }
+}
+
+struct HeardSession(Heard);
+
+impl SttSession for HeardSession {
+    fn push(&mut self, _samples: &[i16]) {}
+
+    fn finish(&mut self) {
+        let events = self.0.events.lock().unwrap().clone().unwrap();
+        events(SttEvent::Final(self.0.last.lock().unwrap().clone()));
+    }
+}
+
+impl SttProvider for Heard {
+    fn name(&self) -> &str {
+        "heard"
+    }
+
+    fn model(&self) -> &str {
+        "heard"
+    }
+
+    fn open(&self, _request: SttRequest, events: SttEvents) -> Box<dyn SttSession> {
+        events(SttEvent::Ready);
+        *self.events.lock().unwrap() = Some(events);
+        Box::new(HeardSession(self.clone()))
+    }
+}
+
+/// A dictation into a field that takes words while they are said, long enough under way to write.
+fn writing_in_place() -> (Rig, Heard) {
+    let heard = Heard::default();
+    let mut setup = Setup::new(FakeStt::text("ishlatilmaydi"));
+    setup.audio = FakeAudio::speech(30);
+    setup.other_stt = Some(Arc::new(heard.clone()));
+    setup.limits.set_live_text(true);
+    setup.desktop.writes_live.store(true, Ordering::SeqCst);
+    let rig = setup.start();
+    rig.press();
+    wait_until(|| heard.events.lock().unwrap().is_some(), "the dictation");
+    wait_until(|| rig.audio_delivered.load(Ordering::SeqCst) >= rig.audio_chunks, "the audio");
+    (rig, heard)
+}
+
+fn field_becomes(rig: &Rig, wanted: &str) {
+    wait_until(|| *rig.desktop.field.lock().unwrap() == wanted, &format!("{wanted:?}, saw {:?}", rig.desktop.field_was.lock().unwrap()));
+}
+
+#[test]
+fn words_are_written_where_the_cursor_is_while_they_are_said() {
+    let (rig, heard) = writing_in_place();
+    heard.say("bugun");
+    heard.say("bugun havo");
+    heard.say("bugun havo yaxshi");
+    field_becomes(&rig, "bugun havo yaxşi");
+    rig.release();
+    rig.wait_for_state("done");
+    assert_eq!(*rig.desktop.field.lock().unwrap(), "bugun havo yaxşi ", "only the space that ends every dictation is added");
+    assert!(rig.desktop.inserted.lock().unwrap().is_empty(), "nothing is pasted over it");
+    assert!(rig.bar.live.lock().unwrap().is_empty(), "and the bar does not repeat it");
+}
+
+#[test]
+fn the_final_text_puts_right_only_what_was_heard_differently() {
+    let (rig, heard) = writing_in_place();
+    heard.say("bugun havo yomon");
+    field_becomes(&rig, "bugun havo yomon");
+    *heard.last.lock().unwrap() = "bugun havo yaxshi".into();
+    rig.release();
+    rig.wait_for_state("done");
+    assert_eq!(*rig.desktop.field_was.lock().unwrap(), ["bugun havo yomon", "bugun havo yaxşi "]);
+}
+
+#[test]
+fn cancelling_takes_back_what_was_written() {
+    let (rig, heard) = writing_in_place();
+    rig.desktop.field.lock().unwrap().push_str("Eski matn. ");
+    heard.say("adashdim");
+    field_becomes(&rig, "Eski matn. adaşdim");
+    rig.send(EngineEvent::Hotkey(Hotkey::Cancel));
+    rig.wait_for_state("cancelled");
+    field_becomes(&rig, "Eski matn. ");
+}
+
+#[test]
+fn undo_takes_back_the_whole_dictation() {
+    let (rig, heard) = writing_in_place();
+    heard.say("bir ikki");
+    field_becomes(&rig, "bir ikki");
+    rig.release();
+    rig.wait_for_state("done");
+    rig.send(EngineEvent::Bar(BarAction::UndoInsert));
+    field_becomes(&rig, "");
+    assert_eq!(rig.desktop.undo_count.load(Ordering::SeqCst), 0, "the app's own undo would take back only the end of it");
+}
+
+#[test]
+fn a_key_the_person_presses_ends_the_writing_and_nothing_of_theirs_is_touched() {
+    let (rig, heard) = writing_in_place();
+    heard.say("salom dunyo");
+    field_becomes(&rig, "salom dunyo");
+    rig.desktop.field.lock().unwrap().push('!');
+    rig.desktop.touches.lock().unwrap().keys += 1;
+    heard.say("salom Dilnoza qalaysan");
+    wait_until(|| !rig.bar.live.lock().unwrap().is_empty(), "the bar takes over");
+    rig.release();
+    rig.wait_for_view(BarView::TextReady { code: ErrorCode::TargetFocusChanged });
+    assert_eq!(*rig.desktop.field.lock().unwrap(), "salom dunyo!");
+}
+
+#[test]
+fn a_click_on_the_bars_own_button_is_not_a_click_in_the_app() {
+    let (rig, heard) = writing_in_place();
+    heard.say("tayyor");
+    field_becomes(&rig, "tayyor");
+    rig.desktop.touches.lock().unwrap().clicks += 1;
+    rig.send(EngineEvent::Bar(BarAction::FinishDictation));
+    rig.wait_for_state("done");
+    assert_eq!(*rig.desktop.field.lock().unwrap(), "tayyor ");
+}

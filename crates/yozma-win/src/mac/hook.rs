@@ -13,11 +13,12 @@ use crate::gesture::{Gesture, GestureAction};
 use crate::mac_ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFMachPortRef, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
     CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopSourceRef, CGEventGetFlags, CGEventGetIntegerValueField,
-    CGEventKeyboardGetUnicodeString, CGEventKeyboardSetUnicodeString, CGEventRef, CGEventSourceKeyState, CGEventTapCreate,
-    CGEventTapEnable, CGEventTapIsEnabled, FLAG_CAPS_LOCK, FLAG_COMMAND, FLAG_CONTROL, FLAG_OPTION, FLAG_RIGHT_OPTION, FLAG_SHIFT,
-    K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_SOURCE_STATE_HID, K_CG_EVENT_SOURCE_USER_DATA,
-    K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_HEAD_INSERT_EVENT_TAP,
-    K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_SESSION_EVENT_TAP, PlatformError, kCFAllocatorDefault, kCFRunLoopDefaultMode,
+    CGEventKeyboardGetUnicodeString, CGEventKeyboardSetUnicodeString, CGEventRef, CGEventSourceCounterForEventType, CGEventSourceKeyState,
+    CGEventTapCreate, CGEventTapEnable, CGEventTapIsEnabled, FLAG_CAPS_LOCK, FLAG_COMMAND, FLAG_CONTROL, FLAG_OPTION, FLAG_RIGHT_OPTION,
+    FLAG_SHIFT, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DOWN,
+    K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_SOURCE_STATE_HID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
+    K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_HEAD_INSERT_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE,
+    K_CG_SESSION_EVENT_TAP, PlatformError, kCFAllocatorDefault, kCFRunLoopDefaultMode,
 };
 use crate::system::{gives_typing_app_by_app, typing};
 use crate::typing::{INJECTED_MARKER, MouseSide, tap_key};
@@ -147,6 +148,8 @@ pub struct HookControl {
     capturing: AtomicBool,
     /// The code of the key pressed while capturing, or 0.
     captured: AtomicU32,
+    /// Keys that went to the app in front.
+    touched: AtomicU64,
 }
 
 impl HookControl {
@@ -216,6 +219,22 @@ impl HookControl {
     pub fn input_stamp(&self) -> u64 {
         self.input_stamp.load(Ordering::SeqCst)
     }
+
+    /// Whether `touches` can be relied on: other keys are heard only through the tap.
+    pub fn sees_touches(&self) -> bool {
+        !TAP.load(Ordering::SeqCst).is_null() && HEARD.load(Ordering::SeqCst)
+    }
+
+    /// Keys the person has pressed in other apps so far, and clicks. macOS counts those itself.
+    pub fn touches(&self) -> (u64, u64) {
+        let clicks = [K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DOWN]
+            .iter()
+            .map(|kind| u64::from(unsafe { CGEventSourceCounterForEventType(K_CG_EVENT_SOURCE_STATE_HID, *kind) }))
+            .sum();
+        (self.touched.load(Ordering::SeqCst), clicks)
+    }
+
+    pub fn watch_clicks(&self, _on: bool) {}
 
     /// The next key pressed is only noted, for choosing the dictation key: it reaches no app and
     /// starts nothing. Keys a web page never sees, like Fn, come through this way too.
@@ -483,7 +502,13 @@ unsafe extern "C" fn tap_callback(_proxy: *mut c_void, kind: u32, event: CGEvent
                     on_modifier(state, code, flags);
                     (false, None)
                 }
-                K_CG_EVENT_KEY_DOWN => on_key(state, code, flags, true),
+                K_CG_EVENT_KEY_DOWN => {
+                    let decided = on_key(state, code, flags, true);
+                    if !decided.0 {
+                        state.control.touched.fetch_add(1, Ordering::SeqCst);
+                    }
+                    decided
+                }
                 K_CG_EVENT_KEY_UP => on_key(state, code, flags, false),
                 _ => (false, None),
             })
