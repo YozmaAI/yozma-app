@@ -114,13 +114,20 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: test-build-update
+      - run: pnpm install --frozen-lockfile
+      # The app is built around them.
+      - name: The Hub's pages
+        working-directory: apps/desktop
+        run: pnpm build
       - name: Build
         run: cargo build -p yozma-desktop
       - name: A slow update arrives, survives a restart and is installed
