@@ -54,5 +54,9 @@ dbus-run-session -- bash -euo pipefail -c '
   ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=220:duration=600" -af "volume=0.3" "$0/tone.wav"
   paplay --device=tone "$0/tone.wav" &
   sleep 1
-  timeout 300 python3 "$2/linux.py" "$1" "$0"
+  bad=0
+  timeout 200 python3 "$2/linux.py" "$1" "$0" || bad=1
+  mkdir -p "$0/wayland"
+  AS_ON_WAYLAND=1 timeout 100 python3 "$2/linux.py" "$1" "$0/wayland" || bad=1
+  exit $bad
 ' "$out" "$app" "$here"

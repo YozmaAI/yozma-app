@@ -191,6 +191,8 @@ jobs:
           path: |
             ${{ runner.temp }}/seen/*.png
             ${{ runner.temp }}/seen/*.log
+            ${{ runner.temp }}/seen/wayland/*.png
+            ${{ runner.temp }}/seen/wayland/*.log
           retention-days: 2
 
   linux:

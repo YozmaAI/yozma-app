@@ -3,6 +3,9 @@ kernel makes, so that a key held down is held the way a hand holds it. Started b
 the desktop up. Speech is made up (`YOZMA_STT=live:`), and everything around it is real.
 
     linux.py <the app> <folder for pictures and logs>
+
+With AS_ON_WAYLAND the app is told it is on Wayland. There it hears its key from the kernel and types with
+a keyboard of its own, both of which this X server can tell us about just as well.
 """
 
 import os
@@ -20,6 +23,7 @@ HERE = Path(__file__).parent
 SAID = "bugun havo juda yaxshi ekan"
 WRITTEN = "Bugun havo juda yaxşi ekan"
 FIELD = OUT / "field.txt"
+AS_ON_WAYLAND = bool(os.environ.get("AS_ON_WAYLAND"))
 
 failures: list[str] = []
 
@@ -206,6 +210,19 @@ def clipboard_is_kept() -> None:
         check("what was copied before is still there", kept == "eski nusxa", kept)
 
 
+def dictate_on_wayland() -> None:
+    with a_field("text"):
+        hold(2.6)
+        midway = field()
+        picture("wayland-holding")
+        time.sleep(1.0)
+        let_go()
+        wait_for(lambda: field() == WRITTEN + " ")
+        # Nobody tells of clicks or of the app in front there, so nothing may be taken back.
+        check("on Wayland the words wait on the bar", midway == "", midway)
+        check("on Wayland the sentence is typed by Yozma's own keyboard", field() == WRITTEN + " ", field())
+
+
 def the_bar_takes_clicks() -> None:
     with a_field("text"):
         width, height = (int(part) for part in run("xdotool", "getdisplaygeometry").split())
@@ -221,19 +238,12 @@ def the_bar_takes_clicks() -> None:
         check("the bar starts and ends a dictation by itself", field().strip() != "" and WRITTEN.startswith(field().strip()), field())
 
 
-log = open(OUT / "app.log", "w", encoding="utf-8")
-app = subprocess.Popen(
-    [APP],
-    env={**os.environ, "YOZMA_DATA_DIR": str(OUT / "data"), "YOZMA_STT": f"live:{SAID}", "RUST_LOG": "info"},
-    stdout=log,
-    stderr=subprocess.STDOUT,
-)
-try:
-    check("the bar is on the screen", wait_for(lambda: run("xdotool", "search", "--name", "Yozma Bar"), 30), "no window")
-    check("the Hub comes up for the first steps", wait_for(lambda: run("xdotool", "search", "--name", "^Yozma$"), 30), "no window")
-    time.sleep(6)
-    picture("hub")
-    for part in (
+if AS_ON_WAYLAND:
+    # What the rule Yozma asks for does, for a person who sits at the screen.
+    subprocess.run("sudo chmod a+rw /dev/input/event*", shell=True, check=True)
+    PARTS = (dictate_on_wayland, not_into_a_password, clipboard_is_kept)
+else:
+    PARTS = (
         dictate_by_holding,
         dictate_hands_free,
         cancel,
@@ -242,7 +252,26 @@ try:
         not_into_a_password,
         clipboard_is_kept,
         the_bar_takes_clicks,
-    ):
+    )
+
+log = open(OUT / "app.log", "w", encoding="utf-8")
+app = subprocess.Popen(
+    [APP],
+    env={
+        **os.environ,
+        "YOZMA_DATA_DIR": str(OUT / "data"),
+        "YOZMA_STT": f"live:{SAID}",
+        **({"XDG_SESSION_TYPE": "wayland"} if AS_ON_WAYLAND else {}),
+    },
+    stdout=log,
+    stderr=subprocess.STDOUT,
+)
+try:
+    check("the bar is on the screen", wait_for(lambda: run("xdotool", "search", "--name", "Yozma Bar"), 30), "no window")
+    check("the Hub comes up for the first steps", wait_for(lambda: run("xdotool", "search", "--name", "^Yozma$"), 30), "no window")
+    time.sleep(6)
+    picture("hub")
+    for part in PARTS:
         try:
             part()
         except Exception as error:  # noqa: BLE001 - one broken part must not hide the others

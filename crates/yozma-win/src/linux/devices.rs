@@ -108,4 +108,10 @@ mod tests {
         assert!(ALLOW_SCRIPT.contains(r#"TAG+="uaccess""#), "only whoever is at the screen");
         assert!(!ALLOW_SCRIPT.contains("MODE="), "never everybody");
     }
+
+    #[test]
+    fn the_script_is_one_a_shell_can_read() {
+        let read = std::process::Command::new("sh").args(["-n", "-c", ALLOW_SCRIPT]).status().unwrap();
+        assert!(read.success());
+    }
 }
