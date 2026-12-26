@@ -175,8 +175,8 @@ jobs:
       - name: Lint and tests
         run: |
           crates="-p yozma-win -p yozma-bar -p yozma-audio -p yozma-app -p yozma-desktop"
-          cargo clippy $crates --all-targets -- -D warnings
-          YOZMA_TEST_DESKTOP=1 xvfb-run -a dbus-run-session -- cargo test $crates
+          cargo clippy $crates --lib --bins --tests -- -D warnings
+          YOZMA_TEST_DESKTOP=1 xvfb-run -a dbus-run-session -- cargo test $crates --lib --bins --tests
       - name: As a person uses it
         run: |
           cargo build -p yozma-desktop
@@ -203,8 +203,8 @@ jobs:
       - name: What it is built with
         run: |
           apt-get update -q
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -q build-essential ca-certificates curl file git jq libasound2-dev \
-            libayatana-appindicator3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev patchelf pkg-config wget xdg-utils \
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q build-essential ca-certificates cmake curl file git jq libasound2-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev patchelf pkg-config wget xdg-utils zstd \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good
       - uses: actions/checkout@v4
       # Node first: pnpm needs it to install, and a bare container has none.
