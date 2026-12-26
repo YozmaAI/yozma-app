@@ -322,6 +322,8 @@ struct AccountDto {
     files: Option<bool>,
     /// Seconds of files left this month. `None` is no limit, or not known.
     file_seconds_left: Option<u64>,
+    /// News on Telegram: `none` when there is no bot to offer, else `off`, `paused` or `on`.
+    telegram: &'static str,
 }
 
 #[derive(Serialize)]
@@ -355,6 +357,12 @@ impl From<Account> for AccountDto {
             onboarded_desktop: account.onboarded.desktop,
             files: account.entitlements.as_ref().map(|entitlements| entitlements.features.files),
             file_seconds_left: account.entitlements.as_ref().and_then(|entitlements| entitlements.file_seconds_left()),
+            telegram: match account.telegram {
+                telegram if telegram.linked && telegram.on => "on",
+                telegram if telegram.linked => "paused",
+                telegram if telegram.available => "off",
+                _ => "none",
+            },
             dictionary_words: account.entitlements.and_then(|entitlements| entitlements.limits.dictionary_terms),
         }
     }
@@ -1848,6 +1856,26 @@ async fn cancel_subscription(app: State<'_, App>) -> Result<(), String> {
     Ok(())
 }
 
+/// Opens Yozma's bot in the browser, on this account's own link.
+#[tauri::command]
+async fn telegram_open(app: State<'_, App>) -> Result<(), String> {
+    let url = cloud(&app)?.telegram_link().await.map_err(describe)?;
+    yozma_win::system::open_uri(&url);
+    Ok(())
+}
+
+/// Pauses the messages there, or lets them come again.
+#[tauri::command]
+async fn telegram_switch(app: State<'_, App>, on: bool) -> Result<(), String> {
+    cloud(&app)?.switch_telegram(on).await.map_err(describe)
+}
+
+/// The chat is forgotten.
+#[tauri::command]
+async fn telegram_unlink(app: State<'_, App>) -> Result<(), String> {
+    cloud(&app)?.unlink_telegram().await.map_err(describe)
+}
+
 /// Custom plans and purchases without online checkout go through Telegram.
 /// A fixed address: nothing the page sends can change where this goes.
 #[tauri::command]
@@ -2245,6 +2273,9 @@ fn main() {
             enter_referral,
             pay_for_plan,
             cancel_subscription,
+            telegram_open,
+            telegram_switch,
+            telegram_unlink,
             open_legal_page,
             open_sales_chat,
             open_try_place,

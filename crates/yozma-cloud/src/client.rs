@@ -193,6 +193,14 @@ pub struct Subscription {
     pub renewing: bool,
 }
 
+/// Whether news can come on Telegram, whether a chat is tied to this account, and whether it is on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct Telegram {
+    pub available: bool,
+    pub linked: bool,
+    pub on: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -225,6 +233,9 @@ pub struct Account {
     /// A plan given to this person that waits to be opened. An older backend gives none.
     #[serde(default)]
     pub gift: Option<Gift>,
+    /// Yozma's news on Telegram. An older backend has none to offer.
+    #[serde(default)]
+    pub telegram: Telegram,
     /// News or a question from the owner, to be shown once. What this copy cannot read is not there.
     #[serde(default, deserialize_with = "crate::news::readable")]
     pub news: Option<News>,
@@ -658,6 +669,37 @@ impl Cloud {
         self.tell_access(account.access);
         self.tell_account(&account);
         Ok(account)
+    }
+
+    /// A link of this account's own that opens the bot. Pressing Start there ties the chat to the account.
+    pub async fn telegram_link(&self) -> Result<String, CloudError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            url: String,
+        }
+        let answer: Answer = self.post_json("/v1/me/telegram", "{}".to_string()).await?;
+        // It goes to the browser: only Telegram's own address will do.
+        if answer.url.starts_with("https://t.me/") {
+            Ok(answer.url)
+        } else {
+            Err(CloudError::new(ErrorKind::Server, "not a Telegram link"))
+        }
+    }
+
+    /// Pauses the messages there, or lets them come again.
+    pub async fn switch_telegram(&self, on: bool) -> Result<(), CloudError> {
+        let body = serde_json::json!({ "on": on }).to_string();
+        let url = self.url("/v1/me/telegram");
+        self.authorized(|http| http.put(&url).header("content-type", "application/json").body(body.clone()).timeout(REQUEST_TIMEOUT))
+            .await?;
+        Ok(())
+    }
+
+    /// Forgets the chat.
+    pub async fn unlink_telegram(&self) -> Result<(), CloudError> {
+        let url = self.url("/v1/me/telegram");
+        self.authorized(|http| http.delete(&url).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(())
     }
 
     /// That this person accepted these versions of the Terms and the Privacy pages.

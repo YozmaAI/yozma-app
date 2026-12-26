@@ -1,7 +1,7 @@
 import { Check, Plus } from "lucide-react";
 import { useCallback, useContext, useEffect, useState } from "react";
 import { CONTACT_EMAIL, PLAN_LIMITS, PLAN_PRICE_SOM, PLAN_WORDS } from "../../../packages/shared/src/plans";
-import { type Account, type AuthState, type Provider, account, authState, calendarState, cancelSubscription, deleteAccount, meetingState, meetings, openSalesChat, redeemPromo, signIn, signOut, updateCheck, updateInstall } from "./api";
+import { type Account, type AuthState, type Provider, account, authState, calendarState, cancelSubscription, deleteAccount, meetingState, meetings, openSalesChat, redeemPromo, signIn, signOut, telegramOpen, telegramSwitch, telegramUnlink, updateCheck, updateInstall } from "./api";
 import { type Checkout, buyLabel, checkoutOptions, payable, needsUpgradeConfirmation, openCheckout, refreshProfiles } from "./billing";
 import { formatDate, formatNumber, formatQuota } from "./format";
 import { type Locale, LocaleContext, type Translate, useT } from "./i18n";
@@ -530,6 +530,62 @@ function AboutYou() {
   );
 }
 
+const TELEGRAM_LOOK_MS = 4000;
+const TELEGRAM_LOOKS = 45;
+
+/**
+ * News from Yozma on Telegram. The bot opens in the browser and Start is pressed there, out of our
+ * sight, so for a few minutes the account is read more often to notice it.
+ */
+function TelegramRow({ state }: { state: Account["telegram"] }) {
+  const t = useT();
+  const [looks, setLooks] = useState(0);
+  const [problem, setProblem] = useState(false);
+  const linked = state === "on" || state === "paused";
+
+  useEffect(() => {
+    if (looks === 0 || linked) return;
+    const timer = setTimeout(() => {
+      window.dispatchEvent(new Event(ACCOUNT_CHANGED));
+      setLooks(looks - 1);
+    }, TELEGRAM_LOOK_MS);
+    return () => clearTimeout(timer);
+  }, [looks, linked]);
+
+  const act = async (work: () => Promise<void>, then?: () => void) => {
+    setProblem(false);
+    try {
+      await work();
+      then?.();
+      window.dispatchEvent(new Event(ACCOUNT_CHANGED));
+    } catch {
+      setProblem(true);
+    }
+  };
+  if (state === "none") return null;
+  return (
+    <div className="group-row">
+      <div>
+        <h3>{t("telegram.title")}</h3>
+        <p>{t(state === "on" ? "telegram.linked" : state === "paused" ? "telegram.paused" : looks > 0 ? "telegram.waiting" : "telegram.hint")}</p>
+        {problem && <p className="inline-problem">{t("telegram.problem")}</p>}
+      </div>
+      {linked ? (
+        <div className="row-actions">
+          <button type="button" className="btn" onClick={() => void act(telegramUnlink, () => setLooks(0))}>
+            {t("telegram.unlink")}
+          </button>
+          <button type="button" className="toggle" role="switch" aria-checked={state === "on"} aria-label={t("telegram.title")} onClick={() => void act(() => telegramSwitch(state !== "on"))} />
+        </div>
+      ) : (
+        <button type="button" className="btn wide" onClick={() => void act(telegramOpen, () => setLooks(TELEGRAM_LOOKS))}>
+          {t("telegram.connect")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function AccountPanel({ part = "account" }: { part?: "account" | "billing" }) {
   const t = useT();
   const locale = useContext(LocaleContext);
@@ -627,6 +683,7 @@ export function AccountPanel({ part = "account" }: { part?: "account" | "billing
             {t("account.signOut")}
           </button>
         </div>
+        {profile && <TelegramRow state={profile.telegram} />}
         <div className="group-row">
           <div>
             <h3>{t("account.delete")}</h3>

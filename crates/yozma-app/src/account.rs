@@ -536,6 +536,32 @@ impl CloudLink {
         self.runtime.spawn(async move { cloud.redeem_promo(&code).await }).await.expect("the promo request panicked")
     }
 
+    pub async fn telegram_link(&self) -> Result<String, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.telegram_link().await }).await.expect("the Telegram request panicked")
+    }
+
+    /// Opens the bot in the browser, for a button nobody waits behind.
+    pub fn open_telegram(&self) {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move {
+            match cloud.telegram_link().await {
+                Ok(url) => open_uri(&url),
+                Err(error) => log::warn!("the bot could not be opened: {error}"),
+            }
+        });
+    }
+
+    pub async fn switch_telegram(&self, on: bool) -> Result<(), yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.switch_telegram(on).await }).await.expect("the Telegram request panicked")
+    }
+
+    pub async fn unlink_telegram(&self) -> Result<(), yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.unlink_telegram().await }).await.expect("the Telegram request panicked")
+    }
+
     pub async fn open_gift(&self) -> Result<Account, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
         self.runtime.spawn(async move { cloud.open_gift().await }).await.expect("the gift request panicked")
