@@ -207,11 +207,11 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev patchelf pkg-config wget xdg-utils \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      # Node first: pnpm needs it to install, and a bare container has none.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
+      - uses: pnpm/action-setup@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

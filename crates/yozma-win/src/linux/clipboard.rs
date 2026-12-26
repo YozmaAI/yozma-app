@@ -76,11 +76,14 @@ enum Board {
     Selection,
 }
 
+/// `Contents` with the kinds as the X server knows them, for each of its clipboards.
+type Offers = HashMap<u32, Vec<(u32, Vec<u8>)>>;
+
 /// Answers for what Yozma has put on the X server's clipboards.
 struct Keeper {
     x: X,
     window: u32,
-    offers: Mutex<HashMap<u32, Vec<(u32, Vec<u8>)>>>,
+    offers: Mutex<Offers>,
     /// How many times what was offered has been taken.
     taken: AtomicU64,
 }
@@ -270,7 +273,7 @@ impl Reader {
         let until = Instant::now() + READ_PATIENCE;
         let Some(targets) = self.fetch(board, self.x.atoms.TARGETS, until) else { return Contents::new() };
         let mut contents = Contents::new();
-        for kind in targets.chunks_exact(4).filter_map(|bytes| bytes.try_into().ok().map(u32::from_ne_bytes)) {
+        for kind in targets.as_chunks::<4>().0.iter().map(|bytes| u32::from_ne_bytes(*bytes)) {
             let name = self.x.conn.get_atom_name(kind).ok().and_then(|cookie| cookie.reply().ok());
             let Some(name) = name.and_then(|reply| String::from_utf8(reply.name).ok()) else { continue };
             if !KEPT_KINDS.contains(&name.as_str()) || contents.iter().any(|(kept, _)| *kept == name) {
@@ -383,7 +386,7 @@ pub fn wait_for_pending_restore() {
 /// something else by then.
 fn paste_on(boards: &'static [Board], text: &str) -> Result<Instant, PlatformError> {
     wait_for_pending_restore();
-    let saved: Vec<(Board, Contents)> = boards.iter().map(|board| (*board, read(*board))).collect();
+    let saved: Saved = boards.iter().map(|board| (*board, read(*board))).collect();
     for board in boards {
         write(*board, &text_contents(text, true))?;
     }
@@ -393,7 +396,7 @@ fn paste_on(boards: &'static [Board], text: &str) -> Result<Instant, PlatformErr
     sent.map(|()| at)
 }
 
-fn restore_later(saved: Vec<(Board, Contents)>, text: String, at: Instant) {
+fn restore_later(saved: Saved, text: String, at: Instant) {
     let restore = std::thread::Builder::new().name("yozma-restore".into()).spawn(move || {
         // A paste under way needs a moment even then.
         let least = RESTORE_AFTER / 4;
@@ -413,9 +416,12 @@ fn restore_later(saved: Vec<(Board, Contents)>, text: String, at: Instant) {
     }
 }
 
+/// What was on each clipboard before Yozma used it.
+type Saved = Vec<(Board, Contents)>;
+
 /// The pieces of a dictation written while it is said: what was on the clipboard before the first, and
 /// the last one put there.
-static PIECES: Mutex<Option<(Vec<(Board, Contents)>, String)>> = Mutex::new(None);
+static PIECES: Mutex<Option<(Saved, String)>> = Mutex::new(None);
 /// The next piece would take this one's place before a slow app had read it.
 const TAKEN_PATIENCE: Duration = Duration::from_millis(250);
 const TAKEN_LEAST: Duration = Duration::from_millis(40);
