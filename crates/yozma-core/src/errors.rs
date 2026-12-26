@@ -157,6 +157,10 @@ impl ErrorCode {
             let (text, action) = mac_denied(locale);
             return Message { text, action };
         }
+        if !mac && self == ErrorCode::TypingNotAllowed {
+            let (text, action) = copied_with_ctrl(locale);
+            return Message { text, action };
+        }
         let (text, action) = match locale {
             Locale::UzLatin => self.uz_latin(),
             Locale::UzCyrillic => self.uz_cyrillic(),
@@ -271,6 +275,16 @@ impl ErrorCode {
     }
 }
 
+/// Wayland can keep Yozma from typing too, and the key to paste with is another one there.
+fn copied_with_ctrl(locale: Locale) -> (&'static str, &'static str) {
+    match locale {
+        Locale::UzLatin => ("Nusxalandi, Ctrl+V bosing", "Nusxalaş"),
+        Locale::UzCyrillic => ("Нусхаланди, Ctrl+V босинг", "Нусхалаш"),
+        Locale::Russian => ("Скопировано, нажмите Ctrl+V", "Копировать"),
+        Locale::English => ("Copied, press Ctrl+V", "Copy"),
+    }
+}
+
 /// The one message that names the system.
 fn mac_denied(locale: Locale) -> (&'static str, &'static str) {
     match locale {
@@ -332,7 +346,8 @@ mod tests {
         for code in ErrorCode::ALL {
             let message = code.message(Locale::UzCyrillic);
             for text in [message.text, message.action] {
-                let cleaned = text.replace("Windows", "").replace("macOS", "").replace("Clipboard", "").replace("⌘V", "");
+                let cleaned =
+                    text.replace("Windows", "").replace("macOS", "").replace("Clipboard", "").replace("⌘V", "").replace("Ctrl+V", "");
                 assert!(!cleaned.chars().any(|ch| ch.is_ascii_alphabetic()), "{code:?}: {text}");
             }
         }

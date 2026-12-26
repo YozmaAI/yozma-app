@@ -16,6 +16,14 @@ objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 security-framework = "3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = "0.13"
+libc = "0.2"
+serde = "1"
+wl-clipboard-rs = "0.9"
+x11rb = { version = "0.14", features = ["xfixes", "xinput", "xtest"] }
+zbus = "5"
+
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = [

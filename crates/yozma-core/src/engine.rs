@@ -3,6 +3,7 @@
 
 use crate::audio::{AudioBuffer, level_of};
 use crate::errors::ErrorCode;
+use crate::live::{LiveWriting, Touched};
 use crate::pipeline;
 use crate::ports::{
     AudioCapture, AudioEvent, AudioSource, BarAction, BarSink, BarView, Desktop, InsertOutcome, Notice, PlanLimits, RewriteTask, Rewriter,
@@ -30,6 +31,9 @@ const SILENCE_JUDGED_BY_MS: u64 = MIC_SILENCE_MS * 3 / 2;
 const PRIME_TIMEOUT_MS: u64 = 1_500;
 /// What a primed capture keeps, a little more than the hold it covers. Older audio is wiped.
 const PRIME_KEEP_CHUNKS: usize = 15;
+/// Words are not written while they are said until the key can no longer turn out to be a shortcut
+/// (`COMBO_GRACE_MS` in the hook): what was written would be in the middle of it.
+const LIVE_AFTER_MS: u64 = 1_100;
 /// The plan caps what goes to the model; more than this weakens the bias.
 const VOCABULARY_LIMIT: usize = 100;
 /// How long a dictation waits for a model before going with what it has. The text is already good
@@ -187,6 +191,8 @@ pub struct Engine {
     rewriting: bool,
     editing: Option<Editing>,
     edit_ticket: u64,
+    /// This dictation's words as they are written where the cursor is, before the last one is said.
+    live: LiveWriting,
 }
 
 fn primary_provider(deps: &Deps, settings: &Settings) -> Arc<dyn SttProvider> {
@@ -285,13 +291,15 @@ impl Engine {
             rewriting: false,
             editing: None,
             edit_ticket: 0,
+            live: LiveWriting::new(Instant::now()),
         }
     }
 
     pub fn run(mut self) {
         loop {
             let primed_until = self.primed.as_ref().map(|primed| primed.until);
-            let next = self.timers.values().copied().chain(primed_until).min();
+            let live_due = self.live.due().filter(|_| self.is_speaking());
+            let next = self.timers.values().copied().chain(primed_until).chain(live_due).min();
             let received = match next {
                 Some(at) => self.events.recv_timeout(at.saturating_duration_since(Instant::now())),
                 // Nothing scheduled: sleep until something happens. An idle engine costs nothing.
@@ -304,8 +312,82 @@ impl Engine {
             }
             self.fire_due_timers();
             self.expire_primed();
+            self.write_live();
             self.announce_when_free();
         }
+    }
+
+    fn is_speaking(&self) -> bool {
+        matches!(self.machine.phase(), Phase::Recording | Phase::Stopping)
+    }
+
+    /// Writes what has been heard since, if this is a place for it. The bar shows it otherwise.
+    fn write_live(&mut self) {
+        let now = Instant::now();
+        if !self.is_speaking() || !self.live.is_ready(now) {
+            return;
+        }
+        let Some(target) = self.current.as_ref().and_then(|current| current.target.clone()) else { return self.stop_live() };
+        match self.live.touched(self.deps.desktop.touches(), now) {
+            Touched::Yes => return self.stop_live(),
+            Touched::Perhaps => return,
+            Touched::No => {}
+        }
+        let Some(edit) = self.live.next(now) else { return };
+        if !self.deps.desktop.revise(&target, edit.remove, &edit.add) {
+            return self.stop_live();
+        }
+        self.live.wrote(&edit);
+        self.live.rest_until(Instant::now() + now.elapsed());
+    }
+
+    /// Once for each dictation, as its first words are heard.
+    fn choose_live_place(&mut self) {
+        let target = self.current.as_ref().and_then(|current| current.target.clone());
+        let good = target.is_some_and(|target| self.deps.desktop.writes_live(&target));
+        self.live.decide(good, self.deps.desktop.touches());
+        log::info!("words are {} while they are said", if good { "written in place" } else { "shown on the bar" });
+    }
+
+    /// From here on the bar shows the words. What is written stays, and the whole text waits at the end.
+    fn stop_live(&mut self) {
+        self.live.give_up();
+        self.deps.desktop.live_over();
+        self.deps.bar.live(self.live.heard());
+    }
+
+    /// Whether the characters before the cursor are certainly the ones written.
+    fn is_untouched(&mut self) -> bool {
+        self.live.is_open() && self.live.touched(self.deps.desktop.touches(), Instant::now()) == Touched::No
+    }
+
+    /// The dictation came to nothing, and so does what was written of it.
+    fn take_live_back(&mut self) {
+        if self.live.has_written()
+            && self.is_untouched()
+            && let Some(edit) = self.live.take_back()
+            && let Some(target) = self.current.as_ref().and_then(|current| current.target.clone())
+        {
+            self.deps.desktop.revise(&target, edit.remove, &edit.add);
+        }
+        self.forget_live();
+    }
+
+    fn forget_live(&mut self) {
+        self.deps.desktop.live_over();
+        self.live = LiveWriting::new(Instant::now());
+    }
+
+    /// What was written becomes the final text, only where the two differ.
+    fn finish_live(&mut self, target: &Target, text: &str) -> InsertOutcome {
+        let edit = self.live.finish(text);
+        let done = self.is_untouched() && (edit.is_nothing() || self.deps.desktop.revise(target, edit.remove, &edit.add));
+        self.deps.desktop.live_rests(done.then_some(text));
+        if !done {
+            return InsertOutcome::Refused(ErrorCode::TargetFocusChanged);
+        }
+        self.live.wrote(&edit);
+        InsertOutcome::Inserted { method: InsertMethod::Type, at: Instant::now() }
     }
 
     /// Never while a dictation is under way: the microphone is either already in use or must not
@@ -405,7 +487,10 @@ impl Engine {
             EngineEvent::Audio { .. } => {}
             EngineEvent::Stt { attempt, event } if attempt == self.attempt => self.on_stt(event),
             EngineEvent::Stt { .. } => {}
-            EngineEvent::Bar(action) => self.feed(Input::Action(action)),
+            EngineEvent::Bar(action) => {
+                self.live.forgive_click(self.deps.desktop.touches());
+                self.feed(Input::Action(action));
+            }
             EngineEvent::Rewritten { attempt, text } if attempt == self.attempt => self.on_rewritten(text),
             EngineEvent::Rewritten { .. } => {}
             EngineEvent::Transform(digit) => self.on_transform(digit),
@@ -482,10 +567,18 @@ impl Engine {
             SttEvent::Live(text) => {
                 // Only while the words are still coming: once the key is let go the bar shows
                 // the work being finished, and the final text is what lands.
-                let speaking = matches!(self.machine.phase(), Phase::Recording | Phase::Stopping);
-                if speaking && self.settings.live_text && self.deps.limits.live_text() {
-                    let shown = pipeline::preview(&self.after_what_was_kept(&text), self.context());
-                    self.deps.bar.live(&shown);
+                if self.is_speaking() && self.settings.live_text && self.deps.limits.live_text() {
+                    let text = self.after_what_was_kept(&text);
+                    if self.live.is_undecided() {
+                        self.choose_live_place();
+                    }
+                    if self.live.is_open() {
+                        let written = pipeline::written_so_far(&text, self.context());
+                        self.live.hear(&written, Instant::now());
+                    } else {
+                        let shown = pipeline::preview(&text, self.context());
+                        self.deps.bar.live(&shown);
+                    }
                 }
             }
             SttEvent::Kept { text, unsent } => {
@@ -509,10 +602,23 @@ impl Engine {
     }
 
     fn feed(&mut self, input: Input) {
+        let was_active = self.machine.phase().is_active();
         let mut queue = VecDeque::from([input]);
         while let Some(input) = queue.pop_front() {
             for effect in self.machine.step(input) {
                 self.apply(effect, &mut queue);
+            }
+        }
+        let came_to_nothing = matches!(self.machine.phase(), Phase::Cancelled | Phase::Idle | Phase::Failed(ErrorCode::SttEmpty));
+        if was_active && came_to_nothing {
+            self.take_live_back();
+        } else if self.live.has_written() {
+            match self.machine.phase() {
+                // Another try may still finish what is written.
+                Phase::Failed(_) => self.deps.desktop.live_rests(None),
+                // Undo is no longer on offer.
+                Phase::Idle => self.forget_live(),
+                _ => {}
             }
         }
         self.deps.desktop.set_cancel_armed(self.machine.phase().can_cancel());
@@ -626,6 +732,8 @@ impl Engine {
         };
         let marks = Marks { pressed: Some(Instant::now()), ..Marks::default() };
         self.current = Some(Current { record, target, marks, input_stamp: 0 });
+        self.deps.desktop.live_over();
+        self.live = LiveWriting::new(Instant::now() + Duration::from_millis(LIVE_AFTER_MS));
         self.silent_warned = false;
         // The store keeps it only when saving audio is on; donating needs it either way.
         let keep_audio =
@@ -840,11 +948,16 @@ impl Engine {
     }
 
     fn insert_final(&mut self) -> Input {
-        let Some(current) = &mut self.current else {
+        let Some(current) = &self.current else {
             return Input::InsertDone(InsertResult::NotInserted(ErrorCode::InsertFailed));
         };
         let text = pipeline::for_insertion(current.record.final_text.as_deref().unwrap_or_default());
-        let outcome = self.deps.desktop.insert(current.target.as_ref(), &text);
+        let target = current.target.clone();
+        let outcome = match &target {
+            Some(target) if self.live.has_written() => self.finish_live(target, &text),
+            _ => self.deps.desktop.insert(target.as_ref(), &text),
+        };
+        let Some(current) = &mut self.current else { return Input::InsertDone(InsertResult::NotInserted(ErrorCode::InsertFailed)) };
         current.input_stamp = self.deps.desktop.input_stamp();
         let result = note_attempt(current, outcome);
         Input::InsertDone(result)
@@ -865,9 +978,18 @@ impl Engine {
     }
 
     fn undo(&mut self, restore_original: bool) -> Input {
+        let Some(current) = &self.current else { return Input::UndoDone { ok: false } };
+        let (stamp, Some(target)) = (current.input_stamp, current.target.clone()) else { return Input::UndoDone { ok: false } };
+        let ok = if self.live.has_written() {
+            // The app's own undo would take back only the last few words of it.
+            let edit = self.live.take_back().filter(|_| self.is_untouched());
+            let ok = edit.is_some_and(|edit| self.deps.desktop.revise(&target, edit.remove, &edit.add));
+            self.forget_live();
+            ok
+        } else {
+            self.deps.desktop.undo(&target, stamp)
+        };
         let Some(current) = &mut self.current else { return Input::UndoDone { ok: false } };
-        let Some(target) = current.target.clone() else { return Input::UndoDone { ok: false } };
-        let ok = self.deps.desktop.undo(&target, current.input_stamp);
         if ok {
             self.deps.store.count("feature.undo");
             current.record.attempts.push(InsertionAttempt {

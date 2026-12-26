@@ -6,17 +6,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 #[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, WIN32_ERROR};
-use yozma_core::ports::{Cue, Desktop, InsertOutcome, Target};
+use yozma_core::ports::{Cue, Desktop, InsertOutcome, Target, Touches};
 use yozma_core::record::InsertMethod;
 use yozma_core::{ErrorCode, Recovery};
 use yozma_win::access::Typing;
 use yozma_win::clipboard::{copy_selection, copy_text, paste_text};
 use yozma_win::hook::HookControl;
-use yozma_win::insert::{FocusKind, InsertContext, InsertDecision, RefusalReason, decide, prefers_typing};
+use yozma_win::insert::{FocusKind, InsertContext, InsertDecision, RefusalReason, decide, for_typing, prefers_typing};
 use yozma_win::sound::{self, Sound};
 use yozma_win::system::{MIC_SETTINGS, SOUND_SETTINGS, open_uri};
 use yozma_win::target::{FocusInspector, foreground_window};
-use yozma_win::typing::{send_undo, type_unicode};
+use yozma_win::typing::{self, send_undo, type_unicode};
 
 /// Long enough for a browser that was warmed up when the dictation began.
 const FOCUS_DEADLINE: Duration = Duration::from_millis(400);
@@ -84,7 +84,7 @@ fn refusal_code(reason: RefusalReason) -> ErrorCode {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 fn clipboard_code(_error: &yozma_win::PlatformError) -> ErrorCode {
     ErrorCode::InsertFailed
 }
@@ -222,6 +222,52 @@ impl Desktop for WinDesktop {
             log::warn!("could not read the selection: {error}");
             None
         })
+    }
+
+    /// The same ladder as `insert`, with nothing left to chance: where that would still paste into a
+    /// window it cannot be sure of, this leaves the words on the bar.
+    fn writes_live(&mut self, target: &Target) -> bool {
+        if !self.control.sees_touches() || yozma_win::system::typing() != Typing::All {
+            return false;
+        }
+        let Some(window) = foreground_window().filter(|window| window.hwnd == target.hwnd) else { return false };
+        if window.minimized || window.elevated {
+            return false;
+        }
+        self.control.watch_clicks(true);
+        matches!(self.inspector.query(FOCUS_DEADLINE), FocusKind::Editable | FocusKind::Unknown)
+    }
+
+    fn touches(&mut self) -> Touches {
+        let (keys, clicks) = self.control.touches();
+        Touches { keys, clicks }
+    }
+
+    fn revise(&mut self, target: &Target, remove: usize, add: &str) -> bool {
+        if foreground_window().is_none_or(|window| window.hwnd != target.hwnd) {
+            return false;
+        }
+        let done = if prefers_typing(&target.process_name) {
+            typing::revise(remove, &for_typing(add)).map_err(|error| error.to_string())
+        } else if add.contains('\n') && !cfg!(target_os = "linux") {
+            // Typed, a line break would be Enter, which sends a message in many a chat.
+            typing::revise(remove, "").and_then(|()| paste_text(add).map(|_| ())).map_err(|error| error.to_string())
+        } else {
+            typing::revise(remove, add).map_err(|error| error.to_string())
+        };
+        done.inspect_err(|error| log::warn!("writing in place failed: {error}")).is_ok()
+    }
+
+    fn live_rests(&mut self, text: Option<&str>) {
+        typing::revising_over();
+        if let Some(text) = text {
+            self.learner.inserted(text);
+        }
+    }
+
+    fn live_over(&mut self) {
+        typing::revising_over();
+        self.control.watch_clicks(false);
     }
 
     fn play_cue(&self, cue: Cue) {

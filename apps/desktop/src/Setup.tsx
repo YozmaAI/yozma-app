@@ -47,7 +47,7 @@ import { AccessStep } from "./SetupAccess";
 import { KeyStep, LanguagesStep, MicStep } from "./SetupChecks";
 import { PlanStep, ResultStep, SavingsStep, ShareStep } from "./SetupFinale";
 import { EmailStep, ListStep, MessageStep } from "./SetupLearn";
-import { IS_MAC } from "./shortcut";
+import { IS_LINUX, IS_MAC } from "./shortcut";
 import { AccessNotice, useSystemAccess } from "./SystemAccess";
 import { WindowButtons } from "./WindowButtons";
 
@@ -121,7 +121,7 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
   const finish = useCallback(async () => {
     if (finishing.current) return;
     finishing.current = true;
-    if (IS_MAC) rememberTyping(access?.typing === "all");
+    if (IS_MAC || IS_LINUX) rememberTyping(access?.typing === "all");
     // Asked here, answered or passed over: not asked again on the first page.
     rememberAsked(profile?.voiceDonationEnabled ? ["source", "handsFree", "voice"] : ["source", "handsFree"]);
     if (invite) rememberInviteShown(Date.now());

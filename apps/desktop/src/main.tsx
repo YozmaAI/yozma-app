@@ -12,7 +12,7 @@ import "./kotib-intro.css";
 import "./popup.css";
 import "./gift.css";
 import "./news.css";
-import { IS_MAC } from "./shortcut";
+import { IS_LINUX, IS_MAC } from "./shortcut";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("The page has no root element");
@@ -23,6 +23,7 @@ if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
 }
 
 if (IS_MAC) document.documentElement.dataset.platform = "mac";
+if (IS_LINUX) document.documentElement.dataset.platform = "linux";
 
 // The app marks its small windows; in a plain browser `?card=call`, `guide`, `gift` and `news` show them.
 const shows = (mark: string, card: string) => mark in window || (import.meta.env.DEV && new URLSearchParams(location.search).get("card") === card);

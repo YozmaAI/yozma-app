@@ -6,7 +6,7 @@ import { useT } from "./i18n";
 import { micProblem } from "./setup-flow";
 import { NextButton, Split, type StepProps } from "./SetupAbout";
 import { Chest } from "./SetupPictures";
-import { IS_MAC } from "./shortcut";
+import { IS_LINUX, IS_MAC } from "./shortcut";
 import { useGuide } from "./SystemAccess";
 
 /** Long enough to go through the longest of the lists. After that, opening Yozma anew may help. */
@@ -46,7 +46,7 @@ function useWindowsMic(): { state: "looking" | "given" | "blocked"; failure: str
 }
 
 interface AccessStepProps extends StepProps {
-  /** Null on Windows, which lets Yozma type without being asked. */
+  /** Null on Windows, which lets Yozma type without being asked. X11 does too, but is asked. */
   access: SystemAccess | null;
   /** For the end, where there is nothing left to pass over. */
   backOnly: React.ReactNode;
@@ -166,8 +166,8 @@ export function AccessStep({ nav, backOnly, access, onOpenAgain, onNext }: Acces
     mic !== "blocked" ? null : IS_MAC ? t("mac.micBlocked") : t(trouble === "missing" ? "setup.micMissing" : trouble === "busy" ? "setup.micBusy" : "setup.micDenied");
 
   const typed = t(types ? "access.typingDone" : "access.typingPut");
-  // Nothing is known of a Mac in the first moment, and a question that is already answered must not flash by.
-  if (IS_MAC && access === null) return <div className="setup-body split" />;
+  // Nothing is known in the first moment, and a question that is already answered must not flash by.
+  if ((IS_MAC || IS_LINUX) && access === null) return <div className="setup-body split" />;
   if (hears && !typingOpen) {
     return (
       <Split nav={backOnly} title={t("access.thanks")} lead={t("access.thanksBody")} picture={<Chest done />} footer={<NextButton onNext={onNext} />}>
@@ -182,8 +182,10 @@ export function AccessStep({ nav, backOnly, access, onOpenAgain, onNext }: Acces
   const demo: Demo = typingOpen ? (access?.picker ? "macList" : "macSwitch") : IS_MAC ? "macMic" : "windowsMic";
   // What was refused once is given in the settings, and the question of the first time is not shown again.
   const refused = IS_MAC && !typingOpen && mic === "blocked";
+  // On Linux the desktop's own window asks for the password, and each desktop draws it its own way.
+  const plain = refused || IS_LINUX;
   return (
-    <Split nav={nav} title={t("access.title")} picture={refused ? <Chest /> : <AccessDemo demo={demo} />} footer={null}>
+    <Split nav={nav} title={t("access.title")} picture={plain ? <Chest /> : <AccessDemo demo={demo} />} footer={null}>
       <ul className="permissions">
         {typingOpen ? (
           <Permission
@@ -199,7 +201,7 @@ export function AccessStep({ nav, backOnly, access, onOpenAgain, onNext }: Acces
               void askForTyping().catch(() => undefined);
             }}
           >
-            {late && (
+            {late && !IS_LINUX && (
               <button type="button" className="btn" onClick={onOpenAgain}>
                 {t("mac.openAgain")}
               </button>

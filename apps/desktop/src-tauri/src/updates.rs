@@ -66,13 +66,26 @@ pub async fn check_now(handle: AppHandle) -> Result<Option<String>, String> {
     Ok(version)
 }
 
-/// The process ends here if it works: the installer closes it and starts the new version.
+/// The process ends here if it works, and the new version starts.
 pub fn install(handle: &AppHandle) -> Result<(), String> {
     let Some(ready) = handle.state::<Updates>().0.lock().unwrap().take() else { return Ok(()) };
     log::info!("installing update {}", ready.update.version);
     yozma_win::clipboard::wait_for_pending_restore();
     handle.state::<App>().store().flush();
-    ready.update.install(ready.bytes).map_err(|error| error.to_string())
+    ready.update.install(ready.bytes).map_err(|error| error.to_string())?;
+    // The Windows installer starts the new version by itself, and this is not reached there.
+    if yozma_win::system::open_again_after_quit(false) {
+        handle.exit(0);
+    }
+    Ok(())
+}
+
+/// A Linux package is installed by the system, which asks for the password: never unasked.
+fn may_install_unasked() -> bool {
+    #[cfg(target_os = "linux")]
+    return yozma_win::system::app_image().is_some();
+    #[cfg(not(target_os = "linux"))]
+    true
 }
 
 /// Only the installed copy updates itself: a build run from a folder has nothing to replace.
@@ -109,6 +122,7 @@ pub fn start(handle: AppHandle, installed: bool) {
                 && quiet_since.elapsed() >= QUIET_BEFORE_INSTALL
                 && handle.get_webview_window(crate::HUB_LABEL).is_none()
                 && !writing_a_meeting(&handle)
+                && may_install_unasked()
                 && let Err(error) = install(&handle)
             {
                 log::warn!("could not install the update: {error}");

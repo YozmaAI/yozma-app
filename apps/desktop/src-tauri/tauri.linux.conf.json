@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "mainBinaryName": "yozma",
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "icon": ["icons/icon.png"],
+    "category": "Utility",
+    "longDescription": "Voice typing for Linux in Uzbek, Russian and English.",
+    "linux": {
+      "deb": {
+        "depends": ["xdg-utils", "libasound2 | libasound2t64"],
+        "recommends": ["pkexec | policykit-1", "gstreamer1.0-plugins-good", "pipewire-pulse | pulseaudio"],
+        "section": "utils",
+        "desktopTemplate": "linux/yozma.desktop",
+        "postRemoveScript": "linux/postrm.sh"
+      },
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    }
+  }
+}
