@@ -399,8 +399,11 @@ pub trait Desktop: Send {
     fn revise(&mut self, _target: &Target, _remove: usize, _add: &str) -> bool {
         false
     }
-    /// The writing is over. `text` is what it ended with, if it was not given up or taken back.
-    fn live_over(&mut self, _text: Option<&str>) {}
+    /// Nothing more is written for now, and what it took, like the clipboard, can be given back. The
+    /// touches still count: undo and retry go by them. `text` is what the writing ended with, if it did.
+    fn live_rests(&mut self, _text: Option<&str>) {}
+    /// Nobody asks for touches any more.
+    fn live_over(&mut self) {}
     /// What is selected in the focused window, with the clipboard left as it was. Blocks briefly.
     fn selected_text(&mut self) -> Option<String> {
         None

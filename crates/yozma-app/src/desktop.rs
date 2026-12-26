@@ -258,12 +258,16 @@ impl Desktop for WinDesktop {
         done.inspect_err(|error| log::warn!("writing in place failed: {error}")).is_ok()
     }
 
-    fn live_over(&mut self, text: Option<&str>) {
-        self.control.watch_clicks(false);
+    fn live_rests(&mut self, text: Option<&str>) {
         typing::revising_over();
         if let Some(text) = text {
             self.learner.inserted(text);
         }
+    }
+
+    fn live_over(&mut self) {
+        typing::revising_over();
+        self.control.watch_clicks(false);
     }
 
     fn play_cue(&self, cue: Cue) {

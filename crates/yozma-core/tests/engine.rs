@@ -1204,3 +1204,28 @@ fn a_click_on_the_bars_own_button_is_not_a_click_in_the_app() {
     rig.wait_for_state("done");
     assert_eq!(*rig.desktop.field.lock().unwrap(), "tayyor ");
 }
+
+#[test]
+fn after_a_click_somewhere_else_undo_takes_nothing_back() {
+    let (rig, heard) = writing_in_place();
+    heard.say("bir ikki");
+    field_becomes(&rig, "bir ikki");
+    rig.release();
+    rig.wait_for_state("done");
+    // Somewhere in the text, and then on the bar's own button.
+    rig.desktop.touches.lock().unwrap().clicks += 2;
+    rig.send(EngineEvent::Bar(BarAction::UndoInsert));
+    rig.wait_for_view(BarView::Notice(Notice::UndoRefused));
+    assert_eq!(*rig.desktop.field.lock().unwrap(), "bir ikki ", "the characters before the cursor may be others by now");
+}
+
+#[test]
+fn clicks_are_no_longer_watched_once_the_dictation_is_history() {
+    let (rig, heard) = writing_in_place();
+    heard.say("bir ikki");
+    field_becomes(&rig, "bir ikki");
+    assert!(rig.desktop.watching.load(Ordering::SeqCst));
+    rig.send(EngineEvent::Hotkey(Hotkey::Cancel));
+    rig.wait_for_state("cancelled");
+    wait_until(|| !rig.desktop.watching.load(Ordering::SeqCst), "the watch to end");
+}

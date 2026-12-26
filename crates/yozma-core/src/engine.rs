@@ -352,7 +352,7 @@ impl Engine {
     /// From here on the bar shows the words. What is written stays, and the whole text waits at the end.
     fn stop_live(&mut self) {
         self.live.give_up();
-        self.deps.desktop.live_over(None);
+        self.deps.desktop.live_over();
         self.deps.bar.live(self.live.heard());
     }
 
@@ -370,7 +370,11 @@ impl Engine {
         {
             self.deps.desktop.revise(&target, edit.remove, &edit.add);
         }
-        self.deps.desktop.live_over(None);
+        self.forget_live();
+    }
+
+    fn forget_live(&mut self) {
+        self.deps.desktop.live_over();
         self.live = LiveWriting::new(Instant::now());
     }
 
@@ -378,7 +382,7 @@ impl Engine {
     fn finish_live(&mut self, target: &Target, text: &str) -> InsertOutcome {
         let edit = self.live.finish(text);
         let done = self.is_untouched() && (edit.is_nothing() || self.deps.desktop.revise(target, edit.remove, &edit.add));
-        self.deps.desktop.live_over(done.then_some(text));
+        self.deps.desktop.live_rests(done.then_some(text));
         if !done {
             return InsertOutcome::Refused(ErrorCode::TargetFocusChanged);
         }
@@ -608,6 +612,14 @@ impl Engine {
         let came_to_nothing = matches!(self.machine.phase(), Phase::Cancelled | Phase::Idle | Phase::Failed(ErrorCode::SttEmpty));
         if was_active && came_to_nothing {
             self.take_live_back();
+        } else if self.live.has_written() {
+            match self.machine.phase() {
+                // Another try may still finish what is written.
+                Phase::Failed(_) => self.deps.desktop.live_rests(None),
+                // Undo is no longer on offer.
+                Phase::Idle => self.forget_live(),
+                _ => {}
+            }
         }
         self.deps.desktop.set_cancel_armed(self.machine.phase().can_cancel());
         // After the start's own effects, so the dictation hears the audio with its connection
@@ -720,7 +732,7 @@ impl Engine {
         };
         let marks = Marks { pressed: Some(Instant::now()), ..Marks::default() };
         self.current = Some(Current { record, target, marks, input_stamp: 0 });
-        self.deps.desktop.live_over(None);
+        self.deps.desktop.live_over();
         self.live = LiveWriting::new(Instant::now() + Duration::from_millis(LIVE_AFTER_MS));
         self.silent_warned = false;
         // The store keeps it only when saving audio is on; donating needs it either way.
@@ -972,7 +984,7 @@ impl Engine {
             // The app's own undo would take back only the last few words of it.
             let edit = self.live.take_back().filter(|_| self.is_untouched());
             let ok = edit.is_some_and(|edit| self.deps.desktop.revise(&target, edit.remove, &edit.add));
-            self.live = LiveWriting::new(Instant::now());
+            self.forget_live();
             ok
         } else {
             self.deps.desktop.undo(&target, stamp)

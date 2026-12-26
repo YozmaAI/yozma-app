@@ -274,6 +274,9 @@ pub struct FakeDesktop {
     /// Every state of it on the way.
     pub field_was: Arc<Mutex<Vec<String>>>,
     pub touches: Arc<Mutex<crate::ports::Touches>>,
+    /// Clicks are told of only between `writes_live` and `live_over`, as on Windows.
+    pub watching: Arc<AtomicBool>,
+    seen: Arc<Mutex<crate::ports::Touches>>,
 }
 
 impl Default for FakeDesktop {
@@ -294,6 +297,8 @@ impl Default for FakeDesktop {
             field: Arc::default(),
             field_was: Arc::default(),
             touches: Arc::default(),
+            watching: Arc::default(),
+            seen: Arc::default(),
         }
     }
 }
@@ -347,11 +352,21 @@ impl Desktop for FakeDesktop {
     }
 
     fn writes_live(&mut self, _target: &Target) -> bool {
+        self.watching.store(true, Ordering::SeqCst);
         self.writes_live.load(Ordering::SeqCst)
     }
 
     fn touches(&mut self) -> crate::ports::Touches {
-        *self.touches.lock().unwrap()
+        let (now, mut seen) = (*self.touches.lock().unwrap(), self.seen.lock().unwrap());
+        seen.keys = now.keys;
+        if self.watching.load(Ordering::SeqCst) {
+            seen.clicks = now.clicks;
+        }
+        *seen
+    }
+
+    fn live_over(&mut self) {
+        self.watching.store(false, Ordering::SeqCst);
     }
 
     fn revise(&mut self, _target: &Target, remove: usize, add: &str) -> bool {
