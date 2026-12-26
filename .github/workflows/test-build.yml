@@ -97,6 +97,9 @@ jobs:
         shell: bash
         run: |
           if grep -l 'Sinov Akkaunti' apps/desktop/dist/assets/*.js; then echo "dev data reached the build"; exit 1; fi
+      # In a real Notepad: nobody sits at this machine.
+      - name: Words written and put right as they are said
+        run: cargo run -p yozma-win --example revise_probe
       - uses: actions/upload-artifact@v4
         with:
           name: yozma-plus-windows

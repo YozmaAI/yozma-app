@@ -1,6 +1,6 @@
 # Yozma
 
-**Yozma. Gapir.** Istalgan ilovada tugmani bosib gapiring, matn kursor turgan joyda paydo bo'ladi. O'zbek, rus va ingliz tillari, lotin yoki kirill yozuvi. Windows va macOS uchun desktop ilova, Android uchun alohida ilova.
+**Yozma. Gapir.** Istalgan ilovada tugmani bosib gapiring, matn kursor turgan joyda paydo bo'ladi. O'zbek, rus va ingliz tillari, lotin yoki kirill yozuvi. Windows, macOS va Linux uchun desktop ilova, Android uchun alohida ilova.
 
 Sayt: [yozma.app](https://yozma.app)
 
@@ -10,7 +10,7 @@ Bu repozitoriyada faqat ilovaning kodi bor. Server qismi bu yerda emas.
 
 | Papka | Vazifasi |
 |---|---|
-| `apps/desktop` | Tauri 2 ilova (Windows, macOS): tray va Hub oynasi |
+| `apps/desktop` | Tauri 2 ilova (Windows, macOS, Linux): tray va Hub oynasi |
 | `apps/android` | Android ilova (Kotlin). Rust yadrosi `crates/yozma-mobile` orqali ulanadi |
 | `crates/yozma-app` | Ilovaning hamma qismini birlashtiradi |
 | `crates/yozma-local` | Qurilmaning o'zida nutqni matnga aylantirish ([tinyasr](https://github.com/dkaraush/tinyasr)) |
@@ -19,7 +19,7 @@ Bu repozitoriyada faqat ilovaning kodi bor. Server qismi bu yerda emas.
 | `crates/yozma-audio` | Mikrofon, 16 kHz, faqat xotirada |
 | `crates/yozma-stt` | Bulutdagi nutq provayderlari (zaxira yo'l) |
 | `crates/yozma-store` | Lokal SQLite: sessiyalar, shifrlangan matnlar, lug'at, sozlamalar |
-| `crates/yozma-bar` | Native Yozma Bar (Windows'da Direct2D, macOS'da AppKit) |
+| `crates/yozma-bar` | Native Yozma Bar (Windows'da Direct2D, macOS'da AppKit, Linux'da X11 va Cairo) |
 | `crates/yozma-text` | O'zbek matn yadrosi: transliteratsiya, yangi alifbo, aralash gaplar |
 | `crates/yozma-win` | OS qatlami: tugmalar, klaviatura, xavfsiz matn kiritish |
 | `crates/yozma-mobile` | Android ilovasining Rust yadroga kirish yo'li (UniFFI) |
@@ -27,9 +27,9 @@ Bu repozitoriyada faqat ilovaning kodi bor. Server qismi bu yerda emas.
 
 ## Talablar
 
-- Windows 10/11 yoki macOS 11+
+- Windows 10/11, macOS 11+ yoki Linux (Ubuntu 22.04 va undan yangi)
 - Node.js 24+, pnpm
-- Rust (stable). Windows'da Microsoft C++ Build Tools
+- Rust (stable). Windows'da Microsoft C++ Build Tools. Linux'da: `sudo apt install build-essential cmake pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libssl-dev`
 
 ## Yig'ish
 
@@ -46,6 +46,8 @@ YOZMA_TINYASR_DIR=/yol/modellar cargo build -p yozma-desktop --features local-st
 ```
 
 Debug build shu kompyuterdagi serverga (`http://127.0.0.1:8787`), release build `api.yozma.app` ga ulanadi. Yig'ishda berilgan `YOZMA_API_URL` ikkalasining o'rnini bosadi. Debug nusxaning akkauntga kirishi o'rnatilgan Yozma'nikidan alohida saqlanadi. `YOZMA_SIGN_IN=ism` uni soxta rejimdagi lokal serverga brauzersiz kiritadi.
+
+Linux'da ilova X11 orqali ishlaydi, Wayland'da ham (XWayland). Wayland boshqa ilovada bosilgan tugmani eshittirmaydi, shuning uchun Yozma bir marta parol so'rab udev qoidasini qo'yadi (`crates/yozma-win/src/linux/devices.rs`); paket o'chirilganda u ham o'chadi. `apps/desktop/e2e/linux.sh` ilovani ekransiz haqiqiy ish stolida sinaydi.
 
 Android: `apps/android/build.ps1` (Android SDK, JDK 21 va `cargo-ndk` kerak).
 
