@@ -322,6 +322,9 @@ export const transformsReset = () => invoke<void>("transforms_reset");
 export const updateReady = () => invoke<string | null>("update_ready");
 export const updateInstall = () => invoke<void>("update_install");
 export const updateCheck = () => invoke<string | null>("update_check");
+/** How much of an update under way has come, in percent. `UPDATE_PROGRESS` tells each new number. */
+export const updateProgress = () => invoke<number | null>("update_progress");
+export const UPDATE_PROGRESS = "update-progress";
 export const settings = () => invoke<Settings>("settings");
 export const setSetting = (key: SettingKey, value: string) => invoke<void>("set_setting", { key, value });
 export const finishSetup = () => invoke<void>("set_setting", { key: "onboarded", value: "1" });
@@ -350,7 +353,7 @@ export const redeemPromo = (code: string) => invoke<Account>("redeem_promo", { c
 export const referral = () => invoke<Referral>("referral");
 /** Rejects with `invalid` when the code cannot be used, and with anything else when it could not be checked. */
 export const enterReferral = (code: string) => invoke<Referral>("enter_referral", { code });
-export const openLegalPage = (page: "terms" | "privacy") => invoke<void>("open_legal_page", { page });
+export const openLegalPage = (page: "terms" | "privacy" | "download") => invoke<void>("open_legal_page", { page });
 export const recordConsent = (version: string) => invoke<void>("record_consent", { version });
 export const recordSurvey = (source: string | null, uses: string[], role: string | null) => invoke<void>("record_survey", { source, uses, role });
 export type PaymentProvider = "runpay" | "payme" | "click";

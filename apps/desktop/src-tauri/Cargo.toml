@@ -17,6 +17,7 @@ serde_json = "1"
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
+tokio = { version = "1", features = ["sync", "time"] }
 yozma-app = { path = "../../../crates/yozma-app" }
 yozma-core = { path = "../../../crates/yozma-core" }
 yozma-store = { path = "../../../crates/yozma-store" }
