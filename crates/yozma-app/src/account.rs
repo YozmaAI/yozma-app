@@ -3,14 +3,17 @@
 
 use crate::deeplink::listen_for_links;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::runtime::Handle;
+use tokio::sync::Notify;
 use yozma_cloud::history::{HistorySync, HistorySyncError, HistorySyncRunner, TurnedOn};
 use yozma_cloud::{
-    Account, Cloud, CredentialStore, LibrarySync, LoginCheck, LoginProblem, MemoryCredentials, Provider, Surface, UnsentEvent, UsageOutbox,
-    flush_usage, report_usage_forever,
+    Account, ActivityOutbox, Cloud, CredentialStore, DayCounts, LibrarySync, LoginCheck, LoginProblem, MemoryCredentials, NewsEvent,
+    Provider, Surface, UnsentEvent, UsageOutbox, flush_activity, flush_usage, report_activity_forever, report_usage_forever,
 };
 use yozma_core::Locale;
-use yozma_store::{Store, TextKey};
+use yozma_core::library::LibraryStore;
+use yozma_store::{ActivityDay, Store, TextKey};
 use yozma_stt::TokenPool;
 use yozma_win::credentials::Credential;
 use yozma_win::system::open_uri;
@@ -133,6 +136,44 @@ impl UsageOutbox for StoreOutbox {
     }
 }
 
+impl ActivityOutbox for StoreOutbox {
+    fn device(&self) -> Option<String> {
+        self.0.stats_device()
+    }
+
+    fn waiting(&self) -> bool {
+        self.0.activity_waits().unwrap_or(false)
+    }
+
+    fn pending(&self, account: &str) -> Vec<DayCounts> {
+        match self.0.pending_activity(account) {
+            Ok(days) => days.into_iter().map(|ActivityDay { day, counts }| DayCounts { day, counts }).collect(),
+            Err(error) => {
+                log::error!("could not read the numbers of use: {error}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn mark_sent(&self, account: &str, days: &[DayCounts]) {
+        let days: Vec<_> = days.iter().map(|one| ActivityDay { day: one.day.clone(), counts: one.counts.clone() }).collect();
+        if let Err(error) = self.0.mark_activity_sent(account, &days) {
+            // Sent again next time, and the backend keeps the same totals once.
+            log::error!("could not note the sent numbers of use: {error}");
+        }
+    }
+}
+
+/// How often a running app asks how the account stands: a gift or news should not wait for a start.
+const ACCOUNT_EVERY: Duration = Duration::from_secs(15 * 60);
+
+async fn read_the_account_forever(cloud: Arc<Cloud>) {
+    loop {
+        tokio::time::sleep(ACCOUNT_EVERY).await;
+        learn_the_tier(cloud.clone()).await;
+    }
+}
+
 /// The plan's limits have to be right from the first dictation, and they come with the profile.
 async fn learn_the_tier(cloud: Arc<Cloud>) {
     if !cloud.is_signed_in() {
@@ -160,6 +201,10 @@ pub struct CloudLink {
     library: LibrarySync,
     /// The dictation history on the account's other devices, sealed there. Plus and Pro.
     history: HistorySyncRunner,
+    /// Asks for the numbers of use to go soon.
+    activity: Arc<Notify>,
+    /// One word about the news at a time: "shown" gets there before "done".
+    news_turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl CloudLink {
@@ -186,20 +231,25 @@ impl CloudLink {
             on_file_opened: Arc::new(Mutex::new(None)),
             library,
             history,
+            activity: Arc::default(),
+            news_turn: Arc::default(),
         };
-        runtime.spawn(report_usage_forever(link.cloud.clone(), Arc::new(StoreOutbox(store))));
+        runtime.spawn(report_usage_forever(link.cloud.clone(), Arc::new(StoreOutbox(store.clone()))));
+        runtime.spawn(report_activity_forever(link.cloud.clone(), Arc::new(StoreOutbox(store)), link.activity.clone()));
         runtime.spawn(learn_the_tier(link.cloud.clone()));
+        runtime.spawn(read_the_account_forever(link.cloud.clone()));
 
-        let (cloud, problem, listener, library, files) = (
+        let (cloud, problem, listener, library, files, activity) = (
             link.cloud.clone(),
             link.login_problem.clone(),
             link.on_login_finished.clone(),
             link.library.clone(),
             link.on_file_opened.clone(),
+            link.activity.clone(),
         );
         listen_for_links(&runtime, move |deep_link| {
-            let (cloud, problem, listener, library, files) =
-                (cloud.clone(), problem.clone(), listener.clone(), library.clone(), files.clone());
+            let (cloud, problem, listener, library, files, activity) =
+                (cloud.clone(), problem.clone(), listener.clone(), library.clone(), files.clone(), activity.clone());
             async move {
                 // "Open with → Yozma" while Yozma runs. Never a link: no link starts like this.
                 if deep_link.starts_with(yozma_files::opened::MESSAGE_PREFIX) {
@@ -226,6 +276,7 @@ impl CloudLink {
                         *problem.lock().unwrap() = None;
                         // The lists of this account come here, and what is here goes to it.
                         library.nudge();
+                        activity.notify_one();
                         learn_the_tier(cloud).await;
                     }
                     // Someone else's link: the login in progress goes on, and nothing needs showing.
@@ -490,6 +541,23 @@ impl CloudLink {
         self.runtime.spawn(async move { cloud.open_gift().await }).await.expect("the gift request panicked")
     }
 
+    /// A news item's picture, as a `data:` address.
+    pub async fn news_picture(&self, id: String) -> Result<String, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.news_picture(&id).await }).await.expect("the picture request panicked")
+    }
+
+    /// Tells what became of a news item, in the order it is called. Nobody waits for it.
+    pub fn tell_news(&self, id: String, event: NewsEvent) {
+        let (cloud, turn) = (self.cloud.clone(), self.news_turn.clone());
+        self.runtime.spawn(async move {
+            let _in_turn = turn.lock().await;
+            if let Err(error) = cloud.tell_news(&id, &event).await {
+                log::warn!("the backend was not told about the news: {error}");
+            }
+        });
+    }
+
     pub async fn referral(&self) -> Result<yozma_cloud::Referral, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
         self.runtime.spawn(async move { cloud.referral().await }).await.expect("the invite request panicked")
@@ -587,6 +655,10 @@ impl CloudLink {
             if let Err(error) = store.forget_unsent_usage() {
                 log::error!("could not forget unsent usage: {error}");
             }
+            // What does not get through waits for this account to sign in here again.
+            if let Err(error) = flush_activity(&cloud, &StoreOutbox(store)).await {
+                log::warn!("the numbers of use were not sent before signing out: {error}");
+            }
             cloud.sign_out().await;
         });
         let _ = done.await;
@@ -598,7 +670,7 @@ impl CloudLink {
         self.runtime
             .spawn(async move {
                 cloud.delete_account().await?;
-                if let Err(error) = store.forget_unsent_usage() {
+                if let Err(error) = store.forget_unsent_usage().and_then(|()| store.forget_activity()) {
                     log::error!("could not forget unsent usage: {error}");
                 }
                 Ok(())
@@ -612,6 +684,7 @@ impl CloudLink {
         let result = self.runtime.block_on(self.cloud.sign_in_fake(provider, person));
         self.tokens.refill();
         self.library.nudge();
+        self.activity.notify_one();
         result
     }
 }

@@ -19,13 +19,14 @@ import { InviteDialog } from "./InviteDialog";
 import { factsFrom, inviteMayOpen, rememberBegun, rememberSetup, setupAt, setupBegun, showsSetup } from "./later";
 import { ensureInviteSnippet, inviteDue, lastInviteShown, loadReferral, rememberInviteShown } from "./invite";
 import { LEGAL_VERSION } from "../../../packages/shared/src/plans";
-import { MEETINGS_CHANGED, type Referral, type SettingKey, type Settings, finishSetup, meetingState, recentSessions, recordConsent, setSetting, settings, takeKotibRequest, takeOpenedMeeting, takePlansRequest, takeRemindedNote, updateInstall, updateReady } from "./api";
+import { MEETINGS_CHANGED, type Referral, type SettingKey, type Settings, finishSetup, meetingState, recentSessions, recordConsent, setSetting, settings, takeOpenedMeeting, takePageRequest, takePlansRequest, takeRemindedNote, updateInstall, updateReady, used } from "./api";
 import { applyTheme } from "./theme";
 import { LocaleContext, type MessageKey, translator } from "./i18n";
 import { useLibraryChanges } from "./library-events";
 import { type IncomingFile, nextIncoming } from "./files";
 import { useIncomingFiles } from "./opened-files";
 import { useAppEvent } from "./app-event";
+import { placeOf } from "./news";
 
 type Page = "dictation" | "insights" | "dictionary" | "snippets" | "notes" | "files" | "kotib" | "transforms";
 
@@ -176,18 +177,26 @@ export function App() {
     window.addEventListener("focus", look);
     return () => window.removeEventListener("focus", look);
   }, []);
-  // The gift's button brings the Hub, or opens it, on Kotib's page.
+  const openInvite = useCallback(() => {
+    setInviteOpen(true);
+    void loadReferral().then((info) => info && setInvite(info));
+  }, []);
+
+  // A button of the gift or the news brings the Hub, or opens it, on a page.
   useEffect(() => {
     const look = () =>
-      void takeKotibRequest().then((asked) => {
-        if (!asked) return;
-        setSheet(null);
-        setPage("kotib");
+      void takePageRequest().then((name) => {
+        const place = name === null ? null : placeOf(name);
+        if (!place) return;
+        setSheet("sheet" in place ? place.sheet : null);
+        if ("page" in place) setPage(place.page);
+        else if ("dialog" in place && place.dialog === "plans") setPlansOpen(true);
+        else if ("dialog" in place) openInvite();
       }, () => {});
     look();
     window.addEventListener("focus", look);
     return () => window.removeEventListener("focus", look);
-  }, []);
+  }, [openInvite]);
   const meetingOpened = useCallback(() => setOpenedMeeting(null), []);
 
   // Once set up and signed in: the invite phrase joins the snippets, and the invite window opens
@@ -211,17 +220,18 @@ export function App() {
     };
   }, [onboarded]);
 
+  // How often each page is looked at, as a number: which parts are of use, and which are never found.
+  const shownPage = !onboarded ? null : plansOpen ? "plans" : inviteOpen && invite ? "invite" : sheet ? "settings" : page;
+  useEffect(() => {
+    if (shownPage) used(`page.${shownPage}`);
+  }, [shownPage]);
+
   const showFile = useCallback((path: string) => {
     setSheet(null);
     setPage("files");
     setIncoming((old) => nextIncoming(old, path));
   }, []);
   useIncomingFiles(onboarded, page === "files", showFile);
-
-  const openInvite = useCallback(() => {
-    setInviteOpen(true);
-    void loadReferral().then((info) => info && setInvite(info));
-  }, []);
 
   useEffect(() => {
     if (!current) return;

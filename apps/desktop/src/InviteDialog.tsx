@@ -1,6 +1,6 @@
 import { Check, Copy, X } from "lucide-react";
 import { useState } from "react";
-import { type Referral, copyText, enterReferral } from "./api";
+import { type Referral, copyText, enterReferral, used } from "./api";
 import { useT } from "./i18n";
 import { INVITE_TRIGGER } from "./invite";
 
@@ -21,6 +21,7 @@ export function InviteDialog({ info, onChanged, onClose }: InviteDialogProps) {
   const copy = async () => {
     try {
       await copyText(info.link);
+      used("feature.invite");
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {

@@ -39,6 +39,8 @@ export interface Settings {
   voice_donation: "on" | "off";
   /** Learning a word when someone fixes it in the field right after a dictation. */
   dictionary_learning: "on" | "off";
+  /** How often each part of Yozma is used is sent, as numbers only. */
+  usage_counts: "on" | "off";
   theme: "system" | "light" | "dark";
   /** Offering to write a call down when one begins. */
   kotib_detect: "on" | "off";
@@ -617,8 +619,35 @@ export const giftOpen = () => invoke<number | null>("gift_open");
 export const giftClose = (kotib: boolean) => invoke<void>("gift_close", { kotib });
 /** Into Downloads; answers where it went. */
 export const giftSave = (png: Uint8Array) => invoke<string>("gift_save", png);
-/** True once after the gift asked for Kotib's page. */
-export const takeKotibRequest = () => invoke<boolean>("take_kotib_request");
+/** Once, the page the gift or the news asked the Hub for, by a name `placeOf` may know. */
+export const takePageRequest = () => invoke<string | null>("take_page_request");
+
+/** News or a question from Yozma, as the backend wrote it in the person's language. */
+export interface NewsCard {
+  id: string;
+  kind: "news" | "question";
+  look: "green" | "paper" | "clay";
+  over: string | null;
+  /** `*These words*` in italics. */
+  title: string;
+  body: string;
+  picture: boolean;
+  buttons: { id: string; label: string; action: "close" | "page" | "link"; target: string | null }[];
+  options: { id: string; label: string }[];
+  /** The question can be answered in one's own words too. */
+  write: boolean;
+}
+export const newsCard = () => invoke<NewsCard | null>("news_card");
+/** A `data:` address. Fails when there is no picture. */
+export const newsPicture = () => invoke<string>("news_picture");
+export const newsShown = () => invoke<void>("news_shown");
+/** The window stays, for a word of thanks. */
+export const newsAnswer = (choice: string | null, text: string | null) => invoke<void>("news_answer", { choice, text });
+/** Closes the window; what the pressed button leads to opens. */
+export const newsClose = (button: string | null) => invoke<void>("news_close", { button });
+
+/** One more in the numbers of use: `page.*`, `setup.*` or `feature.invite`. Never worth a word if it fails. */
+export const used = (name: string) => void invoke<void>("used", { name }).catch(() => {});
 
 /** `MEETINGS_CHANGED` comes when a draft can be read. Fails with "plan", "quota", "limit", "offline", "signed_out", "not_ready" or "failed". */
 export const meetingSummarize = (id: number, template: MeetingTemplate) => invoke<void>("meeting_summarize", { id, template });

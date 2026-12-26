@@ -13,6 +13,7 @@ mod logger;
 mod meetings;
 mod setup;
 pub mod talks;
+mod uses;
 #[cfg(feature = "local-stt")]
 mod voices;
 
@@ -43,7 +44,10 @@ pub use meetings::{MeetingError, MeetingNews, MeetingState, Meetings};
 pub use setup::MicTest;
 pub use yozma_audio::{MicPermission, input_device_names, mic_permission};
 pub use yozma_cloud::history::{HistorySync, HistorySyncError, TurnedOn};
-pub use yozma_cloud::{Account, CloudError, ErrorKind, LoginCheck, LoginProblem, Provider, Referral};
+pub use yozma_cloud::{
+    Account, CloudError, ErrorKind, LoginCheck, LoginProblem, News, NewsAction, NewsButton, NewsEvent, NewsKind, NewsLook, NewsOption,
+    Provider, Referral,
+};
 pub use yozma_core::ports::BarAction;
 use yozma_store::Store;
 pub use yozma_store::{LearnedWord, Meeting, MeetingPerson, MeetingRow, MeetingSide, MeetingTurn};
@@ -539,7 +543,7 @@ impl App {
                 first_try.clone(),
             )),
             bar: Box::new(mic_test.metered(bar)),
-            store: Box::new(AnnouncingStore { store: store.clone(), engine: sender.clone(), donor }),
+            store: Box::new(AnnouncingStore { store: store.clone(), engine: sender.clone(), donor, uses: Mutex::default() }),
         };
         let engine = Engine::new(deps, events, sender.clone());
         let thread =
@@ -626,7 +630,9 @@ impl App {
         let link = self.signed_in()?;
         let Some(_writing) = Writing::begin(&self.writing, id) else { return Ok(()) };
         news();
-        talks::summarize(&self.store, link, id, template, locale, news).await
+        talks::summarize(&self.store, link, id, template, locale, news).await?;
+        self.store.count_use("kotib.summary");
+        Ok(())
     }
 
     /// The same for a meeting that has just ended, if the person wants every one summed up. What was
@@ -835,6 +841,7 @@ impl App {
                     log::warn!("could not keep a file's text in the history: {error}");
                     None
                 });
+                self.store.count_use("feature.file");
                 Ok(FileDone { text, seconds: done.seconds, seconds_left: done.usage.and_then(|usage| usage.remaining_seconds), history_id })
             }
             // What came back before the stop is still worth showing, cleaned up the same way.
@@ -882,10 +889,18 @@ struct AnnouncingStore {
     engine: std::sync::mpsc::Sender<EngineEvent>,
     /// Given each finished dictation; sends nothing unless the person agreed to donate.
     donor: Option<yozma_cloud::Donor>,
+    uses: Mutex<uses::Uses>,
 }
 
 impl SessionStore for AnnouncingStore {
+    fn count(&self, name: &'static str) {
+        self.store.count_use(name);
+    }
+
     fn save(&self, record: yozma_core::record::SessionRecord) {
+        for name in self.uses.lock().unwrap().of(&record) {
+            self.store.count_use(name);
+        }
         let finished = record.word_count > 0 && matches!(record.state.as_str(), "done" | "copied");
         if finished && let Some(donor) = &self.donor {
             donor.finished(&record);

@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use yozma_cloud::{
-    Cloud, CloudConfig, CredentialStore, ErrorKind, LoginCheck, LoginProblem, MeetingAnswer, MeetingWords, MemoryCredentials, Provider,
-    SummaryTurn, SyncReport, UnsentEvent, UsageOutbox, flush_usage, sync_library,
+    ActivityOutbox, Cloud, CloudConfig, CredentialStore, DayCounts, ErrorKind, LoginCheck, LoginProblem, MeetingAnswer, MeetingWords,
+    MemoryCredentials, NewsEvent, Provider, SummaryTurn, SyncReport, UnsentEvent, UsageOutbox, flush_activity, flush_usage, sync_library,
 };
 use yozma_core::library::{LibraryCursor, LibraryData, LibraryItem, LibraryKind, LibraryStore, RemoteStat, StatKind, StatRow};
 use yozma_core::ports::{SttFailure, SttRequest};
@@ -494,6 +494,91 @@ async fn an_empty_outbox_sends_nothing() {
     let (cloud, _) = client(&url, Some("r1"));
     assert_eq!(flush_usage(&cloud, &Outbox::default()).await.unwrap(), 0);
     assert!(seen.lock().unwrap().is_empty());
+}
+
+// ---- Numbers of use ---------------------------------------------------------------------
+
+#[derive(Default)]
+struct Numbers {
+    rows: Mutex<Vec<DayCounts>>,
+    asked_for: Mutex<Vec<String>>,
+}
+
+impl ActivityOutbox for Numbers {
+    fn device(&self) -> Option<String> {
+        Some("device-1".into())
+    }
+
+    fn waiting(&self) -> bool {
+        !self.rows.lock().unwrap().is_empty()
+    }
+
+    fn pending(&self, account: &str) -> Vec<DayCounts> {
+        self.asked_for.lock().unwrap().push(account.into());
+        self.rows.lock().unwrap().iter().take(1).cloned().collect()
+    }
+
+    fn mark_sent(&self, _account: &str, days: &[DayCounts]) {
+        self.rows.lock().unwrap().retain(|row| !days.contains(row));
+    }
+}
+
+/// {"sub":"u-1","did":"d-9","exp":1}
+const TOKEN_OF_U1: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1LTEiLCJkaWQiOiJkLTkiLCJleHAiOjF9.c2ln";
+
+fn day(name: &str) -> DayCounts {
+    DayCounts { day: name.into(), counts: BTreeMap::from([("dictation.ok".to_string(), 12)]) }
+}
+
+#[tokio::test]
+async fn the_days_totals_go_whole_and_wait_until_the_backend_has_them() {
+    let refresh = pair(TOKEN_OF_U1, "r2");
+    let missing = r#"{"error":{"code":"NOT_FOUND"}}"#;
+    let (url, seen, _) = backend(vec![(200, &refresh), (404, missing), (200, ""), (200, "")]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    let numbers = Numbers { rows: Mutex::new(vec![day("2026-12-25"), day("2026-12-26")]), ..Numbers::default() };
+
+    let older_backend = flush_activity(&cloud, &numbers).await.unwrap_err();
+    assert_eq!(older_backend.kind, ErrorKind::NotFound);
+    assert_eq!(numbers.rows.lock().unwrap().len(), 2, "nothing is lost");
+
+    assert_eq!(flush_activity(&cloud, &numbers).await.unwrap(), 2);
+    assert!(numbers.asked_for.lock().unwrap().iter().all(|account| account == "u-1"));
+    let seen = seen.lock().unwrap();
+    assert!(seen[2].line.starts_with("PUT /v1/activity "));
+    let expected = serde_json::json!({ "device": "device-1", "days": [{ "day": "2026-12-25", "counts": { "dictation.ok": 12 } }] });
+    assert_eq!(seen[2].json(), expected);
+}
+
+#[tokio::test]
+async fn with_nothing_new_nobody_is_asked_anything() {
+    let (url, seen, _) = backend(vec![]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    assert_eq!(flush_activity(&cloud, &Numbers::default()).await.unwrap(), 0);
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+// ---- News -------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn news_comes_with_the_account_and_what_became_of_it_goes_back() {
+    let with_news = |news: &str| ACCOUNT.replacen('{', &format!(r#"{{"news":{news},"#), 1);
+    let good = with_news(
+        r#"{"id":"n1","kind":"news","look":"paper","over":null,"title":"Salom","body":"","picture":true,"buttons":[],"options":[],"write":false}"#,
+    );
+    let (refresh, odd) = (pair("a", "r2"), with_news(r#"{"id":"n2","kind":"hologram"}"#));
+    let (url, seen, _) = backend(vec![(200, &refresh), (200, &good), (200, &odd), (200, "not a picture"), (204, "")]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    assert_eq!(cloud.account().await.unwrap().news.unwrap().title, "Salom");
+    let account = cloud.account().await.unwrap();
+    assert_eq!((account.news, account.id.as_str()), (None, "u1"), "news of a later kind does not cost the account");
+    assert!(cloud.news_picture("n1").await.is_err(), "only a picture is handed on");
+
+    cloud.tell_news("n1", &NewsEvent::Done { choice: Some("close".into()), text: None }).await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen[3].line.starts_with("GET /v1/news/n1/picture "));
+    assert!(seen[4].line.starts_with("POST /v1/news/n1 "));
+    assert_eq!(seen[4].json(), serde_json::json!({ "event": "done", "choice": "close" }));
 }
 
 // ---- Account ----------------------------------------------------------------------------
