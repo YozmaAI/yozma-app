@@ -1,32 +1,87 @@
-//! Updates come from the site and arrive quietly: downloaded in the background, then installed when
-//! the person asks in the Hub, or once nobody has touched a key for a while. Never mid-dictation:
-//! a dictation starts with a key, and the longest one is far shorter than the wait here.
+//! Updates come from the site and arrive quietly: downloaded in the background, kept on the disk,
+//! then installed when the person asks in the Hub, or once nobody has touched a key for a while.
+//! A version the backend no longer wants in use waits for a much shorter break. Never mid-dictation.
 
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, Url};
+use tauri::{AppHandle, Emitter, Manager, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
-use yozma_app::App;
+use yozma_app::{Account, App, AppConfig};
 use yozma_core::ports::Notice;
 
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// After a check, a download or an installation that failed: the connection may be back by then.
+const TRY_AGAIN: Duration = Duration::from_secs(30 * 60);
 const TICK: Duration = Duration::from_secs(60);
-const QUIET_BEFORE_INSTALL: Duration = Duration::from_secs(10 * 60);
+/// For the question whether there is an update, not for the update itself.
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+
+/// Told to the page with the whole percent that has come.
+const PROGRESS: &str = "update-progress";
+
+/// An update is over 100 MB, which on a slow line takes far longer than any fixed time that would
+/// still stop a dead one. So it may take long, as long as something keeps coming.
+struct Limits {
+    look_every: Duration,
+    silence: Duration,
+    longest: Duration,
+    /// The signature is checked only once the whole file is here, so one with no end must stop.
+    largest: u64,
+}
+
+const LIMITS: Limits = Limits {
+    look_every: Duration::from_secs(5),
+    silence: Duration::from_secs(60),
+    longest: Duration::from_secs(3 * 60 * 60),
+    largest: 512 * 1024 * 1024,
+};
 
 struct Ready {
     update: Update,
-    bytes: Vec<u8>,
+    package: Package,
+}
+
+enum Package {
+    Kept(PathBuf),
+    /// The disk would not take it.
+    Held(Vec<u8>),
 }
 
 #[derive(Default)]
-pub struct Updates(Mutex<Option<Ready>>);
+pub struct Updates {
+    ready: Mutex<Option<Ready>>,
+    /// One download at a time: whoever asks in the Hub waits for the one under way.
+    turn: tokio::sync::Mutex<()>,
+    /// How much of the one under way has come, in percent.
+    progress: Mutex<Option<u8>>,
+    /// The backend no longer wants this version in use.
+    required: AtomicBool,
+}
 
 impl Updates {
     /// The version waiting to be installed.
     pub fn ready_version(&self) -> Option<String> {
-        self.0.lock().unwrap().as_ref().map(|ready| ready.update.version.clone())
+        self.ready.lock().unwrap().as_ref().map(|ready| ready.update.version.clone())
     }
+
+    pub fn progress(&self) -> Option<u8> {
+        *self.progress.lock().unwrap()
+    }
+
+    /// Whether this is a new number, worth telling the page.
+    fn note_progress(&self, percent: Option<u8>) -> bool {
+        std::mem::replace(&mut *self.progress.lock().unwrap(), percent) != percent
+    }
+}
+
+/// On the network's threads, each time the backend describes the account.
+pub fn tell(handle: &AppHandle, account: &Account) {
+    handle.state::<Updates>().required.store(account.update_required, Ordering::SeqCst);
 }
 
 /// A release built for measuring can be pointed at a test server. Ordinary releases never can.
@@ -37,16 +92,124 @@ fn test_address() -> Option<Url> {
     std::env::var("YOZMA_UPDATE_URL").ok()?.parse().ok()
 }
 
-async fn fetch(handle: &AppHandle) -> Result<Option<Ready>, tauri_plugin_updater::Error> {
-    // The signature is checked only once the whole file is here, so a stream with no end must stop.
-    let mut builder = handle.updater_builder().timeout(std::time::Duration::from_secs(300));
+async fn look(handle: &AppHandle) -> Result<Option<Update>, tauri_plugin_updater::Error> {
+    let mut builder = handle.updater_builder().timeout(ANSWER_WITHIN);
     if let Some(address) = test_address() {
         builder = builder.endpoints(vec![address])?;
     }
-    let Some(update) = builder.build()?.check().await? else { return Ok(None) };
-    let bytes = update.download(|_, _| {}, || {}).await?;
-    log::info!("update {} downloaded", update.version);
-    Ok(Some(Ready { update, bytes }))
+    builder.build()?.check().await
+}
+
+/// Waits for `work` for as long as `came` keeps growing.
+async fn while_it_comes<T>(work: impl Future<Output = T>, came: &AtomicU64, limits: &Limits) -> Result<T, &'static str> {
+    let mut work = pin!(work);
+    let started = Instant::now();
+    let (mut seen, mut moved) = (0, started);
+    loop {
+        if let Ok(done) = tokio::time::timeout(limits.look_every, &mut work).await {
+            return Ok(done);
+        }
+        let now = came.load(Ordering::Relaxed);
+        if now != seen {
+            (seen, moved) = (now, Instant::now());
+        }
+        if now > limits.largest {
+            return Err("the update is larger than any of ours");
+        }
+        if moved.elapsed() >= limits.silence {
+            return Err("the update stopped coming");
+        }
+        if started.elapsed() >= limits.longest {
+            return Err("the update took too long");
+        }
+    }
+}
+
+async fn download(handle: &AppHandle, mut update: Update) -> Result<Vec<u8>, String> {
+    update.timeout = None;
+    let came = AtomicU64::new(0);
+    let on_chunk = |size: usize, whole: Option<u64>| {
+        let now = came.fetch_add(size as u64, Ordering::Relaxed) + size as u64;
+        let percent = whole.filter(|whole| *whole > 0).map(|whole| (now * 100 / whole).min(100) as u8);
+        if handle.state::<Updates>().note_progress(percent) {
+            let _ = handle.emit(PROGRESS, percent);
+        }
+    };
+    let bytes = while_it_comes(update.download(on_chunk, || {}), &came, &LIMITS).await;
+    handle.state::<Updates>().note_progress(None);
+    let _ = handle.emit(PROGRESS, None::<u8>);
+    bytes?.map_err(|error| error.to_string())
+}
+
+/// Where a downloaded update waits. A computer switched off before the installation would otherwise
+/// have to fetch it all again, and on a slow line might never get to the end.
+fn kept_at() -> PathBuf {
+    AppConfig::default_data_dir().join("update").join("package")
+}
+
+fn keep(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    // Under its own name only once it is whole.
+    let part = file.with_extension("part");
+    let written = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
+}
+
+/// Whether what was kept is this very update. Anything else goes.
+fn is_kept(file: &Path, is_it: impl Fn(&[u8]) -> bool) -> bool {
+    let Ok(bytes) = std::fs::read(file) else { return false };
+    let same = is_it(&bytes);
+    if !same {
+        forget_kept(file);
+    }
+    same
+}
+
+fn forget_kept(file: &Path) {
+    for leftover in [file.to_path_buf(), file.with_extension("part")] {
+        if let Err(error) = std::fs::remove_file(&leftover)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            log::warn!("could not remove an old update: {error}");
+        }
+    }
+}
+
+/// Finds the newest version and has it here, ready to install. Answers with it, if there is one.
+async fn get_ready(handle: &AppHandle) -> Result<Option<String>, String> {
+    let updates = handle.state::<Updates>();
+    let _turn = updates.turn.lock().await;
+    if let Some(version) = updates.ready_version() {
+        return Ok(Some(version));
+    }
+    let file = kept_at();
+    let Some(update) = look(handle).await.map_err(|error| error.to_string())? else {
+        forget_kept(&file);
+        return Ok(None);
+    };
+    let version = update.version.clone();
+    let package = if is_kept(&file, |bytes| update.verify(bytes).is_ok()) {
+        log::info!("update {version} was downloaded before");
+        Package::Kept(file)
+    } else {
+        let bytes = download(handle, update.clone()).await?;
+        log::info!("update {version} downloaded");
+        match keep(&file, &bytes) {
+            Ok(()) => Package::Kept(file),
+            Err(error) => {
+                log::warn!("could not keep the update on the disk: {error}");
+                Package::Held(bytes)
+            }
+        }
+    };
+    *updates.ready.lock().unwrap() = Some(Ready { update, package });
+    handle.state::<App>().announce(Notice::UpdateReady);
+    Ok(Some(version))
 }
 
 /// When someone asks rather than waits for the next check. Answers with the version waiting, if any.
@@ -57,22 +220,21 @@ pub async fn check_now(handle: AppHandle) -> Result<Option<String>, String> {
     if !crate::this_copy_is_installed() && test_address().is_none() {
         return Ok(None);
     }
-    let found = fetch(&handle).await.map_err(|error| error.to_string())?;
-    let version = found.as_ref().map(|ready| ready.update.version.clone());
-    if let Some(found) = found {
-        *handle.state::<Updates>().0.lock().unwrap() = Some(found);
-        handle.state::<App>().announce(Notice::UpdateReady);
-    }
-    Ok(version)
+    get_ready(&handle).await
 }
 
-/// The process ends here if it works, and the new version starts.
+/// The process ends here if it works, and the new version starts. The signature is checked again on
+/// the way: the file may have waited on the disk for days.
 pub fn install(handle: &AppHandle) -> Result<(), String> {
-    let Some(ready) = handle.state::<Updates>().0.lock().unwrap().take() else { return Ok(()) };
+    let Some(ready) = handle.state::<Updates>().ready.lock().unwrap().take() else { return Ok(()) };
+    let bytes = match ready.package {
+        Package::Kept(file) => std::fs::read(file).map_err(|error| error.to_string())?,
+        Package::Held(bytes) => bytes,
+    };
     log::info!("installing update {}", ready.update.version);
     yozma_win::clipboard::wait_for_pending_restore();
     handle.state::<App>().store().flush();
-    ready.update.install(ready.bytes).map_err(|error| error.to_string())?;
+    ready.update.install(bytes).map_err(|error| error.to_string())?;
     // The Windows installer starts the new version by itself, and this is not reached there.
     if yozma_win::system::open_again_after_quit(false) {
         handle.exit(0);
@@ -88,39 +250,67 @@ fn may_install_unasked() -> bool {
     true
 }
 
+/// How long nobody has touched a key before Yozma starts again unasked. Someone with the Hub open
+/// may be in the middle of something, keys or not, but a Hub forgotten open must not stop updates.
+fn quiet_before_install(required: bool, hub_open: bool) -> Duration {
+    let minutes = match (required, hub_open) {
+        (true, false) => 1,
+        (true, true) | (false, false) => 10,
+        (false, true) => 60,
+    };
+    Duration::from_secs(minutes * 60)
+}
+
 /// Only the installed copy updates itself: a build run from a folder has nothing to replace.
 pub fn start(handle: AppHandle, installed: bool) {
     if !installed && test_address().is_none() {
         return;
+    }
+    // A test server has no account behind it to say so.
+    if test_address().is_some() && std::env::var_os("YOZMA_UPDATE_REQUIRED").is_some() {
+        handle.state::<Updates>().required.store(true, Ordering::SeqCst);
     }
     let started = std::thread::Builder::new().name("yozma-updates".into()).spawn(move || {
         std::thread::sleep(FIRST_CHECK);
         let mut next_check = Instant::now();
         let mut stamp = handle.state::<App>().hook().input_stamp();
         let mut quiet_since = Instant::now();
+        let (mut was_required, mut was_ready) = (false, false);
         loop {
-            let now_stamp = handle.state::<App>().hook().input_stamp();
-            if now_stamp != stamp {
+            let app = handle.state::<App>();
+            let now_stamp = app.hook().input_stamp();
+            // A long dictation touches no key either.
+            let speaking = app.mic_test().listening() != "no";
+            if now_stamp != stamp || speaking {
                 stamp = now_stamp;
                 quiet_since = Instant::now();
             }
             let updates = handle.state::<Updates>();
-            let ready = updates.ready_version().is_some();
-            if !ready && Instant::now() >= next_check {
-                next_check = Instant::now() + CHECK_EVERY;
-                match tauri::async_runtime::block_on(fetch(&handle)) {
-                    Ok(Some(found)) => {
-                        *updates.0.lock().unwrap() = Some(found);
-                        handle.state::<App>().announce(Notice::UpdateReady);
-                    }
-                    Ok(None) => {}
-                    Err(error) => log::warn!("could not check for updates: {error}"),
-                }
+            let required = updates.required.load(Ordering::SeqCst);
+            if required && !was_required {
+                log::info!("the backend asks for a newer version");
+                next_check = Instant::now();
             }
-            // Someone with the Hub open is in the middle of something, keys or not.
+            let mut ready = updates.ready_version().is_some();
+            if was_ready && !ready {
+                // It was taken to be installed, and yet this version is still the one running.
+                next_check = Instant::now() + TRY_AGAIN;
+            }
+            if !ready && Instant::now() >= next_check {
+                let found = tauri::async_runtime::block_on(get_ready(&handle));
+                next_check = Instant::now() + if found.is_ok() { CHECK_EVERY } else { TRY_AGAIN };
+                match found {
+                    Ok(version) => ready = version.is_some(),
+                    Err(error) => log::warn!("could not get an update: {error}"),
+                }
+                // Getting it may have taken an hour, and what was typed meanwhile was not seen here.
+                quiet_since = Instant::now();
+            }
+            (was_required, was_ready) = (required, ready);
+            let hub_open = handle.get_webview_window(crate::HUB_LABEL).is_some();
             if ready
-                && quiet_since.elapsed() >= QUIET_BEFORE_INSTALL
-                && handle.get_webview_window(crate::HUB_LABEL).is_none()
+                && !speaking
+                && quiet_since.elapsed() >= quiet_before_install(required, hub_open)
                 && !writing_a_meeting(&handle)
                 && may_install_unasked()
                 && let Err(error) = install(&handle)
@@ -139,4 +329,85 @@ pub fn start(handle: AppHandle, installed: bool) {
 fn writing_a_meeting(handle: &AppHandle) -> bool {
     let state = handle.state::<App>().meetings().state();
     state.recording.is_some() || state.finishing.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const QUICK: Limits = Limits {
+        look_every: Duration::from_millis(5),
+        silence: Duration::from_millis(120),
+        longest: Duration::from_secs(20),
+        largest: 1_000,
+    };
+
+    fn run<T>(work: impl Future<Output = T>) -> T {
+        tauri::async_runtime::block_on(work)
+    }
+
+    /// Something comes every 30 ms, `times` times, then `end`.
+    async fn slowly(came: &AtomicU64, times: usize, size: u64) -> &'static str {
+        for _ in 0..times {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            came.fetch_add(size, Ordering::Relaxed);
+        }
+        "whole"
+    }
+
+    #[test]
+    fn a_slow_download_gets_to_the_end() {
+        let came = AtomicU64::new(0);
+        // Three times as long as the silence that would stop it.
+        assert_eq!(run(async { while_it_comes(slowly(&came, 12, 1), &came, &QUICK).await }), Ok("whole"));
+    }
+
+    #[test]
+    fn a_download_that_stops_coming_is_given_up() {
+        let came = AtomicU64::new(0);
+        let stuck = async {
+            slowly(&came, 2, 1).await;
+            std::future::pending::<()>().await;
+        };
+        assert_eq!(run(async { while_it_comes(stuck, &came, &QUICK).await }), Err("the update stopped coming"));
+    }
+
+    #[test]
+    fn a_download_with_no_end_is_given_up() {
+        let came = AtomicU64::new(0);
+        assert_eq!(
+            run(async { while_it_comes(slowly(&came, 10_000, 200), &came, &QUICK).await }),
+            Err("the update is larger than any of ours")
+        );
+        let short = Limits { longest: Duration::from_millis(200), largest: u64::MAX, ..QUICK };
+        assert_eq!(run(async { while_it_comes(slowly(&came, 10_000, 1), &came, &short).await }), Err("the update took too long"));
+    }
+
+    #[test]
+    fn a_kept_update_is_used_again_only_if_it_is_the_same_one() {
+        let folder = std::env::temp_dir().join(format!("yozma-update-test-{}", std::process::id()));
+        let file = folder.join("update").join("package");
+        assert!(!is_kept(&file, |_| true), "nothing was kept yet");
+        keep(&file, b"0.5.5").unwrap();
+        assert!(is_kept(&file, |bytes| bytes == b"0.5.5"));
+        assert!(!file.with_extension("part").exists());
+
+        assert!(!is_kept(&file, |bytes| bytes == b"0.5.6"), "a newer one came out meanwhile");
+        assert!(!file.exists(), "and the old one does not take up the disk");
+
+        keep(&file, b"0.5.6").unwrap();
+        forget_kept(&file);
+        assert!(!file.exists());
+        forget_kept(&file);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_version_no_longer_wanted_waits_for_a_shorter_break() {
+        for hub_open in [false, true] {
+            assert!(quiet_before_install(true, hub_open) < quiet_before_install(false, hub_open));
+        }
+        assert!(quiet_before_install(true, false) >= TICK, "never while someone is typing");
+        assert!(quiet_before_install(true, true) > quiet_before_install(true, false), "a page someone reads is not closed at once");
+    }
 }

@@ -55,6 +55,8 @@
     !insertmacro YOZMA_AUDIO_TYPE_REMOVE "mp3"
     !insertmacro YOZMA_AUDIO_TYPE_REMOVE "m4a"
     !insertmacro YOZMA_AUDIO_TYPE_REMOVE "wav"
+    ; An update that was still waiting.
+    RMDir /r "$LOCALAPPDATA\Yozma\update"
     ${If} $DeleteAppDataCheckboxState = 1
       nsExec::Exec 'cmdkey /delete:"Yozma/refresh-token"'
       Pop $0

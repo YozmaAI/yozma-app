@@ -8,11 +8,12 @@ import { Select } from "./Select";
 import { MicDialog } from "./MicDialog";
 import { ShortcutDialog } from "./ShortcutDialog";
 import { TypingDialog, askLabel, useSystemAccess } from "./SystemAccess";
-import { type MicDevice, type SettingKey, type Settings, account, clearHistory, deleteVoices, micDevices, setVoiceDonation, updateCheck, updateInstall } from "./api";
+import { type MicDevice, type SettingKey, type Settings, account, clearHistory, deleteVoices, micDevices, setVoiceDonation, updateInstall } from "./api";
 import { VOICE_CONSENT_VERSION } from "../../../packages/shared/src/plans";
 import { LOCALES, LOCALE_NAMES, type MessageKey, useT } from "./i18n";
 import { writingSample } from "./setup-flow";
 import { IS_LINUX, IS_MAC, shortcutLabel } from "./shortcut";
+import { useUpdate } from "./use-update";
 
 export type Section = "general" | "speech" | "style" | "system" | "account" | "billing" | "privacy";
 
@@ -613,18 +614,10 @@ interface SettingsSheetProps extends Shared {
 export function SettingsSheet({ section, onSection, current, onChoose, onClose }: SettingsSheetProps) {
   const t = useT();
   const [version, setVersion] = useState("");
-  const [update, setUpdate] = useState<"idle" | "checking" | "latest" | "found">("idle");
+  const { step, percent, look } = useUpdate();
   const shared = { current, onChoose };
 
-  const pressUpdate = async () => {
-    if (update === "found") return void updateInstall();
-    setUpdate("checking");
-    try {
-      setUpdate((await updateCheck()) ? "found" : "latest");
-    } catch {
-      setUpdate("idle");
-    }
-  };
+  const updateHint = t(step === "found" ? "update.install" : step === "latest" ? "update.latest" : step === "failed" ? "notice.updateFailed" : "update.check");
 
   useEffect(() => {
     getVersion()
@@ -662,16 +655,16 @@ export function SettingsSheet({ section, onSection, current, onChoose, onClose }
           {item("billing", "settings.billing", <CreditCard size={15} strokeWidth={1.6} />)}
           {item("privacy", "settings.privacy", <ShieldCheck size={15} strokeWidth={1.6} />)}
           <span className="sheet-version">
-            <span>Yozma {version && `v${version}`}</span>
+            <span>{percent !== null ? t("notice.updateLoading", { percent }) : <>Yozma {version && `v${version}`}</>}</span>
             <button
               type="button"
-              className={update === "checking" ? "turning" : undefined}
-              aria-label={t(update === "found" ? "update.install" : update === "latest" ? "update.latest" : "update.check")}
-              title={t(update === "found" ? "update.install" : update === "latest" ? "update.latest" : "update.check")}
-              disabled={update === "checking"}
-              onClick={() => void pressUpdate()}
+              className={step === "working" ? "turning" : undefined}
+              aria-label={updateHint}
+              title={updateHint}
+              disabled={step === "working"}
+              onClick={() => void (step === "found" ? updateInstall() : look())}
             >
-              {update === "latest" ? <Check size={13} strokeWidth={1.8} /> : <RefreshCw size={13} strokeWidth={1.8} />}
+              {step === "latest" ? <Check size={13} strokeWidth={1.8} /> : <RefreshCw size={13} strokeWidth={1.8} />}
             </button>
           </span>
         </nav>
