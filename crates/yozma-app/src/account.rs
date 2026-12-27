@@ -69,6 +69,13 @@ pub fn text_key(choice: CredentialChoice) -> Option<TextKey> {
             if let Some(key) = credential.read().as_deref().and_then(TextKey::from_encoded) {
                 return Some(key);
             }
+            // The old history is sealed with the key that was not given. A new one written over it would
+            // lose all of it, so this run keeps no text and the next start asks again.
+            #[cfg(not(windows))]
+            if credential.refused() {
+                log::error!("the history's key was not given, so no text will be kept this time");
+                return None;
+            }
             let key = TextKey::generate();
             match credential.write(&key.encoded()) {
                 Ok(()) => Some(key),

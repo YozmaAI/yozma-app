@@ -235,12 +235,18 @@ pub fn install(handle: &AppHandle) -> Result<(), String> {
     log::info!("installing update {}", ready.update.version);
     yozma_win::clipboard::wait_for_pending_restore();
     handle.state::<App>().store().flush();
-    ready.update.install(bytes).map_err(|error| error.to_string())?;
+    // To the keychain the next version is another program, and it would ask for the person's password.
+    #[cfg(target_os = "macos")]
+    yozma_win::credentials::hand_over();
+    let installed = ready.update.install(bytes).map_err(|error| error.to_string());
     // The Windows installer starts the new version by itself, and this is not reached there.
-    if yozma_win::system::open_again_after_quit(false) {
+    if installed.is_ok() && yozma_win::system::open_again_after_quit(false) {
         handle.exit(0);
+        return Ok(());
     }
-    Ok(())
+    #[cfg(target_os = "macos")]
+    yozma_win::credentials::take_back();
+    installed
 }
 
 /// A Linux package is installed by the system, which asks for the password: never unasked.

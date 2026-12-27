@@ -5,6 +5,8 @@ pub mod access;
 pub mod alphabet;
 pub mod gesture;
 pub mod insert;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+mod remembered;
 #[cfg(any(windows, target_os = "linux"))]
 mod tones;
 

@@ -166,6 +166,18 @@ jobs:
           codesign -d --entitlements - --xml target/release/bundle/macos/Yozma.app > entitlements.xml
           grep -q com.apple.security.device.audio-input entitlements.xml
           codesign -dv target/release/bundle/macos/Yozma.app
+      # To macOS every build is another program: the person must not be asked for the last one's secrets.
+      - name: One build's secrets in the hands of the next
+        run: |
+          cargo build -p yozma-win --example keychain_probe
+          bash apps/desktop/e2e/mac-keychain.sh target/debug/examples/keychain_probe "$RUNNER_TEMP/keychain-seen"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: keychain-seen
+          path: ${{ runner.temp }}/keychain-seen
+          if-no-files-found: ignore
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: yozma-plus-mac
