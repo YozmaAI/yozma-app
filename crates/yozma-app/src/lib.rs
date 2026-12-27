@@ -4,14 +4,16 @@
 mod account;
 mod calendar;
 mod calls;
-mod crash;
 mod deeplink;
 mod desktop;
+mod faults;
 pub mod find;
+pub mod flags;
 mod learn;
 mod logger;
 mod meetings;
 mod setup;
+mod support;
 pub mod talks;
 mod uses;
 #[cfg(feature = "local-stt")]
@@ -35,7 +37,7 @@ use yozma_core::ports::{AudioSource, Notice, PlanLimits, Rewriter, SessionStore,
 use yozma_core::settings::BarPosition;
 use yozma_core::transforms::digit_mask;
 
-pub use account::{CloudLink, CredentialChoice, OPEN_HUB_LINK, text_key};
+pub use account::{CloudLink, CredentialChoice, OPEN_HUB_LINK, page_in_link, text_key};
 pub use calendar::{CalendarNews, CalendarProblem, CalendarRow, CalendarState, Calendars, REMIND_SETTING};
 pub use calls::CallNews;
 pub use deeplink::forward_deep_link;
@@ -45,8 +47,8 @@ pub use setup::MicTest;
 pub use yozma_audio::{MicPermission, input_device_names, mic_permission};
 pub use yozma_cloud::history::{HistorySync, HistorySyncError, TurnedOn};
 pub use yozma_cloud::{
-    Account, CloudError, ErrorKind, LoginCheck, LoginProblem, News, NewsAction, NewsButton, NewsEvent, NewsKind, NewsLook, NewsOption,
-    Provider, Referral,
+    Account, CloudError, ErrorKind, FaultKind, LoginCheck, LoginProblem, News, NewsAction, NewsButton, NewsEvent, NewsKind, NewsLook,
+    NewsOption, Provider, Referral, SupportMessage, SupportPicture, SupportSide,
 };
 pub use yozma_core::ports::BarAction;
 use yozma_store::Store;
@@ -436,6 +438,9 @@ pub struct App {
     word_learned: learn::LearnedListener,
     wants_plans: Arc<AtomicBool>,
     first_try: Arc<AtomicBool>,
+    flags: Arc<flags::Flags>,
+    faults: faults::Faults,
+    data_dir: PathBuf,
     _hook: KeyboardHook,
     _runtime: tokio::runtime::Runtime,
     _instance: SingleInstance,
@@ -446,7 +451,7 @@ impl App {
         let instance = SingleInstance::acquire("Local\\YozmaDictation").ok_or(StartError::AlreadyRunning)?;
         std::fs::create_dir_all(&config.data_dir).map_err(StartError::Io)?;
         logger::install(&config.data_dir);
-        crash::install(&config.data_dir);
+        let faults = faults::Faults::start(&config.data_dir);
         let store = Store::open(&config.data_dir.join("yozma.db"), account::text_key(config.credentials)).map_err(StartError::Store)?;
 
         let (sender, events) = mpsc::channel();
@@ -496,7 +501,6 @@ impl App {
         *mic_choice.lock().unwrap() = store.hub_setting("mic_device").ok().flatten().unwrap_or_default();
 
         let runtime = network_runtime();
-        crash::send_waiting(&config.data_dir, runtime.handle());
         let limits = Arc::new(PlanLimits::default());
         let device = device_speech();
         let speech = speech_providers(&config, &limits, device.clone(), runtime.handle());
@@ -516,6 +520,12 @@ impl App {
         };
         let cloud =
             speech.backend.map(|(cloud, tokens)| CloudLink::start(cloud, tokens, store.clone(), runtime.handle().clone(), on_pulled));
+        let flags = Arc::new(flags::Flags::kept(&store));
+        if let Some(link) = &cloud {
+            let (flags, store) = (flags.clone(), store.clone());
+            link.on_account(move |account| flags.set(&store, &account.flags));
+            link.report_faults(&faults);
+        }
         let audio: Box<dyn AudioSource> = match config.audio {
             AudioChoice::Mic => {
                 let mic = MicSource::new(mic_choice.clone());
@@ -548,7 +558,7 @@ impl App {
                 hook.control(),
                 open_hub.clone(),
                 wants_plans.clone(),
-                learn::Learner::new(store.clone(), sender.clone(), donor.clone(), word_learned.clone()),
+                learn::Learner::new(store.clone(), sender.clone(), donor.clone(), word_learned.clone(), flags.clone()),
                 first_try.clone(),
             )),
             bar: Box::new(mic_test.metered(bar)),
@@ -580,6 +590,9 @@ impl App {
             word_learned,
             wants_plans,
             first_try,
+            flags,
+            faults,
+            data_dir: config.data_dir,
             _hook: hook,
             _runtime: runtime,
             _instance: instance,
@@ -882,6 +895,21 @@ impl App {
     }
 
     /// The bar says this once it has nothing else to show.
+    /// What the backend switched off for this account.
+    pub fn flags(&self) -> &flags::Flags {
+        &self.flags
+    }
+
+    /// Something failed that we should hear of. `place` is where in the code, never what was said.
+    pub fn note_fault(&self, kind: FaultKind, place: &str) {
+        self.faults.note(kind, place);
+    }
+
+    /// What can go with a message to us, for the person to read first.
+    pub fn support_details(&self) -> String {
+        support::details(&self.data_dir, self.store.settings().locale.as_str())
+    }
+
     pub fn announce(&self, notice: Notice) {
         let _ = self.sender.send(EngineEvent::Announce(notice));
     }

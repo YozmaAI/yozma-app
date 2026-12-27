@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use tauri::State;
 use yozma_app::App;
 
-const PAGES: [&str; 11] =
-    ["dictation", "insights", "dictionary", "snippets", "notes", "files", "kotib", "transforms", "settings", "plans", "invite"];
+const PAGES: [&str; 12] =
+    ["dictation", "insights", "dictionary", "snippets", "notes", "files", "kotib", "transforms", "settings", "plans", "invite", "help"];
 const SETUP: [&str; 17] = [
     "sign_in",
     "source",
@@ -27,6 +27,15 @@ const SETUP: [&str; 17] = [
     "invite",
     "done",
 ];
+
+/// How long a start took, roughly: enough to tell whether a new version made it worse.
+pub fn start_of(took: std::time::Duration) -> &'static str {
+    match took.as_millis() {
+        ..1_500 => "start.fast",
+        1_500..4_000 => "start.ok",
+        _ => "start.slow",
+    }
+}
 
 /// The setup's steps seen since Yozma started: going back and forth counts a step once.
 #[derive(Default)]

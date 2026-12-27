@@ -9,6 +9,7 @@ mod bar_card;
 mod call_card;
 mod gift;
 mod guide_card;
+mod help;
 mod hub_window;
 mod news;
 mod popup;
@@ -29,11 +30,11 @@ use yozma_app::{
     Account, App, AppConfig, AudioChoice, CalendarNews, CalendarProblem, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError,
     FileInput, FileProgress, FileReadError, FoundIn, HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingFound, MeetingNews,
     MeetingRow, MeetingTurn, MicPermission, OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError, SttChoice,
-    TITLE_SETTING, TurnedOn, find, forward_deep_link, mic_permission, opened_files,
+    TITLE_SETTING, TurnedOn, find, forward_deep_link, mic_permission, opened_files, page_in_link,
 };
 use yozma_core::Locale;
 use yozma_core::library::NoteMeta;
-use yozma_core::ports::{Notice, SessionStore};
+use yozma_core::ports::SessionStore;
 use yozma_core::settings::{Cleanup, Retention};
 use yozma_core::transforms::Transform;
 use yozma_store::reminders::{Reminder, Reminders, reminder_line};
@@ -393,6 +394,11 @@ fn cloud<'a>(app: &'a State<'_, App>) -> Result<&'a CloudLink, String> {
 #[derive(Default)]
 struct FileJob(std::sync::Mutex<Option<Arc<AtomicBool>>>);
 
+/// A file is being turned into text.
+pub(crate) fn is_transcribing(handle: &AppHandle) -> bool {
+    handle.state::<FileJob>().0.lock().unwrap().is_some()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FileDoneDto {
@@ -632,7 +638,7 @@ fn open_kotib(handle: &AppHandle, open: bool) {
 fn watch_for_meetings(handle: &AppHandle, core: &App) {
     let for_card = handle.clone();
     core.meetings().watch_calls(move |news| {
-        if kotib_shown(&for_card) {
+        if kotib_shown(&for_card) && for_card.state::<App>().flags().allows(yozma_app::flags::KOTIB_CALLS) {
             call_card::tell(&for_card, news);
         }
     });
@@ -1147,8 +1153,11 @@ fn take_plans_request(app: State<'_, App>) -> bool {
 }
 
 #[tauri::command]
-async fn account(app: State<'_, App>) -> Result<AccountDto, String> {
-    Ok(cloud(&app)?.account().await.map_err(describe)?.into())
+async fn account(app: State<'_, App>, updates: State<'_, Updates>) -> Result<AccountDto, String> {
+    let mut account: AccountDto = cloud(&app)?.account().await.map_err(describe)?.into();
+    // It is replaced by itself. The person hears of it only when that does not work.
+    account.update_required &= updates.needs_the_person();
+    Ok(account)
 }
 
 /// `invalid` when the code cannot be used, so the Hub can tell that apart from having no internet.
@@ -1938,7 +1947,7 @@ async fn record_survey(app: State<'_, App>, source: Option<String>, uses: Vec<St
 
 #[tauri::command]
 fn update_ready(updates: State<'_, Updates>) -> Option<String> {
-    updates.ready_version()
+    updates.ready_version().filter(|_| updates.needs_the_person())
 }
 
 /// How much of an update under way has come, in percent. Each new number is also told as an event.
@@ -1997,14 +2006,13 @@ fn start_with_windows_once(core: &App) {
     }
 }
 
-/// Someone who already uses Yozma hears that it changed. A new copy has nothing to compare with.
-fn say_if_updated(core: &App) {
+/// Counted, and said to nobody: what is new is on the site, and in the Hub's settings.
+fn count_if_updated(core: &App) {
     let store = core.store();
     let last = store.hub_setting("last_version").ok().flatten();
     let _ = store.set_setting("last_version", yozma_app::APP_VERSION);
     let used_before = last.is_some() || store.hub_setting("onboarded").ok().flatten().is_some();
     if this_copy_is_installed() && used_before && last.as_deref() != Some(yozma_app::APP_VERSION) {
-        core.announce(Notice::Updated);
         store.count_use("update.installed");
     }
 }
@@ -2173,7 +2181,11 @@ fn dev_sign_in() -> Option<String> {
     if cfg!(debug_assertions) { std::env::var("YOZMA_SIGN_IN").ok().filter(|name| !name.is_empty()) } else { None }
 }
 
+/// When this process began, to tell how long a start takes.
+static BORN: OnceLock<std::time::Instant> = OnceLock::new();
+
 fn main() {
+    let _ = BORN.set(std::time::Instant::now());
     #[cfg(target_os = "linux")]
     yozma_win::system::prepare_display();
     // The browser hands `yozma://` to a new process, but the running app is the one that asked.
@@ -2225,6 +2237,7 @@ fn main() {
         .manage(core)
         .manage(Updates::default())
         .manage(FileJob::default())
+        .manage(help::Help::default())
         .manage(OpenedFile(std::sync::Mutex::new(opened)))
         .manage(ReminderShown::default())
         .manage(MeetingToOpen::default())
@@ -2276,6 +2289,13 @@ fn main() {
             update_check,
             update_progress,
             update_install,
+            help::help_state,
+            help::help_details,
+            help::help_messages,
+            help::help_seen,
+            help::help_write,
+            help::help_picture,
+            help::page_failed,
             recent_sessions,
             latency,
             stats,
@@ -2395,8 +2415,11 @@ fn main() {
             build_tray(app, tray)?;
             let core = app.state::<App>();
             start_with_windows_once(&core);
-            say_if_updated(&core);
+            count_if_updated(&core);
             core.store().count_use("open");
+            let took = BORN.get().map(std::time::Instant::elapsed).unwrap_or_default();
+            log::info!("ready to dictate after {} ms", took.as_millis());
+            core.store().count_use(uses::start_of(took));
             updates::start(app.handle().clone(), this_copy_is_installed());
             let for_bar = app.handle().clone();
             core.on_open_hub(move || {
@@ -2445,6 +2468,7 @@ fn main() {
                         log::error!("could not keep whether Kotib is open: {error}");
                     }
                     open_kotib(&for_gate, account.kotib_open);
+                    help::tell(&for_gate, account);
                     gift::tell(&for_gate, account);
                     news::tell(&for_gate, account);
                     updates::tell(&for_gate, account);
@@ -2477,6 +2501,9 @@ fn main() {
                     let for_main = handle.clone();
                     let _ = handle.run_on_main_thread(move || open_hub(&for_main));
                 });
+                // A page a link on the site, in a letter or in Telegram leads to.
+                let handle = app.handle().clone();
+                link.on_page_asked(move |page| popup::go_to(&handle, page));
                 // A file opened with Yozma while it was already running.
                 let handle = app.handle().clone();
                 link.on_file_opened(move |path| {
@@ -2502,7 +2529,12 @@ fn main() {
                 }
             }
             let file_waiting = app.state::<OpenedFile>().0.lock().unwrap().is_some();
-            if needs_login || needs_setup || file_waiting || std::env::args().any(|arg| arg == "--hub" || arg.starts_with("yozma://")) {
+            // An update puts Yozma back as it was, whatever the version before had been started with.
+            let wanted = updates::came_back(core.store())
+                .unwrap_or_else(|| std::env::args().any(|arg| arg == "--hub" || arg.starts_with("yozma://")));
+            if let Some(page) = std::env::args().skip(1).find_map(|arg| page_in_link(&arg).map(str::to_string)) {
+                popup::go_to(app.handle(), page);
+            } else if needs_login || needs_setup || file_waiting || wanted {
                 open_hub(app.handle());
             }
             Ok(())

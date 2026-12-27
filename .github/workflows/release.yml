@@ -115,15 +115,12 @@ jobs:
           rm apps/desktop/src-tauri/tauri.conf.json.bak
           grep -n '"version"' apps/desktop/src-tauri/tauri.conf.json
       # No key here: the update signature is made by the sign job, from the finished installer.
-      # The crash-report address is a public value (it ships inside the app), kept as a repository variable.
       - name: Build the installer
         working-directory: apps/desktop
         shell: bash
         env:
           YOZMA_VERSION: ${{ needs.version.outputs.desktop }}
-          YOZMA_SENTRY_DSN: ${{ vars.YOZMA_SENTRY_DSN }}
         run: |
-          [ -n "$YOZMA_SENTRY_DSN" ] || unset YOZMA_SENTRY_DSN
           pnpm exec tauri build --features local-stt --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: No dev data in the build
         shell: bash
@@ -185,9 +182,7 @@ jobs:
         working-directory: apps/desktop
         env:
           YOZMA_VERSION: ${{ needs.version.outputs.desktop }}
-          YOZMA_SENTRY_DSN: ${{ vars.YOZMA_SENTRY_DSN }}
         run: |
-          [ -n "$YOZMA_SENTRY_DSN" ] || unset YOZMA_SENTRY_DSN
           pnpm exec tauri build --features local-stt --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: No dev data in the build
         run: |
@@ -265,9 +260,7 @@ jobs:
         shell: bash
         env:
           YOZMA_VERSION: ${{ needs.version.outputs.desktop }}
-          YOZMA_SENTRY_DSN: ${{ vars.YOZMA_SENTRY_DSN }}
         run: |
-          [ -n "$YOZMA_SENTRY_DSN" ] || unset YOZMA_SENTRY_DSN
           pnpm exec tauri build --features local-stt --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: No dev data in the build
         run: |

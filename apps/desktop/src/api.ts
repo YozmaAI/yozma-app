@@ -322,6 +322,32 @@ export const transformsReset = () => invoke<void>("transforms_reset");
 export const updateReady = () => invoke<string | null>("update_ready");
 export const updateInstall = () => invoke<void>("update_install");
 export const updateCheck = () => invoke<string | null>("update_check");
+export interface HelpMessage {
+  id: string;
+  from: "person" | "owner";
+  text: string;
+  picture: boolean;
+  at: number;
+}
+export interface HelpPicture {
+  kind: string;
+  base64: string;
+}
+export type HelpProblem = "offline" | "too_many" | "too_large" | "signed_out" | "failed";
+/** Told when the number of unseen answers changed. */
+export const HELP_CHANGED = "support-changed";
+export const helpState = () => invoke<{ open: boolean; unread: number }>("help_state");
+export const helpDetails = () => invoke<string>("help_details");
+export const helpMessages = () => invoke<HelpMessage[]>("help_messages");
+export const helpSeen = () => invoke<void>("help_seen");
+export const helpWrite = (text: string, details: boolean, picture: HelpPicture | null) => invoke<void>("help_write", { text, details, picture });
+/** A `data:` address. */
+export const helpPicture = (id: string) => invoke<string>("help_picture", { id });
+/** Only a place in our own script: never the message, which can quote what was said. */
+export const pageFailed = (place: string) => invoke<void>("page_failed", { place });
+/** Told to a Hub that has the focus already when a page is asked for. */
+export const PAGE_ASKED = "page-asked";
+
 /** How much of an update under way has come, in percent. `UPDATE_PROGRESS` tells each new number. */
 export const updateProgress = () => invoke<number | null>("update_progress");
 export const UPDATE_PROGRESS = "update-progress";

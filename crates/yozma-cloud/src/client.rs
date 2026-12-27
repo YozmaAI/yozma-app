@@ -239,6 +239,12 @@ pub struct Account {
     /// News or a question from the owner, to be shown once. What this copy cannot read is not there.
     #[serde(default, deserialize_with = "crate::news::readable")]
     pub news: Option<News>,
+    /// Parts of Yozma switched on or off for this account. What is not named is on.
+    #[serde(default)]
+    pub flags: std::collections::BTreeMap<String, bool>,
+    /// Answers from us this account has not seen yet.
+    #[serde(default)]
+    pub support: crate::support::SupportState,
     /// A short note from the owner, already in the person's language.
     #[serde(default)]
     pub announcement: Option<Announcement>,

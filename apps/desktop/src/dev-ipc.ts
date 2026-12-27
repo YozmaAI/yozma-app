@@ -28,9 +28,18 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { devNews } from "./dev-news";
 import { withMerged, withName } from "./meetings";
-import type { Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, SystemAccess, Transform } from "./api";
+import type { HelpMessage, Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, SystemAccess, Transform } from "./api";
 
 const query = new URLSearchParams(location.search);
+/** `?help=talk` begins with a conversation, `offline` and `fails` with what can go wrong. */
+let helpRead = false;
+const helpTalk: HelpMessage[] =
+  query.get("help") === "talk"
+    ? [
+        { id: "1", from: "person", text: "Yozma oynasi har safar kiçkina oçilyapti. Ekranim katta, matnlar körinmayapti.", picture: true, at: Date.now() - 26 * 3_600_000 },
+        { id: "2", from: "owner", text: "Rahmat, topdik. Yangi versiyada oyna ekranga moslab oçiladi. Yangilaniş özi keladi, heç narsa qilişingiz şart emas.", picture: false, at: Date.now() - 3 * 3_600_000 },
+      ]
+    : [];
 const now = Date.now();
 
 if (query.has("invite")) localStorage.removeItem("yozma.invite-shown");
@@ -586,6 +595,23 @@ mockIPC((command, args) => {
       return query.has("meeting") ? Number(query.get("meeting")) : null;
     case "take_page_request":
       return query.get("wanted");
+    case "help_state":
+      return { open: !query.has("nohelp"), unread: helpTalk.some((one) => one.from === "owner") && !helpRead ? 1 : 0 };
+    case "help_messages":
+      if (query.get("help") === "offline") throw "offline";
+      return [...helpTalk];
+    case "help_seen":
+      helpRead = true;
+      return undefined;
+    case "help_details":
+      return "Yozma 0.6.0\nWindows 11 25H2 (26200)\nuz-Latn\n1798382914431 WARN yozma_cloud::usage: could not send usage: Offline";
+    case "help_write":
+      if (query.get("help") === "fails") throw "failed";
+      helpTalk.push({ id: String(helpTalk.length + 1), from: "person", text: (args as { text: string }).text, picture: Boolean((args as { picture: unknown }).picture), at: Date.now() });
+      return undefined;
+    case "help_picture":
+      return "/art/setup-side.webp";
+    case "page_failed":
     case "used":
     case "news_shown":
     case "news_answer":

@@ -57,6 +57,14 @@ pub fn onboarding_step(
 const HISTORY_KEY_TARGET: &str = "Yozma/history-key";
 /// What a second start of the program says to the first: show yourself.
 pub const OPEN_HUB_LINK: &str = "yozma://hub";
+const OPEN_PAGE_LINK: &str = "yozma://open/";
+
+/// The page a link from a site or a message asks for. It only names one: which there are, and who may
+/// see them, is decided where they are opened. Browsers add a slash at the end.
+pub fn page_in_link(link: &str) -> Option<&str> {
+    let page = link.strip_prefix(OPEN_PAGE_LINK)?.trim_end_matches('/');
+    ((1..=24).contains(&page.len()) && page.bytes().all(|byte| byte.is_ascii_lowercase())).then_some(page)
+}
 
 /// The key the history is sealed with. `None` only if Windows will not keep it, and then the app
 /// writes no text down rather than leave it readable or lose it at the next start.
@@ -194,6 +202,7 @@ async fn learn_the_tier(cloud: Arc<Cloud>) {
 type Listener = Box<dyn Fn() + Send + Sync>;
 /// Told the path of an audio file the system asked Yozma to open, from a second process.
 type FileListener = Box<dyn Fn(std::path::PathBuf) + Send + Sync>;
+type PageListener = Box<dyn Fn(String) + Send + Sync>;
 
 /// Everything about being signed in. Only exists when dictation goes through the backend.
 pub struct CloudLink {
@@ -204,6 +213,7 @@ pub struct CloudLink {
     login_problem: Arc<Mutex<Option<&'static str>>>,
     on_login_finished: Arc<Mutex<Option<Listener>>>,
     on_file_opened: Arc<Mutex<Option<FileListener>>>,
+    on_page_asked: Arc<Mutex<Option<PageListener>>>,
     /// The words, snippets, notes and settings that follow the account.
     library: LibrarySync,
     /// The dictation history on the account's other devices, sealed there. Plus and Pro.
@@ -236,6 +246,7 @@ impl CloudLink {
             login_problem: Arc::new(Mutex::new(None)),
             on_login_finished: Arc::new(Mutex::new(None)),
             on_file_opened: Arc::new(Mutex::new(None)),
+            on_page_asked: Arc::new(Mutex::new(None)),
             library,
             history,
             activity: Arc::default(),
@@ -246,6 +257,7 @@ impl CloudLink {
         runtime.spawn(learn_the_tier(link.cloud.clone()));
         runtime.spawn(read_the_account_forever(link.cloud.clone()));
 
+        let pages = link.on_page_asked.clone();
         let (cloud, problem, listener, library, files, activity) = (
             link.cloud.clone(),
             link.login_problem.clone(),
@@ -257,6 +269,7 @@ impl CloudLink {
         listen_for_links(&runtime, move |deep_link| {
             let (cloud, problem, listener, library, files, activity) =
                 (cloud.clone(), problem.clone(), listener.clone(), library.clone(), files.clone(), activity.clone());
+            let pages = pages.clone();
             async move {
                 // "Open with → Yozma" while Yozma runs. Never a link: no link starts like this.
                 if deep_link.starts_with(yozma_files::opened::MESSAGE_PREFIX) {
@@ -274,6 +287,12 @@ impl CloudLink {
                 if deep_link == OPEN_HUB_LINK {
                     if let Some(listener) = listener.lock().unwrap().as_ref() {
                         listener();
+                    }
+                    return;
+                }
+                if let Some(page) = page_in_link(&deep_link) {
+                    if let Some(on_page) = pages.lock().unwrap().as_ref() {
+                        on_page(page.to_string());
                     }
                     return;
                 }
@@ -321,6 +340,45 @@ impl CloudLink {
     /// Called with each audio file another Yozma process was started to open ("Open with").
     pub fn on_file_opened(&self, listener: impl Fn(std::path::PathBuf) + Send + Sync + 'static) {
         *self.on_file_opened.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    /// Called with the page a `yozma://open/...` link names, and with nothing for the Hub itself.
+    pub fn on_page_asked(&self, listener: impl Fn(String) + Send + Sync + 'static) {
+        *self.on_page_asked.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    pub(crate) fn report_faults(&self, faults: &crate::faults::Faults) {
+        let store = self.store.clone();
+        let may_tell = move || store.hub_setting(yozma_store::USAGE_COUNTS_SETTING).ok().flatten().as_deref() != Some("off");
+        self.runtime.spawn(faults.clone().report_forever(self.cloud.clone(), may_tell));
+    }
+
+    pub async fn support(&self) -> Result<Vec<yozma_cloud::SupportMessage>, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.support().await }).await.expect("the help request panicked")
+    }
+
+    pub async fn write_to_support(
+        &self,
+        text: String,
+        details: Option<String>,
+        picture: Option<yozma_cloud::SupportPicture>,
+    ) -> Result<(), yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime
+            .spawn(async move { cloud.write_to_support(&text, details.as_deref(), picture.as_ref()).await })
+            .await
+            .expect("the help request panicked")
+    }
+
+    pub async fn support_seen(&self) -> Result<(), yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.support_seen().await }).await.expect("the help request panicked")
+    }
+
+    pub async fn support_picture(&self, id: String) -> Result<String, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.support_picture(&id).await }).await.expect("the picture request panicked")
     }
 
     /// Opens the default browser on the provider's sign-in page.

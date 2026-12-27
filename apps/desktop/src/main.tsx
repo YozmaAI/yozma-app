@@ -12,7 +12,12 @@ import "./kotib-intro.css";
 import "./popup.css";
 import "./gift.css";
 import "./news.css";
+import "./help.css";
+import { Whole } from "./Whole";
+import { watchForFaults } from "./faults";
 import { IS_LINUX, IS_MAC } from "./shortcut";
+
+watchForFaults();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("The page has no root element");
@@ -39,4 +44,4 @@ if (page) {
 const popup = shows("yozmaGift", "gift") ? <GiftWindow /> : shows("yozmaNews", "news") ? <NewsWindow /> : null;
 if (popup) document.documentElement.dataset.window = "popup";
 
-createRoot(root).render(<StrictMode>{popup ?? page ?? <App />}</StrictMode>);
+createRoot(root).render(<StrictMode>{popup ?? page ?? <Whole><App /></Whole>}</StrictMode>);

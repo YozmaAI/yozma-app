@@ -226,8 +226,8 @@ pub enum Notice {
     TransformFailed,
     /// A new version has been downloaded and waits to be installed.
     UpdateReady,
-    /// This is the first start of a new version.
-    Updated,
+    /// Someone from Yozma answered what the person wrote on the help page.
+    Answered,
     /// Enough words have been said for the voice profile in the Hub. Said once, ever.
     VoiceReady,
     /// A fix the person made taught the dictionary these words.

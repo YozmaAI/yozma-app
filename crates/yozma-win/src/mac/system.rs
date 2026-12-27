@@ -70,6 +70,45 @@ pub fn forget_older_build() {
     log::info!("typing: an older build's answer taken away: {}", done.is_ok_and(|output| output.status.success()));
 }
 
+/// "macOS 26.1", for a message to us.
+pub fn name_and_version() -> String {
+    let told = Command::new("/usr/bin/sw_vers").arg("-productVersion").output();
+    let version = told.map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string()).unwrap_or_default();
+    format!("macOS {version} {}", std::env::consts::ARCH)
+}
+
+/// Whether an update can be put in this app's place without macOS asking for an administrator: the app
+/// and the folder it lies in are this person's to write to, and it is not run from the disk image.
+pub fn may_replace_itself() -> bool {
+    unsafe extern "C" {
+        fn access(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    const WRITE: std::ffi::c_int = 2;
+    let writable = |path: &Path| {
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: a string that ends in a zero, only read.
+        std::ffi::CString::new(path.as_os_str().as_bytes()).is_ok_and(|path| unsafe { access(path.as_ptr(), WRITE) } == 0)
+    };
+    let Some(bundle) = std::env::current_exe().ok().and_then(|exe| exe.ancestors().nth(3).map(Path::to_path_buf)) else { return false };
+    !is_misplaced() && keeps_its_permissions(&bundle) && writable(&bundle) && bundle.parent().is_some_and(writable)
+}
+
+/// macOS remembers a permission for the certificate a program is signed with. Without one it remembers
+/// this very build: the next version would type nothing until the person gives it anew, and that must
+/// not happen behind their back.
+fn keeps_its_permissions(bundle: &Path) -> bool {
+    static KEEPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *KEEPS.get_or_init(|| {
+        let told = Command::new("/usr/bin/codesign").args(["-d", "-r-"]).arg(bundle).output();
+        told.is_ok_and(|output| names_a_certificate(&String::from_utf8_lossy(&output.stdout)))
+    })
+}
+
+/// `designated => identifier "app.yozma.desktop" and certificate leaf = H"..."`, or a `cdhash` alone.
+fn names_a_certificate(requirement: &str) -> bool {
+    requirement.contains("certificate ") || requirement.contains("anchor ")
+}
+
 /// Opens this app again once it has quit, which the caller does next, with its window or quietly. macOS may tell a running app of a
 /// new permission late; one just opened always knows. Through `open`, so that macOS sees Yozma itself
 /// asking and not a shell. False when this is no app bundle.

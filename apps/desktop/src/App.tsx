@@ -1,4 +1,4 @@
-import { BarChart3, BookOpen, CircleUser, Download, FileAudio, Gift, Mic, Moon, NotebookText, NotebookPen, PanelLeft, Scissors, Settings as SettingsIcon, Sun, Wand2 } from "lucide-react";
+import { BarChart3, BookOpen, CircleHelp, CircleUser, Download, FileAudio, Gift, Mic, Moon, NotebookText, NotebookPen, PanelLeft, Scissors, Settings as SettingsIcon, Sun, Wand2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Art } from "./Art";
 import { DictationPage, FirstUseSheet } from "./DictationPage";
@@ -15,11 +15,12 @@ import { SnippetsPage } from "./SnippetsPage";
 import { TransformsPage } from "./TransformsPage";
 import { NoticeCard, PlansDialog } from "./AccountPanel";
 import { WindowButtons } from "./WindowButtons";
+import { HelpDialog } from "./HelpDialog";
 import { InviteDialog } from "./InviteDialog";
 import { factsFrom, inviteMayOpen, rememberBegun, rememberSetup, setupAt, setupBegun, showsSetup } from "./later";
 import { ensureInviteSnippet, inviteDue, lastInviteShown, loadReferral, rememberInviteShown } from "./invite";
 import { LEGAL_VERSION } from "../../../packages/shared/src/plans";
-import { MEETINGS_CHANGED, type Referral, type SettingKey, type Settings, finishSetup, meetingState, recentSessions, recordConsent, setSetting, settings, takeOpenedMeeting, takePageRequest, takePlansRequest, takeRemindedNote, updateInstall, updateReady, used } from "./api";
+import { HELP_CHANGED, MEETINGS_CHANGED, PAGE_ASKED, type Referral, type SettingKey, type Settings, finishSetup, helpState, meetingState, recentSessions, recordConsent, setSetting, settings, takeOpenedMeeting, takePageRequest, takePlansRequest, takeRemindedNote, updateInstall, updateReady, used } from "./api";
 import { applyTheme } from "./theme";
 import { LocaleContext, type MessageKey, translator } from "./i18n";
 import { useLibraryChanges } from "./library-events";
@@ -91,6 +92,11 @@ export function App() {
   const [plansOpen, setPlansOpen] = useState(false);
   const [invite, setInvite] = useState<Referral | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [help, setHelp] = useState({ open: false, unread: 0 });
+  const [helpOpen, setHelpOpen] = useState(false);
+  const lookAtHelp = useCallback(() => void helpState().then(setHelp, () => {}), []);
+  useEffect(lookAtHelp, [lookAtHelp]);
+  useAppEvent(HELP_CHANGED, lookAtHelp);
   // A voice message opened with Yozma or dropped on the window, for the Files page to take.
   const [incoming, setIncoming] = useState<IncomingFile | null>(null);
 
@@ -183,20 +189,26 @@ export function App() {
   }, []);
 
   // A button of the gift or the news brings the Hub, or opens it, on a page.
-  useEffect(() => {
-    const look = () =>
+  const takePage = useCallback(
+    () =>
       void takePageRequest().then((name) => {
         const place = name === null ? null : placeOf(name);
         if (!place) return;
         setSheet("sheet" in place ? place.sheet : null);
         if ("page" in place) setPage(place.page);
-        else if ("dialog" in place && place.dialog === "plans") setPlansOpen(true);
-        else if ("dialog" in place) openInvite();
-      }, () => {});
-    look();
-    window.addEventListener("focus", look);
-    return () => window.removeEventListener("focus", look);
-  }, [openInvite]);
+        else if (!("dialog" in place)) return;
+        else if (place.dialog === "plans") setPlansOpen(true);
+        else if (place.dialog === "help") setHelpOpen(true);
+        else openInvite();
+      }, () => {}),
+    [openInvite],
+  );
+  useEffect(() => {
+    takePage();
+    window.addEventListener("focus", takePage);
+    return () => window.removeEventListener("focus", takePage);
+  }, [takePage]);
+  useAppEvent(PAGE_ASKED, takePage);
   const meetingOpened = useCallback(() => setOpenedMeeting(null), []);
 
   // Once set up and signed in: the invite phrase joins the snippets, and the invite window opens
@@ -221,7 +233,7 @@ export function App() {
   }, [onboarded]);
 
   // How often each page is looked at, as a number: which parts are of use, and which are never found.
-  const shownPage = !onboarded ? null : plansOpen ? "plans" : inviteOpen && invite ? "invite" : sheet ? "settings" : page;
+  const shownPage = !onboarded ? null : plansOpen ? "plans" : inviteOpen && invite ? "invite" : helpOpen ? "help" : sheet ? "settings" : page;
   useEffect(() => {
     if (shownPage) used(`page.${shownPage}`);
   }, [shownPage]);
@@ -358,6 +370,13 @@ export function App() {
                   <span className="side-label">{t("invite.nav")}</span>
                 </button>
               )}
+              {help.open && (
+                <button type="button" className={helpOpen ? "nav-item chosen" : "nav-item"} title={closedHint("help.nav")} data-action="help" onClick={() => setHelpOpen(true)}>
+                  <CircleHelp size={15} strokeWidth={1.6} />
+                  <span className="side-label">{t("help.nav")}</span>
+                  {help.unread > 0 && <span className="live-dot still" role="img" aria-label={t("help.unread")} />}
+                </button>
+              )}
               <button type="button" className={sheet ? "nav-item chosen" : "nav-item"} title={closedHint("nav.settings")} onClick={() => setSheet("general")}>
                 <SettingsIcon size={15} strokeWidth={1.6} />
                 <span className="side-label">{t("nav.settings")}</span>
@@ -425,6 +444,7 @@ export function App() {
             }}
           />
         )}
+        {helpOpen && !plansOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
         {plansOpen && <PlansDialog onClose={() => setPlansOpen(false)} />}
         {inviteOpen && invite && !plansOpen && <InviteDialog info={invite} onChanged={setInvite} onClose={() => setInviteOpen(false)} />}
       </div>
