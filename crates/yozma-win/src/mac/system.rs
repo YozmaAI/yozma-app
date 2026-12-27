@@ -213,8 +213,16 @@ impl SingleInstance {
 
 #[cfg(test)]
 mod tests {
-    use super::is_passing_place;
+    use super::{is_passing_place, names_a_certificate};
     use std::path::Path;
+
+    #[test]
+    fn permissions_are_kept_only_for_a_certificate() {
+        assert!(names_a_certificate("designated => identifier \"app.yozma.desktop\" and certificate leaf = H\"0651f431\""));
+        assert!(names_a_certificate("designated => anchor apple generic and identifier \"app.yozma.desktop\""));
+        assert!(!names_a_certificate("# designated => cdhash H\"5553a06a174ad52287b92b053f920ebeb25ecd84\""));
+        assert!(!names_a_certificate(""));
+    }
 
     #[test]
     fn an_app_opened_before_it_was_installed_is_told_apart() {

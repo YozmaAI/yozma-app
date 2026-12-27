@@ -782,7 +782,23 @@ impl CloudLink {
 
 #[cfg(test)]
 mod tests {
-    use super::{OnboardingStep, onboarding_step};
+    use super::{OnboardingStep, onboarding_step, page_in_link};
+
+    #[test]
+    fn a_link_names_a_page_and_nothing_else() {
+        assert_eq!(page_in_link("yozma://open/kotib"), Some("kotib"));
+        assert_eq!(page_in_link("yozma://open/help/"), Some("help"));
+        for other in [
+            "yozma://hub",
+            "yozma://auth/callback?code=1",
+            "yozma://open/",
+            "yozma://open/a?b=c",
+            "yozma://open/../x",
+            "https://yozma.app/open/kotib",
+        ] {
+            assert_eq!(page_in_link(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn the_setup_is_gone_through_once_per_account_on_computers() {

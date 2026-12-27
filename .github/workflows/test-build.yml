@@ -171,6 +171,25 @@ jobs:
         run: |
           cargo build -p yozma-win --example keychain_probe
           bash apps/desktop/e2e/mac-keychain.sh target/debug/examples/keychain_probe "$RUNNER_TEMP/keychain-seen"
+      # And must not have to allow typing again. The certificate is made here and goes with the machine.
+      - name: A permission outlives an update
+        run: |
+          cd "$RUNNER_TEMP"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout key.pem -out cert.pem -subj "/CN=Yozma try" \
+            -addext "basicConstraints=critical,CA:false" -addext "subjectKeyIdentifier=hash" \
+            -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+          openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -out try.p12 -passout pass:try -name "Yozma try"
+          chain="$RUNNER_TEMP/try.keychain-db"
+          security create-keychain -p x "$chain"
+          security set-keychain-settings "$chain"
+          security unlock-keychain -p x "$chain"
+          security import try.p12 -k "$chain" -P try -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k x "$chain" > /dev/null
+          security list-keychains -d user -s "$chain" $(security list-keychains -d user | tr -d ' "')
+          cd "$GITHUB_WORKSPACE"
+          cargo build -p yozma-win --example permission_probe
+          export CERTIFICATE=$(security find-identity -p codesigning "$chain" | awk '/^ *1\)/ { print $2; exit }')
+          bash apps/desktop/e2e/mac-permission.sh target/debug/examples/permission_probe
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
