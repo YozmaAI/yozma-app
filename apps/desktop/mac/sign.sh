@@ -17,7 +17,8 @@ image=$(find "$folder" -name '*.dmg')
 archive=$(find "$folder" -name 'Yozma.app.tar.gz')
 [ -f "$image" ] && [ -f "$archive" ] || { ls -R "$folder"; echo "one disk image and one archive are needed"; exit 1; }
 
-work=$(mktemp -d)
+# By its real path: the temporary folder is behind a link, and the keychain is looked for by its name.
+work=$(cd "$(mktemp -d)" && pwd -P)
 chain="$work/sign.keychain-db"
 before=$(security list-keychains -d user | tr -d ' "')
 finish() {
