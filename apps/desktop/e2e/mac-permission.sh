@@ -22,7 +22,8 @@ PLIST
   codesign --force --sign "$2" --timestamp=none "$app" 2> /dev/null
 }
 allow() { # the version in this folder, as the switch in System Settings does
-  codesign -d -r- "$work/$1/Probe.app" 2> /dev/null | sed -n 's/^designated => //p' | csreq -r- -b "$work/requirement"
+  # Of an app with no certificate it is told as a remark: "# designated => cdhash ...".
+  codesign -d -r- "$work/$1/Probe.app" 2> /dev/null | sed -n 's/^#* *designated => //p' | csreq -r- -b "$work/requirement"
   sudo sqlite3 "$list" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags) \
     VALUES ('kTCCServiceAccessibility', '$bundle', 0, 2, 3, 1, X'$(xxd -p "$work/requirement" | tr -d '\n')', 0)"
   sudo pkill -x tccd || true

@@ -35,8 +35,9 @@ const told = (...command) => spawnSync(command[0], command.slice(1), { encoding:
 const version = (app) =>
   MAC ? told("defaults", "read", join(app, "Contents/Info.plist"), "CFBundleShortVersionString") : told("powershell", "-NoProfile", "-Command", `(Get-Item '${app}').VersionInfo.ProductVersion`);
 const isLive = () => existsSync(installed) && version(installed).startsWith(live.version);
-/** What stands on the screen with a title: Yozma's own window is closed, so anything of it is the installer's. */
-const windows = () => (MAC ? "" : told("powershell", "-NoProfile", "-Command", "(Get-Process | Where-Object { $_.MainWindowTitle -match 'Yozma' }).MainWindowTitle -join '; '"));
+/** What stands on the screen with a title: Yozma's own window is closed and its bar is always there, so anything else is the installer's. */
+const windows = () =>
+  MAC ? "" : told("powershell", "-NoProfile", "-Command", "(Get-Process | Where-Object { $_.MainWindowTitle -match 'Yozma' -and $_.MainWindowTitle -ne 'Yozma Bar' }).MainWindowTitle -join '; '");
 async function until(what, seconds, done) {
   const from = Date.now();
   while (!done()) {
