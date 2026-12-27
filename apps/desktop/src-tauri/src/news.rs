@@ -107,6 +107,11 @@ pub fn news_close(handle: AppHandle, app: State<'_, App>, desk: State<'_, Desk>,
             match (pressed.action, pressed.target.as_deref()) {
                 (NewsAction::Page, Some(target)) => page = Some(target.to_string()),
                 (NewsAction::Link, Some(target)) if is_safe_link(target) => yozma_win::system::open_uri(target),
+                (NewsAction::Telegram, _) => {
+                    if let Some(link) = app.cloud() {
+                        link.open_telegram();
+                    }
+                }
                 _ => {}
             }
         }

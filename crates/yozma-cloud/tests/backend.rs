@@ -581,6 +581,27 @@ async fn news_comes_with_the_account_and_what_became_of_it_goes_back() {
     assert_eq!(seen[4].json(), serde_json::json!({ "event": "done", "choice": "close" }));
 }
 
+#[tokio::test]
+async fn telegram_is_connected_by_a_link_that_can_only_be_telegrams() {
+    let linked = ACCOUNT.replacen('{', r#"{"telegram":{"available":true,"linked":true,"on":false},"#, 1);
+    let (refresh, good, bad) =
+        (pair("a", "r2"), r#"{"url":"https://t.me/yozma_bot?start=abc"}"#, r#"{"url":"https://evil.example/?t.me/"}"#);
+    let (url, seen, _) =
+        backend(vec![(200, &refresh), (200, ACCOUNT), (200, &linked), (200, good), (200, bad), (204, ""), (204, "")]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    assert!(!cloud.account().await.unwrap().telegram.available, "an older backend has no bot to offer");
+    let telegram = cloud.account().await.unwrap().telegram;
+    assert!(telegram.available && telegram.linked && !telegram.on);
+    assert_eq!(cloud.telegram_link().await.unwrap(), "https://t.me/yozma_bot?start=abc");
+    assert!(cloud.telegram_link().await.is_err());
+    cloud.switch_telegram(true).await.unwrap();
+    cloud.unlink_telegram().await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen[5].line.starts_with("PUT /v1/me/telegram "));
+    assert_eq!(seen[5].json(), serde_json::json!({ "on": true }));
+    assert!(seen[6].line.starts_with("DELETE /v1/me/telegram "));
+}
+
 // ---- Account ----------------------------------------------------------------------------
 
 const ACCOUNT: &str = r#"{"id":"u1","displayName":"Sinov","email":null,"plan":"free","quota":{"limitWords":5000,"usedWords":120,"remainingWords":4880,"resetsAt":1700000000000},"access":{"tier":"free","allowed":false},"voiceDonationEnabled":false}"#;

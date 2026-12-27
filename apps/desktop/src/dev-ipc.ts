@@ -187,6 +187,8 @@ const profile: Account = {
   // `?nodonation` shows the switch the way it is while the backend takes no voices.
   voiceDonationEnabled: !new URLSearchParams(location.search).has("nodonation"),
   displayName: "Sinov Akkaunti",
+  // `?telegram=none|off|paused|on` shows the row for news on Telegram each way.
+  telegram: (new URLSearchParams(location.search).get("telegram") as Account["telegram"] | null) ?? "off",
   email: "sinov@yozma.test",
   plan: "free",
   planUntil: null,
@@ -421,6 +423,16 @@ mockIPC((command, args) => {
     case "save_text_file":
       return "C:\\Users\\Sinov\\Downloads\\Yozma.txt";
     case "cancel_subscription":
+      return undefined;
+    case "telegram_open":
+      // As if Start had been pressed in the bot a moment later.
+      setTimeout(() => (profile.telegram = "on"), 5000);
+      return undefined;
+    case "telegram_switch":
+      profile.telegram = (args as { on: boolean }).on ? "on" : "paused";
+      return undefined;
+    case "telegram_unlink":
+      profile.telegram = "off";
       return undefined;
     case "delete_session":
       sessions = sessions.filter((session) => session.id !== (args as { id: string }).id);

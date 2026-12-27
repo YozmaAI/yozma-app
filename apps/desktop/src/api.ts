@@ -85,6 +85,8 @@ export interface AuthState {
 }
 
 export interface Account {
+  /** News on Telegram: "none" when there is no bot to offer. */
+  telegram: "none" | "off" | "paused" | "on";
   displayName: string | null;
   email: string | null;
   plan: string;
@@ -354,6 +356,10 @@ export const recordSurvey = (source: string | null, uses: string[], role: string
 export type PaymentProvider = "runpay" | "payme" | "click";
 export const payForPlan = (plan: "plus" | "pro", provider: PaymentProvider) => invoke<void>("pay_for_plan", { plan, provider });
 export const cancelSubscription = () => invoke<void>("cancel_subscription");
+/** Opens Yozma's bot in the browser, on this account's own link: Start there connects it. */
+export const telegramOpen = () => invoke<void>("telegram_open");
+export const telegramSwitch = (on: boolean) => invoke<void>("telegram_switch", { on });
+export const telegramUnlink = () => invoke<void>("telegram_unlink");
 export const checkLogin = () => invoke<LoginCheck>("check_login");
 export const signOut = () => invoke<void>("sign_out");
 /** With `meetings`, what Kotib keeps on this computer goes too. Fails with "meetings" when only that did not. */
@@ -632,7 +638,7 @@ export interface NewsCard {
   title: string;
   body: string;
   picture: boolean;
-  buttons: { id: string; label: string; action: "close" | "page" | "link"; target: string | null }[];
+  buttons: { id: string; label: string; action: "close" | "page" | "link" | "telegram"; target: string | null }[];
   options: { id: string; label: string }[];
   /** The question can be answered in one's own words too. */
   write: boolean;
