@@ -2,7 +2,7 @@ import { Mouse, Pencil, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { type SettingKey, type Settings, fnKeyFree, openKeyboardSettings, shortcutCaptureStart, shortcutCaptureStop, shortcutCaptureTake } from "./api";
 import { useT } from "./i18n";
-import { DEFAULT_HOTKEY, ESCAPE_CODE, IS_MAC, hotkeyFromHook, isUsableKey, shortcutLabel, virtualKey } from "./shortcut";
+import { DEFAULT_HOTKEY, ESCAPE_CODE, HAS_MOUSE_KEYS, IS_MAC, hotkeyFromHook, isUsableKey, shortcutLabel, virtualKey } from "./shortcut";
 
 const FN_HOTKEY = "vk:63";
 /** Right Option, on which macOS does nothing of its own. */
@@ -101,7 +101,7 @@ export function ShortcutDialog({ current, onChoose, onClose }: ShortcutDialogPro
       choose(`vk:${code}`);
     };
     const onMouse = (event: MouseEvent) => {
-      if (IS_MAC || (event.button !== 3 && event.button !== 4)) return;
+      if (!HAS_MOUSE_KEYS || (event.button !== 3 && event.button !== 4)) return;
       event.preventDefault();
       choose(event.button === 3 ? "mouse:x1" : "mouse:x2");
     };
@@ -152,7 +152,7 @@ export function ShortcutDialog({ current, onChoose, onClose }: ShortcutDialogPro
           </p>
         )}
         <FnHint hotkey={current.hotkey} />
-        {!IS_MAC && (
+        {HAS_MOUSE_KEYS && (
           <p className="shortcut-mouse muted">
             <Mouse size={13} strokeWidth={1.6} />
             {t("shortcut.mouseHint")}

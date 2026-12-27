@@ -74,6 +74,16 @@ pub fn preview(raw: &str, context: Context) -> String {
     spelled(&normalize_transcript(raw.trim(), options(context.settings)).text, context)
 }
 
+/// The same as it is written in place while the words are coming: cleaned and dressed like the text that
+/// will take over from it, so that little has to change then. Without the last mark, which moves on with
+/// each word, and without snippets.
+pub fn written_so_far(raw: &str, context: Context) -> String {
+    let normalized = normalize_transcript(raw.trim(), options(context.settings));
+    let text = apply_style(&corrected(&normalized.text, context), context.style);
+    text.trim_end_matches(|ch: char| ch.is_whitespace() || matches!(ch, '.' | ',' | '!' | '?' | '…' | ':' | ';' | '-' | '–' | '—'))
+        .to_string()
+}
+
 /// A model's answer goes through the same rules again: it may have ignored the script or a name.
 pub fn after_rewrite(rewritten: &str, context: Context) -> String {
     let normalized = normalize_transcript(rewritten.trim(), options(context.settings));

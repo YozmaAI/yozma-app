@@ -19,6 +19,11 @@ objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 
+# Cairo and Pango in the version Tauri brings with GTK: nothing more to install or to ship.
+[target.'cfg(target_os = "linux")'.dependencies]
+pangocairo = "0.18"
+x11rb = { version = "0.14", features = ["extra-traits", "randr", "shape"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-numerics = "0.3"
 

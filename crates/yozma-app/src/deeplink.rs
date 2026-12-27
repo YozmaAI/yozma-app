@@ -81,14 +81,19 @@ where
 }
 
 /// On a Mac the system hands a link to the running app, and this socket carries it from there to
-/// the same place the pipe leads on Windows.
-#[cfg(target_os = "macos")]
+/// the same place the pipe leads on Windows. On Linux a new process does, as on Windows.
+#[cfg(unix)]
 fn socket_path() -> std::path::PathBuf {
     let test = if cfg!(test) { format!("-test-{}", std::process::id()) } else { String::new() };
-    std::env::temp_dir().join(format!("yozma-deep-link{test}.sock"))
+    // Only this person's own processes may hand a link over: the temporary folder on Linux is everybody's.
+    #[cfg(target_os = "linux")]
+    let folder = yozma_win::system::runtime_dir();
+    #[cfg(not(target_os = "linux"))]
+    let folder = std::env::temp_dir();
+    folder.join(format!("yozma-deep-link{test}.sock"))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub fn forward_deep_link(link: &str) -> bool {
     for attempt in 0..FORWARD_ATTEMPTS {
         if let Ok(mut socket) = std::os::unix::net::UnixStream::connect(socket_path()) {
@@ -101,7 +106,7 @@ pub fn forward_deep_link(link: &str) -> bool {
     false
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub fn listen_for_links<F, Fut>(runtime: &Handle, on_link: F)
 where
     F: Fn(String) -> Fut + Send + Sync + 'static,

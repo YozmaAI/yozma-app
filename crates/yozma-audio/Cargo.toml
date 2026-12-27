@@ -18,6 +18,11 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = "0.3"
 
+# PulseAudio, which PipeWire answers for too: microphones by the names the person knows them by. ALSA
+# is there where neither runs.
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", features = ["pulseaudio"] }
+
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = ["Win32_Foundation", "Win32_System_Registry"]

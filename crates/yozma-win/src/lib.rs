@@ -1,10 +1,12 @@
-//! Windows platform layer. The gesture and insertion decisions are plain logic so they
-//! can be tested anywhere; only the thin Win32 wrappers need a real desktop.
+//! Platform layer: Windows here, a Mac in `mac`, Linux in `linux`. The gesture and insertion decisions
+//! are plain logic so they can be tested anywhere; only the thin wrappers need a real desktop.
 
 pub mod access;
 pub mod alphabet;
 pub mod gesture;
 pub mod insert;
+#[cfg(any(windows, target_os = "linux"))]
+mod tones;
 
 #[cfg(windows)]
 pub mod clipboard;
@@ -52,3 +54,8 @@ pub mod target;
 #[cfg(target_os = "macos")]
 #[path = "mac/typing.rs"]
 pub mod typing;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{PlatformError, clipboard, credentials, hook, mic_use, sound, system, target, typing};

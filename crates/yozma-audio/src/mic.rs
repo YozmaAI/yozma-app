@@ -282,6 +282,10 @@ pub fn input_device_names() -> Vec<String> {
     let host = cpal::default_host();
     let Ok(devices) = host.input_devices() else { return Vec::new() };
     let mut names: Vec<String> = devices.filter_map(|device| device_name(&device)).collect();
+    // On Linux every pair of speakers is among them, as what can be listened to.
+    if cfg!(target_os = "linux") {
+        names.retain(|name| !is_loopback(name));
+    }
     names.dedup();
     names
 }
@@ -375,6 +379,21 @@ fn best_offer(offers: &[Offer]) -> Option<(Offer, u32)> {
         })
 }
 
+/// Left to itself PulseAudio hands the sound over in pieces of up to two seconds: the bar would stand
+/// still, the words would come late and the end of a sentence would be waited for.
+#[cfg(target_os = "linux")]
+fn in_small_pieces(device: &cpal::Device, mut config: cpal::StreamConfig) -> cpal::StreamConfig {
+    if device.id().is_ok_and(|id| id.host() == cpal::HostId::PulseAudio) {
+        config.buffer_size = cpal::BufferSize::Fixed(config.sample_rate / 50);
+    }
+    config
+}
+
+#[cfg(not(target_os = "linux"))]
+fn in_small_pieces(_device: &cpal::Device, config: cpal::StreamConfig) -> cpal::StreamConfig {
+    config
+}
+
 fn input_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, ErrorCode> {
     let first_error = match device.default_input_config() {
         Ok(config) if is_pcm(config.sample_format()) => return Ok(config),
@@ -446,7 +465,7 @@ impl Prepared {
         let (channels, rate) = (usize::from(supported.channels()), supported.sample_rate());
         let slot: Slot = Arc::default();
         let dead = Arc::new(AtomicBool::new(false));
-        let config: cpal::StreamConfig = supported.into();
+        let config = in_small_pieces(device, supported.into());
         let (to, gone) = (slot.clone(), dead.clone());
         let stream = match format {
             SampleFormat::I8 => build_stream::<i8>(device, config, to, gone),

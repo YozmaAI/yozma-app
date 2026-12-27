@@ -33,6 +33,9 @@ pub struct FakeStt {
     pub received_samples: Arc<AtomicU64>,
     /// The requests sessions were opened with.
     pub requests: Mutex<Vec<SttRequest>>,
+    /// Tells the words of the text one after another while the audio comes, as a real one does: each is
+    /// first heard only halfway.
+    pub speaks: bool,
     name: String,
 }
 
@@ -44,12 +47,17 @@ impl FakeStt {
             reply_after: Duration::ZERO,
             received_samples: Arc::default(),
             requests: Mutex::default(),
+            speaks: false,
             name: name.to_string(),
         }
     }
 
     pub fn text(text: &str) -> Self {
         Self::new("fake", vec![FakeReply::Text(text.to_string())])
+    }
+
+    pub fn speaking(text: &str) -> Self {
+        Self { speaks: true, ..Self::text(text) }
     }
 
     fn next_reply(&self) -> FakeReply {
@@ -63,6 +71,24 @@ struct FakeSttSession {
     events: SttEvents,
     reply_after: Duration,
     received: Arc<AtomicU64>,
+    /// The text to tell while the audio comes, and how much audio there has been.
+    speaks: Option<(String, usize)>,
+}
+
+/// As fast as a person speaks.
+const SAMPLES_PER_WORD: usize = crate::audio::SAMPLE_RATE as usize * 2 / 5;
+
+/// What has been heard of the text after so much audio, the last word only halfway at first.
+fn heard_after(text: &str, samples: usize) -> String {
+    let words: Vec<&str> = text.split(' ').collect();
+    let whole = (samples / SAMPLES_PER_WORD).min(words.len());
+    let mut heard: Vec<String> = words[..whole].iter().map(ToString::to_string).collect();
+    if samples % SAMPLES_PER_WORD > SAMPLES_PER_WORD / 2
+        && let Some(next) = words.get(whole)
+    {
+        heard.push(next.chars().take(next.chars().count().div_ceil(2)).collect());
+    }
+    heard.join(" ")
 }
 
 impl SttProvider for FakeStt {
@@ -82,8 +108,14 @@ impl SttProvider for FakeStt {
             std::thread::sleep(ready_after);
             ready(SttEvent::Ready);
         });
+        let reply = self.next_reply();
+        let speaks = match &reply {
+            FakeReply::Text(text) if self.speaks => Some((text.clone(), 0)),
+            _ => None,
+        };
         Box::new(FakeSttSession {
-            reply: Some(self.next_reply()),
+            speaks,
+            reply: Some(reply),
             events,
             reply_after: self.reply_after,
             received: self.received_samples.clone(),
@@ -94,6 +126,14 @@ impl SttProvider for FakeStt {
 impl SttSession for FakeSttSession {
     fn push(&mut self, samples: &[i16]) {
         self.received.fetch_add(samples.len() as u64, Ordering::Relaxed);
+        if let Some((text, before)) = &mut self.speaks {
+            let was = heard_after(text, *before);
+            *before += samples.len();
+            let now = heard_after(text, *before);
+            if now != was {
+                (self.events)(SttEvent::Live(now));
+            }
+        }
     }
 
     fn finish(&mut self) {
@@ -227,6 +267,16 @@ pub struct FakeDesktop {
     pub cues: Arc<Mutex<Vec<crate::ports::Cue>>>,
     pub program: Arc<Mutex<String>>,
     pub selected: Arc<Mutex<Option<String>>>,
+    /// Whether words may be written while they are said.
+    pub writes_live: Arc<AtomicBool>,
+    /// What stands in the field, with everything written, taken back and pasted.
+    pub field: Arc<Mutex<String>>,
+    /// Every state of it on the way.
+    pub field_was: Arc<Mutex<Vec<String>>>,
+    pub touches: Arc<Mutex<crate::ports::Touches>>,
+    /// Clicks are told of only between `writes_live` and `live_over`, as on Windows.
+    pub watching: Arc<AtomicBool>,
+    seen: Arc<Mutex<crate::ports::Touches>>,
 }
 
 impl Default for FakeDesktop {
@@ -243,6 +293,12 @@ impl Default for FakeDesktop {
             gesture_resets: Arc::default(),
             opened_settings: Arc::default(),
             cues: Arc::default(),
+            writes_live: Arc::default(),
+            field: Arc::default(),
+            field_was: Arc::default(),
+            touches: Arc::default(),
+            watching: Arc::default(),
+            seen: Arc::default(),
         }
     }
 }
@@ -261,6 +317,7 @@ impl Desktop for FakeDesktop {
             return InsertOutcome::Refused(code);
         }
         self.inserted.lock().unwrap().push(text.to_string());
+        self.field.lock().unwrap().push_str(text);
         InsertOutcome::Inserted { method: InsertMethod::Paste, at: Instant::now() }
     }
 
@@ -292,6 +349,34 @@ impl Desktop for FakeDesktop {
 
     fn play_cue(&self, cue: crate::ports::Cue) {
         self.cues.lock().unwrap().push(cue);
+    }
+
+    fn writes_live(&mut self, _target: &Target) -> bool {
+        self.watching.store(true, Ordering::SeqCst);
+        self.writes_live.load(Ordering::SeqCst)
+    }
+
+    fn touches(&mut self) -> crate::ports::Touches {
+        let (now, mut seen) = (*self.touches.lock().unwrap(), self.seen.lock().unwrap());
+        seen.keys = now.keys;
+        if self.watching.load(Ordering::SeqCst) {
+            seen.clicks = now.clicks;
+        }
+        *seen
+    }
+
+    fn live_over(&mut self) {
+        self.watching.store(false, Ordering::SeqCst);
+    }
+
+    fn revise(&mut self, _target: &Target, remove: usize, add: &str) -> bool {
+        let mut field = self.field.lock().unwrap();
+        for _ in 0..remove {
+            field.pop();
+        }
+        field.push_str(add);
+        self.field_was.lock().unwrap().push(field.clone());
+        true
     }
 }
 

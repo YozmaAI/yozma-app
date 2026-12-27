@@ -18,7 +18,9 @@ const DEEP_LINK_PREFIX: &str = "yozma://auth/callback?";
 const PLATFORM: &str = "windows";
 #[cfg(target_os = "android")]
 const PLATFORM: &str = "android";
-#[cfg(not(any(windows, target_os = "android")))]
+#[cfg(target_os = "linux")]
+const PLATFORM: &str = "linux";
+#[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
 const PLATFORM: &str = "macos";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

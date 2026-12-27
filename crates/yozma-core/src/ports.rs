@@ -70,8 +70,8 @@ pub enum SttEvent {
         text: String,
         unsent: Vec<i16>,
     },
-    /// What has been heard so far while the person is still speaking. It may still change, so it
-    /// is only shown, never inserted; the `Final` that follows is what counts.
+    /// What has been heard so far while the person is still speaking. It may still change: what is
+    /// written of it (`live`) is put right by the `Final` that follows, which is what counts.
     Live(String),
 }
 
@@ -325,8 +325,8 @@ pub trait BarSink: Send {
     fn level(&self, level: f32);
     fn set_locale(&self, _locale: crate::errors::Locale) {}
     fn set_position(&self, _position: BarPosition, _x: u16) {}
-    /// The words heard so far, shown while listening; empty to clear them. Bars that cannot show
-    /// text ignore it.
+    /// The words heard so far, shown while listening where they cannot be written in place; empty to
+    /// clear them. Bars that cannot show text ignore it.
     fn live(&self, _text: &str) {}
 }
 
@@ -359,6 +359,14 @@ pub enum InsertOutcome {
     Failed(ErrorCode),
 }
 
+/// What the person has done in the app in front since Yozma started, as counts. Keys that are Yozma's own
+/// and keys it sends are not among them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Touches {
+    pub keys: u64,
+    pub clicks: u64,
+}
+
 pub trait Desktop: Send {
     /// The window a new dictation belongs to.
     fn capture_target(&mut self) -> Option<Target>;
@@ -378,6 +386,24 @@ pub trait Desktop: Send {
     fn latch_gesture(&self) {}
     fn open_settings(&self, code: ErrorCode);
     fn play_cue(&self, _cue: Cue) {}
+    /// Whether words may be written there while they are being said: the same checks as before an
+    /// insertion. Asked once for each dictation. Without it they are shown on the bar.
+    fn writes_live(&mut self, _target: &Target) -> bool {
+        false
+    }
+    fn touches(&mut self) -> Touches {
+        Touches::default()
+    }
+    /// Takes back the last characters before the cursor and writes others. False, with nothing done, if
+    /// another window is in front.
+    fn revise(&mut self, _target: &Target, _remove: usize, _add: &str) -> bool {
+        false
+    }
+    /// Nothing more is written for now, and what it took, like the clipboard, can be given back. The
+    /// touches still count: undo and retry go by them. `text` is what the writing ended with, if it did.
+    fn live_rests(&mut self, _text: Option<&str>) {}
+    /// Nobody asks for touches any more.
+    fn live_over(&mut self) {}
     /// What is selected in the focused window, with the clipboard left as it was. Blocks briefly.
     fn selected_text(&mut self) -> Option<String> {
         None

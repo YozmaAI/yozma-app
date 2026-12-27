@@ -65,7 +65,7 @@ const state: Settings = {
   usage_counts: "on",
   theme: (query.get("theme") as Settings["theme"] | null) ?? "system",
   mic_device: "",
-  hotkey: "vk:20",
+  hotkey: query.has("linux") ? "vk:97" : "vk:20",
   launch_at_login: "on",
   new_alphabet_keyboard: "off",
   style_personal: "casual",
@@ -903,7 +903,8 @@ mockIPC((command, args) => {
     // some apps allowed there, `=blocked` or `=asking` for the microphone, `=misplaced`.
     case "system_access": {
       const mac = query.get("mac") ?? "";
-      const allowed = Date.now() > typingGivenAt || !["old", "new", "chosen", "asking"].includes(mac);
+      // `?linux` is X11, where nothing is asked, and `?linux=wayland` is the other one.
+      const allowed = Date.now() > typingGivenAt || (!["old", "new", "chosen", "asking"].includes(mac) && query.get("linux") !== "wayland");
       return {
         typing: allowed ? "all" : mac === "chosen" ? "chosen" : "no",
         picker: ["new", "chosen", "asking"].includes(mac),

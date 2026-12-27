@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+Comment=Voice typing in Uzbek, Russian and English
+Comment[uz]=Gapiring, Yozma yozadi
+Comment[ru]=Говорите, а Yozma пишет
+Exec={{exec}} %u
+Icon={{icon}}
+Terminal=false
+Categories={{categories}}
+Keywords=dictation;voice;speech;diktant;ovoz;диктовка;голос;
+StartupWMClass=yozma
+MimeType=x-scheme-handler/yozma;

@@ -12,7 +12,7 @@ import { type MicDevice, type SettingKey, type Settings, account, clearHistory, 
 import { VOICE_CONSENT_VERSION } from "../../../packages/shared/src/plans";
 import { LOCALES, LOCALE_NAMES, type MessageKey, useT } from "./i18n";
 import { writingSample } from "./setup-flow";
-import { IS_MAC, shortcutLabel } from "./shortcut";
+import { IS_LINUX, IS_MAC, shortcutLabel } from "./shortcut";
 
 export type Section = "general" | "speech" | "style" | "system" | "account" | "billing" | "privacy";
 
@@ -155,20 +155,23 @@ function Speech({ current, onChoose }: Shared) {
             <option value="cyrillic">{t("settings.scriptCyrillic")}</option>
           </Select>
         </div>
-        <div className="group-row">
-          <div>
-            <h3>{t("settings.alphabetKeyboard")}</h3>
-            <p>{t("settings.alphabetKeyboardHint", { key: IS_MAC ? "Right ⌥" : "Right Alt" })}</p>
+        {/* A key heard cannot be made to write another letter on Linux, which has layouts of its own. */}
+        {!IS_LINUX && (
+          <div className="group-row">
+            <div>
+              <h3>{t("settings.alphabetKeyboard")}</h3>
+              <p>{t("settings.alphabetKeyboardHint", { key: IS_MAC ? "Right ⌥" : "Right Alt" })}</p>
+            </div>
+            <button
+              type="button"
+              className="toggle"
+              role="switch"
+              aria-checked={current.new_alphabet_keyboard === "on"}
+              aria-label={t("settings.alphabetKeyboard")}
+              onClick={() => onChoose("new_alphabet_keyboard", current.new_alphabet_keyboard === "on" ? "off" : "on")}
+            />
           </div>
-          <button
-            type="button"
-            className="toggle"
-            role="switch"
-            aria-checked={current.new_alphabet_keyboard === "on"}
-            aria-label={t("settings.alphabetKeyboard")}
-            onClick={() => onChoose("new_alphabet_keyboard", current.new_alphabet_keyboard === "on" ? "off" : "on")}
-          />
-        </div>
+        )}
       </div>
     </>
   );

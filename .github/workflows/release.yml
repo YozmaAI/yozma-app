@@ -1,8 +1,9 @@
 # Builds a Yozma release in this public repository, where Actions minutes and build storage are free:
-# the Windows installer, the Mac disk image and update archive, and the Android APK.
+# the Windows installer, the Mac disk image and update archive, the Linux package and AppImage, and the
+# Android APK.
 #
 # Two stages, so the signing keys are never near the build:
-#   1. windows, mac, android: build from the code, with no secrets at all, and keep the unsigned files
+#   1. windows, mac, linux, android: build from the code, with no secrets at all, and keep the unsigned files
 #      for three days.
 #   2. sign: runs only on main, only in the `release-signing` environment, and waits until the owner
 #      approves it on GitHub. Only this job can read the signing keys. It signs the files and puts them
@@ -206,6 +207,80 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    # Built on the oldest system it has to run on: a program needs at least the C library it was built with.
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    env:
+      # An AppImage cannot mount itself inside a container.
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - name: What it is built with
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q build-essential ca-certificates cmake curl file git jq libasound2-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev patchelf pkg-config wget xdg-utils zstd \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - uses: actions/checkout@v4
+      # Node first: pnpm needs it to install, and a bare container has none.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch and check the speech models
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/tinyasr"
+          mkdir -p "$dir"
+          base="https://raw.githubusercontent.com/dkaraush/tinyasr/$TINYASR_COMMIT/models"
+          for file in uz.tzf en-ru-uk.tzf silero_vad.onnx; do curl -fsSL --retry 3 -o "$dir/$file.gz" "$base/$file.gz"; done
+          echo "$UZ_MODEL_SHA256  $dir/uz.tzf.gz" | sha256sum -c -
+          echo "$RU_MODEL_SHA256  $dir/en-ru-uk.tzf.gz" | sha256sum -c -
+          echo "$VAD_MODEL_SHA256  $dir/silero_vad.onnx.gz" | sha256sum -c -
+          gunzip "$dir/uz.tzf.gz" "$dir/en-ru-uk.tzf.gz" "$dir/silero_vad.onnx.gz"
+          echo "YOZMA_TINYASR_DIR=$dir" >> "$GITHUB_ENV"
+          voices="$RUNNER_TEMP/voices"
+          mkdir -p "$voices"
+          curl -fsSL --retry 5 -o "$voices/segmentation.onnx" "$SEGMENTATION_URL"
+          curl -fsSL --retry 5 -o "$voices/voice.onnx" "$VOICE_URL"
+          echo "$SEGMENTATION_SHA256  $voices/segmentation.onnx" | sha256sum -c -
+          echo "$VOICE_SHA256  $voices/voice.onnx" | sha256sum -c -
+          echo "YOZMA_VOICES_DIR=$voices" >> "$GITHUB_ENV"
+      - name: Set the version
+        env:
+          VERSION: ${{ needs.version.outputs.desktop }}
+        run: |
+          sed -i -E "s/\"version\": \"[^\"]+\"/\"version\": \"$VERSION\"/" apps/desktop/src-tauri/tauri.conf.json
+          grep -n '"version"' apps/desktop/src-tauri/tauri.conf.json
+      - name: Build the package and the AppImage
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          YOZMA_VERSION: ${{ needs.version.outputs.desktop }}
+          YOZMA_SENTRY_DSN: ${{ vars.YOZMA_SENTRY_DSN }}
+        run: |
+          [ -n "$YOZMA_SENTRY_DSN" ] || unset YOZMA_SENTRY_DSN
+          pnpm exec tauri build --features local-stt --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: No dev data in the build
+        run: |
+          if grep -l 'Sinov Akkaunti' apps/desktop/dist/assets/*.js; then echo "dev data reached the build"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-linux
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+          retention-days: 3
+
   android:
     needs: version
     if: needs.version.outputs.android != ''
@@ -272,10 +347,10 @@ jobs:
   # in and waits for the owner's approval. Every action here is pinned to a full commit, and no key is
   # written anywhere but the runner's temporary folder, which is gone when the job ends.
   sign:
-    needs: [version, windows, mac, android]
+    needs: [version, windows, mac, linux, android]
     if: >-
       always() && inputs.sign && github.repository == 'YozmaAI/yozma-app' && github.ref == 'refs/heads/main' &&
-      needs.windows.result == 'success' && needs.mac.result == 'success' &&
+      needs.windows.result == 'success' && needs.mac.result == 'success' && needs.linux.result == 'success' &&
       (needs.android.result == 'success' || needs.android.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -309,7 +384,9 @@ jobs:
           tauri="$RUNNER_TEMP/tauri/node_modules/.bin/tauri"
           "$tauri" signer sign "$exe"
           "$tauri" signer sign unsigned-mac/macos/Yozma.app.tar.gz
-          ls -la unsigned-windows unsigned-mac/*
+          "$tauri" signer sign "unsigned-linux/deb/Yozma_${VERSION}_amd64.deb"
+          "$tauri" signer sign "unsigned-linux/appimage/Yozma_${VERSION}_amd64.AppImage"
+          ls -la unsigned-windows unsigned-mac/* unsigned-linux/*
       - name: Sign the APK
         if: needs.version.outputs.android != ''
         env:
@@ -341,7 +418,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/files"
-          files=$(find . -type f \( -name '*.exe' -o -name '*.sig' -o -name '*.dmg' -o -name 'Yozma.app.tar.gz' -o -name 'app-release.apk' \))
+          files=$(find . -type f \( -name '*.exe' -o -name '*.sig' -o -name '*.dmg' -o -name 'Yozma.app.tar.gz' \
+            -o -name '*.deb' -o -name '*.AppImage' -o -name 'app-release.apk' \))
           echo "$files"
           tag="v$VERSION"
           if gh release view "$tag" --repo "$REPO" > /dev/null 2>&1; then

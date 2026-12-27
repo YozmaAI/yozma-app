@@ -12,6 +12,7 @@ pub const INJECTED_MARKER: i64 = 0x594F_5A4D;
 const KEY_V: u16 = 9;
 const KEY_Z: u16 = 6;
 const KEY_C: u16 = 8;
+const KEY_BACKSPACE: u16 = 51;
 /// macOS drops longer strings from one event.
 const UNITS_PER_EVENT: usize = 20;
 
@@ -68,6 +69,17 @@ pub fn tap_key(code: u32) -> Result<(), PlatformError> {
 pub fn tap_mouse(_side: MouseSide) -> Result<(), PlatformError> {
     Ok(())
 }
+
+/// Takes back so many characters before the cursor and types others in their place.
+pub fn revise(remove: usize, add: &str) -> Result<(), PlatformError> {
+    for _ in 0..remove {
+        tap_key(KEY_BACKSPACE.into())?;
+    }
+    if add.is_empty() { Ok(()) } else { type_unicode(add) }
+}
+
+/// Nothing is held between one `revise` and the next here.
+pub fn revising_over() {}
 
 /// Never a line break: where text is typed, that would be Return (`insert::for_typing`).
 pub fn type_unicode(text: &str) -> Result<(), PlatformError> {

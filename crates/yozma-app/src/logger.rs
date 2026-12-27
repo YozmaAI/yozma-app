@@ -16,7 +16,8 @@ struct FileLogger {
 
 impl log::Log for FileLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Info
+        // The sound library on Linux reports every connection it closes as an error.
+        metadata.level() <= log::Level::Info && !metadata.target().starts_with("pulseaudio")
     }
 
     fn log(&self, record: &log::Record) {

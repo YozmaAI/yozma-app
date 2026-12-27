@@ -38,7 +38,7 @@ pub fn build_mark() -> Option<String> {
 pub fn forget_older_build() {}
 
 /// Nothing here needs it.
-pub fn open_again_after_quit() -> bool {
+pub fn open_again_after_quit(_hub: bool) -> bool {
     false
 }
 
