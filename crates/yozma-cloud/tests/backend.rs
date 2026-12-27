@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use yozma_cloud::{
-    ActivityOutbox, Cloud, CloudConfig, CredentialStore, DayCounts, ErrorKind, LoginCheck, LoginProblem, MeetingAnswer, MeetingWords,
-    MemoryCredentials, NewsEvent, Provider, SummaryTurn, SyncReport, UnsentEvent, UsageOutbox, flush_activity, flush_usage, sync_library,
+    ActivityOutbox, Cloud, CloudConfig, CredentialStore, DayCounts, ErrorKind, Fault, FaultKind, LoginCheck, LoginProblem, MeetingAnswer,
+    MeetingWords, MemoryCredentials, NewsEvent, Provider, SummaryTurn, SupportSide, SyncReport, UnsentEvent, UsageOutbox, flush_activity,
+    flush_usage, sync_library,
 };
 use yozma_core::library::{LibraryCursor, LibraryData, LibraryItem, LibraryKind, LibraryStore, RemoteStat, StatKind, StatRow};
 use yozma_core::ports::{SttFailure, SttRequest};
@@ -579,6 +580,34 @@ async fn news_comes_with_the_account_and_what_became_of_it_goes_back() {
     assert!(seen[3].line.starts_with("GET /v1/news/n1/picture "));
     assert!(seen[4].line.starts_with("POST /v1/news/n1 "));
     assert_eq!(seen[4].json(), serde_json::json!({ "event": "done", "choice": "close" }));
+}
+
+#[tokio::test]
+async fn what_is_switched_off_and_what_waits_in_help_come_with_the_account() {
+    let told = ACCOUNT.replacen('{', r#"{"flags":{"update":false,"live_text":true},"support":{"unread":2},"#, 1);
+    let talk = r#"{"messages":[{"id":"a5","from":"person","text":"Salom","picture":true,"at":1798388805025},{"id":"a6","from":"owner","text":"Albatta","picture":false,"at":1798388805026}]}"#;
+    let (url, seen, _) =
+        backend(vec![(200, &pair("a1", "r1")), (200, ACCOUNT), (200, &told), (200, talk), (201, r#"{"id":"a7","at":1}"#), (204, "")]).await;
+    let (cloud, _) = client(&url, Some("r0"));
+    let older = cloud.account().await.unwrap();
+    assert!(older.flags.is_empty() && older.support.unread == 0, "an older backend switches nothing off");
+    let account = cloud.account().await.unwrap();
+    assert_eq!((account.flags.get("update"), account.flags.get("live_text"), account.support.unread), (Some(&false), Some(&true), 2));
+    let messages = cloud.support().await.unwrap();
+    assert_eq!(
+        messages.iter().map(|one| (one.from, one.picture)).collect::<Vec<_>>(),
+        [(SupportSide::Person, true), (SupportSide::Owner, false)]
+    );
+    cloud.write_to_support("Rahmat", None, None).await.unwrap();
+    let fault = Fault { kind: FaultKind::Page, place: "index.js:1:2".into(), version: "0.6.0".into(), count: 1 };
+    cloud.report_faults(&[fault]).await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[4].json(), serde_json::json!({ "text": "Rahmat" }), "nothing goes along that was not chosen");
+    assert!(seen[5].line.starts_with("PUT /v1/errors "));
+    assert_eq!(
+        seen[5].json(),
+        serde_json::json!({ "errors": [{ "kind": "page", "place": "index.js:1:2", "version": "0.6.0", "count": 1 }] })
+    );
 }
 
 #[tokio::test]
