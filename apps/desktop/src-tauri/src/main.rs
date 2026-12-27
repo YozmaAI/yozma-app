@@ -2201,6 +2201,8 @@ fn main() {
     let core = match App::start(config) {
         Ok(core) => core,
         // Someone started it again, looking for the window. There is nothing wrong to report.
+        // Unless nobody did: the installer brings Yozma back quietly, and it may be back already.
+        Err(StartError::AlreadyRunning) if std::env::args().any(|arg| arg == "--quiet") => return,
         Err(StartError::AlreadyRunning) if hand_to_running_app(opened.as_deref()) => return,
         Err(error) => {
             show_error("Yozma", &error.to_string());

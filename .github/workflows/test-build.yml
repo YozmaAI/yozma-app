@@ -97,6 +97,33 @@ jobs:
         shell: bash
         run: |
           if grep -l 'Sinov Akkaunti' apps/desktop/dist/assets/*.js; then echo "dev data reached the build"; exit 1; fi
+      # An update comes with no window: whatever happens to it, Yozma has to be running afterwards.
+      - name: An unseen update puts Yozma back, also when it cannot be installed
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem target/release/bundle/nsis/*.exe)[0].FullName
+          $exe = "$env:LOCALAPPDATA\Yozma\Yozma.exe"
+          function Running { [bool](Get-Process Yozma -ErrorAction SilentlyContinue) }
+          function Stop-Yozma { Get-Process Yozma -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2 }
+          Start-Process $setup -ArgumentList '/S' -Wait
+          if (-not (Test-Path $exe)) { throw "it was not installed" }
+          Stop-Yozma
+          $took = Measure-Command { Start-Process $setup -ArgumentList '/S', '/UPDATE', '/R', '/ARGS' -Wait }
+          Start-Sleep 4
+          if (-not (Running)) { throw "Yozma did not come back after the update" }
+          "ok  back after an update of $([int]$took.TotalSeconds) s"
+          Stop-Yozma
+          $was = (Get-Item $exe).LastWriteTimeUtc
+          $hold = [IO.File]::Open($exe, 'Open', 'Read', 'Read')
+          $installer = Start-Process $setup -ArgumentList '/S', '/UPDATE', '/R', '/ARGS' -PassThru
+          if (-not $installer.WaitForExit(90000)) { throw "the installer waits for ever for a file somebody holds" }
+          Start-Sleep 4
+          if (-not (Running)) { throw "a file somebody holds left the person without Yozma" }
+          if ($installer.ExitCode -eq 0) { throw "it says that it was installed" }
+          if ((Get-Item $exe).LastWriteTimeUtc -ne $was) { throw "the program was changed after all" }
+          "ok  the version that was there runs on when the update cannot be put in place"
+          $hold.Close()
+          Stop-Yozma
       # In a real Notepad: nobody sits at this machine.
       - name: Words written and put right as they are said
         run: cargo run -p yozma-win --example revise_probe
