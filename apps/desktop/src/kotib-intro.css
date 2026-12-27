@@ -132,6 +132,14 @@
     #dcd8ce;
 }
 
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .intro-stage {
+    background:
+      radial-gradient(70% 60% at 18% 6%, rgb(30 77 56 / 0.2), transparent 70%),
+      #dcd8ce;
+  }
+}
+
 .intro-scene {
   display: flex;
   flex-direction: column;
@@ -221,6 +229,8 @@
   border-bottom-width: 4px;
   border-radius: 11px;
   background: #fdfbf7;
+  /* A key takes its letter's colour from the theme, and this one is light in both. */
+  color: #111;
   font: 600 14px var(--font-ui);
 }
 

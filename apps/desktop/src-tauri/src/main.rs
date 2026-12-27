@@ -9,6 +9,7 @@ mod bar_card;
 mod call_card;
 mod gift;
 mod guide_card;
+mod hub_window;
 mod news;
 mod popup;
 mod updates;
@@ -2122,10 +2123,13 @@ fn open_hub(handle: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
+    let opening = hub_window::opening(handle);
     let built = WebviewWindowBuilder::new(handle, HUB_LABEL, WebviewUrl::App("index.html".into()))
         .title("Yozma")
-        .inner_size(1024.0, 644.0)
-        .min_inner_size(760.0, 540.0);
+        .inner_size(opening.size.0, opening.size.1)
+        .min_inner_size(hub_window::SMALLEST.0, hub_window::SMALLEST.1)
+        .maximized(opening.maximized)
+        .center();
     // The window's own buttons are the system's on a Mac, sitting on the Hub's title bar.
     #[cfg(target_os = "macos")]
     let built = built.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
@@ -2518,6 +2522,8 @@ fn main() {
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
         // The page cannot be trusted to say goodbye: a microphone left open would stay open, and a
         // dictation key left in its test would stop dictating.
+        RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { .. }, .. } if label == HUB_LABEL => hub_window::closing(handle),
+        RunEvent::WindowEvent { label, event: WindowEvent::Focused(true), .. } if label == HUB_LABEL => hub_window::looked_at(handle),
         RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == HUB_LABEL => {
             let core = handle.state::<App>();
             core.mic_test().stop();
