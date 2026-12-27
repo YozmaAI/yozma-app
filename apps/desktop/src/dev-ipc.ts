@@ -380,6 +380,18 @@ if (query.has("notice")) {
   Object.assign(profile, { announcement: { kind: "maintenance", text: "Ertaga 10:00 dan 10:30 gacha texnik ishlar." }, updateRequired: true });
 }
 
+// `?update` has a new version ready, `?update=slow` one that takes its time, `?update=fails` one
+// that stops half way.
+async function slowUpdate(fails: boolean): Promise<string> {
+  for (let percent = 0; percent <= (fails ? 40 : 100); percent += 4) {
+    void emit("update-progress", percent);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  void emit("update-progress", null);
+  if (fails) throw new Error("the update stopped coming");
+  return "0.1.1";
+}
+
 mockWindows("hub");
 let typingGivenAt = Number.POSITIVE_INFINITY;
 let testing = 0;
@@ -627,7 +639,10 @@ mockIPC((command, args) => {
     case "update_ready":
       return query.has("update") ? "0.1.1" : null;
     case "update_check":
+      if (query.get("update") === "slow" || query.get("update") === "fails") return slowUpdate(query.get("update") === "fails");
       return query.has("update") ? "0.1.1" : null;
+    case "update_progress":
+      return null;
     case "update_install":
       return null;
     case "latency":

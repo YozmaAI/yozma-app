@@ -107,6 +107,32 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The update itself, on a slow line: the live installer as the site serves it, let through so slowly
+  # that it takes longer than any copy up to 0.5.4 would wait.
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-build-update
+      - run: pnpm install --frozen-lockfile
+      # The app is built around them.
+      - name: The Hub's pages
+        working-directory: apps/desktop
+        run: pnpm build
+      - name: Build
+        run: cargo build -p yozma-desktop
+      - name: A slow update arrives, survives a restart and is installed
+        run: node apps/desktop/e2e/update.mjs
+
   mac:
     needs: version
     # As in release.yml: macos-15 jobs wait for a machine and are dropped.

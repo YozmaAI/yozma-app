@@ -7186,6 +7186,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-notification",
  "tauri-plugin-updater",
+ "tokio",
  "yozma-app",
  "yozma-core",
  "yozma-store",

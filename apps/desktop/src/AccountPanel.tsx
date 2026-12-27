@@ -1,12 +1,13 @@
 import { Check, Plus } from "lucide-react";
 import { useCallback, useContext, useEffect, useState } from "react";
 import { CONTACT_EMAIL, PLAN_LIMITS, PLAN_PRICE_SOM, PLAN_WORDS } from "../../../packages/shared/src/plans";
-import { type Account, type AuthState, type Provider, account, authState, calendarState, cancelSubscription, deleteAccount, meetingState, meetings, openSalesChat, redeemPromo, signIn, signOut, telegramOpen, telegramSwitch, telegramUnlink, updateCheck, updateInstall } from "./api";
+import { type Account, type AuthState, type Provider, account, authState, calendarState, cancelSubscription, deleteAccount, meetingState, meetings, openLegalPage, openSalesChat, redeemPromo, signIn, signOut, telegramOpen, telegramSwitch, telegramUnlink } from "./api";
 import { type Checkout, buyLabel, checkoutOptions, payable, needsUpgradeConfirmation, openCheckout, refreshProfiles } from "./billing";
 import { formatDate, formatNumber, formatQuota } from "./format";
 import { type Locale, LocaleContext, type Translate, useT } from "./i18n";
 import { setupAt } from "./later";
 import { ROLES, USES, answer, keptAnswers } from "./survey";
+import { useUpdate } from "./use-update";
 
 /** Only reads local state, so it can run often. */
 const STATE_REFRESH_MS = 1500;
@@ -94,16 +95,8 @@ export function NoticeCard() {
   const t = useT();
   const { state } = useAuthState(IGNORE, t);
   const profile = useProfile(state?.signedIn ?? false, IGNORE, t);
-  const [checking, setChecking] = useState(false);
+  const { step, percent, update } = useUpdate();
   if (!profile || (!profile.announcement && !profile.updateRequired && profile.waitlistPosition === null)) return null;
-  const update = async () => {
-    setChecking(true);
-    try {
-      if (await updateCheck()) await updateInstall();
-    } finally {
-      setChecking(false);
-    }
-  };
   return (
     <section className={profile.announcement?.kind === "maintenance" || profile.updateRequired ? "promo notice warn" : "promo notice"} role="status">
       {profile.waitlistPosition !== null && (
@@ -115,10 +108,15 @@ export function NoticeCard() {
       {profile.announcement && <p>{profile.announcement.text}</p>}
       {profile.updateRequired && (
         <>
-          <p>{t("notice.update")}</p>
-          <button type="button" className="btn soft" disabled={checking} onClick={() => void update()}>
-            {t("notice.updateNow")}
+          <p>{t(step === "failed" ? "notice.updateFailed" : "notice.update")}</p>
+          <button type="button" className="btn soft" disabled={step === "working"} onClick={() => void update()}>
+            {step === "working" && percent !== null ? t("notice.updateLoading", { percent }) : t("notice.updateNow")}
           </button>
+          {step === "failed" && (
+            <button type="button" className="btn link" onClick={() => void openLegalPage("download")}>
+              {t("notice.updateSite")}
+            </button>
+          )}
         </>
       )}
     </section>

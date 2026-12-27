@@ -1905,12 +1905,14 @@ fn open_try_place(place: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Only these two pages, on the app's own site, whatever the page asks for.
+/// Only these pages, on the app's own site, whatever the page asks for.
 #[tauri::command]
 fn open_legal_page(app: State<'_, App>, page: String) -> Result<(), String> {
     let path = match page.as_str() {
         "terms" => "terms",
         "privacy" => "privacy",
+        // For whoever the update does not reach.
+        "download" => "download",
         _ => return Err("unknown page".into()),
     };
     let prefix = match app.store().settings().locale {
@@ -1936,6 +1938,12 @@ async fn record_survey(app: State<'_, App>, source: Option<String>, uses: Vec<St
 #[tauri::command]
 fn update_ready(updates: State<'_, Updates>) -> Option<String> {
     updates.ready_version()
+}
+
+/// How much of an update under way has come, in percent. Each new number is also told as an event.
+#[tauri::command]
+fn update_progress(updates: State<'_, Updates>) -> Option<u8> {
+    updates.progress()
 }
 
 #[tauri::command]
@@ -2262,6 +2270,7 @@ fn main() {
             history_sync_off,
             history_sync_start_over,
             update_check,
+            update_progress,
             update_install,
             recent_sessions,
             latency,
@@ -2434,6 +2443,7 @@ fn main() {
                     open_kotib(&for_gate, account.kotib_open);
                     gift::tell(&for_gate, account);
                     news::tell(&for_gate, account);
+                    updates::tell(&for_gate, account);
                 });
                 // The first answer may have come before anyone here was listening for it.
                 let for_first = app.handle().clone();
