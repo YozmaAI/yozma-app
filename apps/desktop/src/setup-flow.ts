@@ -22,6 +22,10 @@ export type Step =
 
 const ALL_STEPS: Step[] = ["signIn", "source", "role", "uses", "data", "access", "mic", "languages", "key", "message", "email", "list", "result", "savings", "plan", "invite"];
 
+/** The step's name in the numbers of use, which are in lower case. */
+export const usedName = (step: Step) => `setup.${step.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)}`;
+export const EVERY_STEP: readonly Step[] = ALL_STEPS;
+
 export interface StepFacts {
   /** The server takes voices and this person does not give theirs: only then is there a question. */
   askVoice: boolean;

@@ -728,6 +728,9 @@ impl Engine {
         let task =
             rewrite_task(&self.settings, &self.transforms, self.style_now(), self.deps.limits.paid()).filter(|_| !processed.snippet_fired);
         let input = self.finish_text(processed.final_text);
+        if processed.snippet_fired {
+            self.deps.store.count("feature.snippet");
+        }
         if let Some(current) = &mut self.current {
             current.record.dictionary_fixes = processed.dictionary_fixes;
             // A long body behind a short trigger must not inflate the pace, use up the word
@@ -830,6 +833,9 @@ impl Engine {
             _ => Notice::TransformFailed,
         };
         self.last_text = Some(text);
+        if notice != Notice::TransformFailed {
+            self.deps.store.count("feature.transform");
+        }
         self.feed(Input::Say(notice));
     }
 
@@ -863,6 +869,7 @@ impl Engine {
         let Some(target) = current.target.clone() else { return Input::UndoDone { ok: false } };
         let ok = self.deps.desktop.undo(&target, current.input_stamp);
         if ok {
+            self.deps.store.count("feature.undo");
             current.record.attempts.push(InsertionAttempt {
                 id: uuid::Uuid::new_v4().to_string(),
                 method: Some(InsertMethod::Undo),

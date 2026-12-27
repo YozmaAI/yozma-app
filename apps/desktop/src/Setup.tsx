@@ -16,6 +16,7 @@ import {
   openAgain,
   openLegalPage,
   signOut,
+  used,
 } from "./api";
 import { LOCALES, LOCALE_NAMES, type Locale, useT } from "./i18n";
 import { loadReferral, rememberInviteShown } from "./invite";
@@ -39,6 +40,7 @@ import {
   stageState,
   stepsFor,
   takeKeptStep,
+  usedName,
 } from "./setup-flow";
 import { DataStep, RoleStep, SourceStep, UsesStep } from "./SetupAbout";
 import { AccessStep } from "./SetupAccess";
@@ -113,6 +115,8 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
     return () => void firstTryWaits(false).catch(() => undefined);
   }, [learning]);
 
+  useEffect(() => used(usedName(step)), [step]);
+
   const finishing = useRef(false);
   const finish = useCallback(async () => {
     if (finishing.current) return;
@@ -121,10 +125,9 @@ export function Setup({ current, onChoose, onFinish, onSkip }: SetupProps) {
     // Asked here, answered or passed over: not asked again on the first page.
     rememberAsked(profile?.voiceDonationEnabled ? ["source", "handsFree", "voice"] : ["source", "handsFree"]);
     if (invite) rememberInviteShown(Date.now());
-    if (!(await onFinish())) {
-      finishing.current = false;
-      setProblem(t("problem.save"));
-    }
+    if (await onFinish()) return used("setup.done");
+    finishing.current = false;
+    setProblem(t("problem.save"));
   }, [onFinish, t, access?.typing, profile?.voiceDonationEnabled, invite]);
 
   const back = () => {

@@ -4,6 +4,7 @@
 //! Writes go through a dedicated thread, because they happen between a transcript arriving
 //! and its text being inserted, and a disk flush must not be felt there.
 
+mod activity;
 mod audio_files;
 mod calendars;
 mod file_history;
@@ -14,6 +15,7 @@ mod meetings;
 pub mod reminders;
 mod seal;
 
+pub use activity::{ActivityDay, USAGE_COUNTS_SETTING};
 pub use calendars::CalendarLink;
 pub use file_history::FileTranscriptRow;
 pub use learning::{LEARNING_SETTING, LearnedWord, Observed};
@@ -386,6 +388,7 @@ const MIGRATIONS: &[&str] = &[
     meetings::ANSWER_MIGRATION,
     meetings::PEOPLE_MIGRATION,
     calendars::MIGRATION,
+    activity::MIGRATION,
 ];
 
 pub fn now_ms() -> u64 {
@@ -849,6 +852,8 @@ pub struct UnsentUsage {
 
 enum Command {
     Save(Box<SessionRecord>),
+    /// One more of something, and when.
+    Count(String, i64),
     Flush(Sender<()>),
     Stop,
 }
@@ -980,6 +985,11 @@ impl Store {
                             }
                             audio_files::sweep(&writer_audio_dir, &connection);
                         }
+                        Command::Count(name, at) => {
+                            if let Err(error) = activity::count(&connection, &name, at) {
+                                log::warn!("could not count {name}: {error}");
+                            }
+                        }
                         Command::Flush(done) => {
                             let _ = done.send(());
                         }
@@ -1021,6 +1031,9 @@ impl Store {
         // Turning it off means what was kept goes too, not only what comes next.
         if key == "save_audio" && value == "off" {
             audio_files::remove_all(&self.audio_dir);
+        }
+        if key == USAGE_COUNTS_SETTING && value == "off" {
+            activity::forget_unsent(&self.reader.lock().unwrap())?;
         }
         Ok(())
     }
@@ -1758,6 +1771,10 @@ fn save_now(connection: &mut Connection, record: &SessionRecord, sealer: Option<
 impl SessionStore for Store {
     fn save(&self, record: SessionRecord) {
         let _ = self.writes.send(Command::Save(Box::new(record)));
+    }
+
+    fn count(&self, name: &'static str) {
+        self.count_use(name);
     }
 
     fn dictionary(&self) -> Vec<DictionaryEntry> {

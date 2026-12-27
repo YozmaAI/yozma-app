@@ -3,6 +3,7 @@
 //! For Gemini Live the backend hands out tokens and the audio goes straight to Google. The
 //! fallback route passes audio through the backend as well, which forwards it and forgets it.
 
+mod activity;
 mod client;
 mod credentials;
 mod donate;
@@ -11,11 +12,13 @@ pub mod history;
 mod library;
 mod login;
 mod meetings;
+mod news;
 mod rewrite;
 mod routes;
 mod speech;
 mod usage;
 
+pub use activity::{ActivityOutbox, DayCounts, flush_activity, report_activity_forever};
 pub use client::{
     Access, Account, Announcement, Cloud, CloudConfig, CloudError, Entitlements, ErrorKind, Features, Identity, LoginCheck, Onboarded,
     PlanLimits, PlanUsage, Quota, Referral, ReferralDiscount, ReferralTrial, Subscription, Surface, WaitingDiscount, WaitlistPlace,
@@ -26,6 +29,7 @@ pub use files::{FilePart, FilePartRequest, FileUsage};
 pub use library::{LibrarySync, SyncReport, sync_library};
 pub use login::{LoginProblem, Provider};
 pub use meetings::{MeetingAnswer, MeetingSummary, MeetingWords, SummaryCorrection, SummaryPoint, SummaryStep, SummaryTopic, SummaryTurn};
+pub use news::{News, NewsAction, NewsButton, NewsEvent, NewsKind, NewsLook, NewsOption};
 pub use rewrite::CloudRewriter;
 pub use routes::{BackendSpeech, backend_speech as backend_routes};
 pub use speech::{CloudChunk, CloudFile, CloudSocket, CloudTokens};

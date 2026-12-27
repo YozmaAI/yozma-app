@@ -1,15 +1,14 @@
 //! A gift from Yozma: a paid plan for this person, in a window that comes up by itself. The plan
 //! begins when the gift is opened there. Closed unopened, it comes up again at the next start.
 
-use crate::{describe, open_hub, save_to_downloads};
+use crate::{describe, news, popup, save_to_downloads};
 use serde::Serialize;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, State};
 use yozma_app::{Account, App};
 
-const LABEL: &str = "gift";
-const SIZE: (f64, f64) = (912.0, 592.0);
+pub const LABEL: &str = "gift";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,18 +28,13 @@ pub struct Gift {
     waiting: Mutex<Option<GiftDto>>,
     /// At most once each time Yozma runs.
     shown: AtomicBool,
-    /// The Hub was asked to open on Kotib's page.
-    kotib_wanted: AtomicBool,
 }
 
 /// On the network's threads, each time the backend describes the account.
 pub fn tell(handle: &AppHandle, account: &Account) {
     let Some(gift) = &account.gift else { return };
-    let (state, app) = (handle.state::<Gift>(), handle.state::<App>());
-    // Not over the setup, a dictation or a meeting: the next time the account is read is soon enough.
-    let set_up = app.store().hub_setting("onboarded").ok().flatten().is_some();
-    let busy = app.mic_test().listening() != "no" || app.meetings().state().recording.is_some();
-    if !set_up || busy || state.shown.swap(true, Ordering::SeqCst) {
+    let state = handle.state::<Gift>();
+    if news::on_screen(handle) || !popup::may_come_up(handle) || state.shown.swap(true, Ordering::SeqCst) {
         return;
     }
     *state.waiting.lock().unwrap() = Some(GiftDto {
@@ -50,33 +44,19 @@ pub fn tell(handle: &AppHandle, account: &Account) {
         words: gift.words,
         kotib: account.kotib_open,
     });
-    let for_main = handle.clone();
-    let _ = handle.run_on_main_thread(move || show(&for_main));
+    popup::show(handle, LABEL, "yozmaGift", gone);
 }
 
-fn show(handle: &AppHandle) {
-    let built = WebviewWindowBuilder::new(handle, LABEL, WebviewUrl::App("index.html".into()))
-        .initialization_script("window.yozmaGift = true;")
-        .title("Yozma")
-        .inner_size(SIZE.0, SIZE.1)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .resizable(false)
-        .maximizable(false)
-        .center()
-        .always_on_top(true)
-        // It comes up unasked: whoever is typing goes on typing where they were.
-        .focused(false)
-        .build();
-    match built {
-        // It came up over the rest; from here on any other window may cover it.
-        Ok(window) => {
-            let _ = window.set_always_on_top(false);
-            log::info!("the gift is shown");
-        }
-        Err(error) => log::error!("could not show the gift: {error}"),
-    }
+/// Whether other news waits: the gift is on the screen, or has not had its turn yet.
+pub fn comes_first(handle: &AppHandle, account: &Account) -> bool {
+    let state = handle.state::<Gift>();
+    let on_screen = state.waiting.lock().unwrap().is_some();
+    on_screen || (account.gift.is_some() && !state.shown.load(Ordering::SeqCst))
+}
+
+/// The window is gone, however that came about.
+pub fn gone(handle: &AppHandle) {
+    *handle.state::<Gift>().waiting.lock().unwrap() = None;
 }
 
 #[tauri::command]
@@ -92,25 +72,10 @@ pub async fn gift_open(app: State<'_, App>) -> Result<Option<u64>, String> {
     Ok(account.plan_until)
 }
 
-/// Off the main thread: a window made while the page's own message is being answered stays empty.
+/// With `kotib` the Hub opens on Kotib's page. Off the main thread, see `popup::close`.
 #[tauri::command(async)]
-pub fn gift_close(handle: AppHandle, gift: State<'_, Gift>, kotib: bool) {
-    gift.kotib_wanted.store(kotib, Ordering::SeqCst);
-    let for_main = handle.clone();
-    let _ = handle.run_on_main_thread(move || {
-        if let Some(window) = for_main.get_webview_window(LABEL) {
-            let _ = window.destroy();
-        }
-        if kotib {
-            open_hub(&for_main);
-        }
-    });
-}
-
-/// Once: the Hub goes to Kotib's page.
-#[tauri::command]
-pub fn take_kotib_request(gift: State<'_, Gift>) -> bool {
-    gift.kotib_wanted.swap(false, Ordering::SeqCst)
+pub fn gift_close(handle: AppHandle, kotib: bool) {
+    popup::close(&handle, LABEL, kotib.then(|| "kotib".into()));
 }
 
 /// The card's picture into Downloads, and where it went.

@@ -1,0 +1,110 @@
+/* What the windows that come up by themselves share, a gift and news: see-through around their round corners. */
+
+:root[data-window="popup"],
+:root[data-window="popup"] body {
+  background: transparent;
+}
+
+.popup {
+  position: absolute;
+  inset: 14px 16px 22px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
+  overflow: hidden;
+  border-radius: 28px;
+  background:
+    radial-gradient(54% 74% at 100% 100%, rgb(217 107 67 / 0.24), transparent 72%),
+    radial-gradient(60% 84% at 62% 0%, rgb(30 77 56 / 0.17), transparent 72%),
+    #fdfbf7;
+  box-shadow: 0 10px 20px rgb(17 17 17 / 0.22), 0 0 0 1px rgb(17 17 17 / 0.08);
+  color: #111;
+  animation: popup-come 520ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
+}
+
+@keyframes popup-come {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.965);
+  }
+}
+
+.popup-bar {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  height: 44px;
+}
+
+.popup-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 7;
+}
+
+.popup-words {
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 40px 12px 40px 50px;
+}
+
+@keyframes popup-word {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+.popup-over {
+  margin: 0;
+  color: #1e4d38;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.popup-words h1 {
+  margin-top: 13px;
+  font: 600 39px/1.12 var(--font-display);
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.popup-words h1 em {
+  color: #c55a34;
+  font-style: italic;
+}
+
+.popup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  margin-top: 27px;
+}
+
+.popup-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 20px;
+  font-size: 13.5px;
+}
+
+.popup-rosette {
+  position: absolute;
+  top: 47%;
+  left: 50%;
+  width: 150%;
+  translate: -50% -50%;
+}
+
+.popup-rosette ellipse {
+  stroke: rgb(253 251 247 / 0.13);
+  stroke-width: 0.55;
+}

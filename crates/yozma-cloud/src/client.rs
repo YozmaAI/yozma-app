@@ -2,6 +2,7 @@
 
 use crate::credentials::CredentialStore;
 use crate::login::PendingLogin;
+use crate::news::News;
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -9,7 +10,7 @@ use yozma_core::ErrorCode;
 use yozma_core::ports::SttFailure;
 use yozma_stt::redact;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A token this close to expiring might die on the way.
 const SAFETY_MARGIN: Duration = Duration::from_secs(30);
 
@@ -224,6 +225,9 @@ pub struct Account {
     /// A plan given to this person that waits to be opened. An older backend gives none.
     #[serde(default)]
     pub gift: Option<Gift>,
+    /// News or a question from the owner, to be shown once. What this copy cannot read is not there.
+    #[serde(default, deserialize_with = "crate::news::readable")]
+    pub news: Option<News>,
     /// A short note from the owner, already in the person's language.
     #[serde(default)]
     pub announcement: Option<Announcement>,

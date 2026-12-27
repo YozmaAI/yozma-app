@@ -20,10 +20,13 @@
 //   http://localhost:1420/?page=kotib&calendar=2   two calendars with their meetings (=5 for as many as can be)
 //   http://localhost:1420/?card=call&soon   the card before a meeting (&nolink without a link; &title for a call that has a name)
 //   http://localhost:1420/?card=gift&said=1200&name=   a gift (&nokotib for a plan alone, &fail for one that does not open)
+//   http://localhost:1420/?card=news&look=clay&kind=question&options=4&write   news (&picture, =fail; &long; &buttons=0)
+//   http://localhost:1420/?wanted=plans     the Hub as the gift or the news opens it
 //   http://localhost:1420/?invite           the invite window, as on a first visit (&trial for the Plus week)
 
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { devNews } from "./dev-news";
 import { withMerged, withName } from "./meetings";
 import type { Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, SystemAccess, Transform } from "./api";
 
@@ -59,6 +62,7 @@ const state: Settings = {
   save_audio: "on",
   voice_donation: "off",
   dictionary_learning: "on",
+  usage_counts: "on",
   theme: (query.get("theme") as Settings["theme"] | null) ?? "system",
   mic_device: "",
   hotkey: "vk:20",
@@ -556,8 +560,20 @@ mockIPC((command, args) => {
       return undefined;
     case "take_opened_meeting":
       return query.has("meeting") ? Number(query.get("meeting")) : null;
-    case "take_kotib_request":
-      return false;
+    case "take_page_request":
+      return query.get("wanted");
+    case "used":
+    case "news_shown":
+    case "news_answer":
+      return undefined;
+    case "news_close":
+      document.title = "Yopildi";
+      return undefined;
+    case "news_picture":
+      if (query.get("picture") === "fail") throw "offline";
+      return `/art/${query.get("picture") || "setup-side.webp"}`;
+    case "news_card":
+      return devNews(query, state.locale);
     case "gift_card":
       return { name: query.has("name") ? query.get("name") : "Sinov Foydalanuvchi", plan: "pro", days: 14, words: Number(query.get("said") ?? 38214), kotib: !query.has("nokotib") };
     case "gift_open":

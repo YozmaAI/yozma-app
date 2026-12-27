@@ -9,7 +9,10 @@ mod bar_card;
 mod call_card;
 mod gift;
 mod guide_card;
+mod news;
+mod popup;
 mod updates;
+mod uses;
 
 use serde::{Deserialize, Serialize};
 #[cfg_attr(target_os = "macos", allow(unused_imports))]
@@ -32,8 +35,8 @@ use yozma_core::library::NoteMeta;
 use yozma_core::ports::{Notice, SessionStore};
 use yozma_core::settings::{Cleanup, Retention};
 use yozma_core::transforms::Transform;
-use yozma_store::NoteRow;
 use yozma_store::reminders::{Reminder, Reminders, reminder_line};
+use yozma_store::{NoteRow, USAGE_COUNTS_SETTING};
 use yozma_text::{ApostropheStyle, DictionaryEntry, LocalTime, Repeat, Script, TermKind, TextStyle, find_spoken_time};
 use yozma_win::system::{register_url_scheme, set_run_at_login, show_error};
 
@@ -82,6 +85,8 @@ struct SettingsDto {
     voice_donation: &'static str,
     /// Learning a word when someone fixes a dictation in the field right after it.
     dictionary_learning: String,
+    /// Whether how often each part of Yozma is used is counted and sent, as numbers only.
+    usage_counts: String,
     kotib_detect: String,
     /// Whether a meeting in the calendar is reminded of.
     kotib_remind: String,
@@ -1400,6 +1405,7 @@ fn dictionary_add(app: State<'_, App>, term: String, sounds_like: Vec<String>) -
         yozma_store::StoreError::DictionaryFull(_) => DICTIONARY_FULL.to_string(),
         other => describe(other),
     })?;
+    app.store().count_use("feature.dictionary_add");
     app.settings_changed();
     Ok(())
 }
@@ -1586,6 +1592,7 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         save_audio: if settings.save_audio { "on" } else { "off" },
         voice_donation: if settings.donate_voice { "on" } else { "off" },
         dictionary_learning: hub_setting_or(&app, yozma_store::LEARNING_SETTING, "on"),
+        usage_counts: hub_setting_or(&app, USAGE_COUNTS_SETTING, "on"),
         theme: hub_setting_or(&app, "theme", "system"),
         kotib_detect: hub_setting_or(&app, call_card::SETTING, "on"),
         kotib_summary: hub_setting_or(&app, SUMMARY_SETTING, "off"),
@@ -1754,7 +1761,9 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "bar_position" => yozma_core::settings::BarPosition::parse(value).is_some(),
         "sounds" => matches!(value, "on" | "off"),
         "save_audio" => matches!(value, "on" | "off"),
-        "dictionary_learning" | call_card::SETTING | SUMMARY_SETTING | TITLE_SETTING | REMIND_SETTING => matches!(value, "on" | "off"),
+        "dictionary_learning" | call_card::SETTING | SUMMARY_SETTING | TITLE_SETTING | REMIND_SETTING | USAGE_COUNTS_SETTING => {
+            matches!(value, "on" | "off")
+        }
         "script" => matches!(value, "latin" | "cyrillic"),
         "apostrophe" => matches!(value, "new" | "official" | "ascii"),
         "locale" => yozma_core::Locale::parse(value).is_some(),
@@ -1949,6 +1958,7 @@ fn say_if_updated(core: &App) {
     let used_before = last.is_some() || store.hub_setting("onboarded").ok().flatten().is_some();
     if this_copy_is_installed() && used_before && last.as_deref() != Some(yozma_app::APP_VERSION) {
         core.announce(Notice::Updated);
+        store.count_use("update.installed");
     }
 }
 
@@ -2058,8 +2068,9 @@ fn open_hub(handle: &AppHandle) {
     #[cfg(not(target_os = "macos"))]
     let built = built.decorations(false);
     let built = built.build();
-    if let Err(error) = built {
-        log::error!("could not open the Hub: {error}");
+    match built {
+        Ok(_) => handle.state::<App>().store().count_use("hub"),
+        Err(error) => log::error!("could not open the Hub: {error}"),
     }
 }
 
@@ -2145,6 +2156,9 @@ fn main() {
         .manage(MeetingToOpen::default())
         .manage(KotibGate::default())
         .manage(gift::Gift::default())
+        .manage(news::Desk::default())
+        .manage(popup::PageRequest::default())
+        .manage(uses::Reached::default())
         .manage(call_card::CallCard::default())
         .invoke_handler(tauri::generate_handler![
             update_ready,
@@ -2266,7 +2280,13 @@ fn main() {
             gift::gift_open,
             gift::gift_close,
             gift::gift_save,
-            gift::take_kotib_request,
+            news::news_card,
+            news::news_picture,
+            news::news_shown,
+            news::news_answer,
+            news::news_close,
+            popup::take_page_request,
+            uses::used,
             guide_card::guide_show,
             guide_card::guide_hide,
             open_keyboard_settings
@@ -2298,6 +2318,7 @@ fn main() {
             let core = app.state::<App>();
             start_with_windows_once(&core);
             say_if_updated(&core);
+            core.store().count_use("open");
             updates::start(app.handle().clone(), this_copy_is_installed());
             let for_bar = app.handle().clone();
             core.on_open_hub(move || {
@@ -2347,6 +2368,7 @@ fn main() {
                     }
                     open_kotib(&for_gate, account.kotib_open);
                     gift::tell(&for_gate, account);
+                    news::tell(&for_gate, account);
                 });
                 // The first answer may have come before anyone here was listening for it.
                 let for_first = app.handle().clone();
@@ -2429,6 +2451,8 @@ fn main() {
             core.hook().stop_capture();
             guide_card::hide(handle);
         }
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == gift::LABEL => gift::gone(handle),
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == news::LABEL => news::gone(handle),
         // Managed state is not dropped on exit, so what must not be lost is finished here.
         RunEvent::Exit => {
             yozma_win::clipboard::wait_for_pending_restore();
