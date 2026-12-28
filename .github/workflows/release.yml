@@ -355,6 +355,8 @@ jobs:
         env:
           MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
           MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          # Yozma's own certificate: an app signed with anything else is refused, as with the APK below.
+          MAC_CERT_SHA1: "80C59A798605045C83984425C622020278F726DD"
         run: bash apps/desktop/mac/sign.sh "$RUNNER_TEMP/mac"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

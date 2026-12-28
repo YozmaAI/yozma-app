@@ -5,10 +5,13 @@
 #
 #     MAC_CERT_P12 (base64) MAC_CERT_PASSWORD   sign.sh <folder with one .dmg and Yozma.app.tar.gz, at any depth>
 #
-# Without a certificate everything stays as it was built. Runs only where the keys may be: see release.yml.
+# MAC_CERT_SHA1, when it is given, is the only certificate that will do: with another one, or with none, every
+# person on a Mac would lose what they allowed. Without it and without a certificate everything stays as it
+# was built. Runs only where the keys may be: see release.yml.
 set -euo pipefail
 folder=$(cd "${1:?the folder with the built files}" && pwd)
 if [ -z "${MAC_CERT_P12:-}" ]; then
+  [ -z "${MAC_CERT_SHA1:-}" ] || { echo "MAC_CERT_P12 is missing in the release-signing environment."; exit 1; }
   echo "::warning::No certificate for the Mac app: every update will ask for the permissions again."
   exit 0
 fi
@@ -42,6 +45,7 @@ security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$chain" > /
 security list-keychains -d user -s "$chain" $before
 identity=$(security find-identity -p codesigning "$chain" | awk '/^ *1\)/ { print $2; exit }')
 [ -n "$identity" ] || { echo "the certificate cannot sign programs"; exit 1; }
+[ "${MAC_CERT_SHA1:-$identity}" = "$identity" ] || { echo "The certificate is $identity, not Yozma's own."; exit 1; }
 
 tar -xzf "$archive" -C "$work"
 app="$work/Yozma.app"
