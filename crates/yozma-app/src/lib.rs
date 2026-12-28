@@ -392,6 +392,10 @@ type LibraryListener = Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>
 /// The setting for summing up every meeting as it ends. Off until the person turns it on: the text of
 /// a meeting leaves the computer only when they want it to.
 pub const SUMMARY_SETTING: &str = "kotib_summary";
+/// How long summaries are: `short`, `normal` or `detailed`.
+pub const LENGTH_SETTING: &str = "kotib_length";
+/// What the person wants of every summary, in their own words.
+pub const WISHES_SETTING: &str = "kotib_wishes";
 
 /// Whether a meeting without a name gets one as it ends. On unless turned off.
 pub const TITLE_SETTING: &str = "kotib_title";
@@ -688,6 +692,13 @@ impl App {
         self.meetings.stop();
         self.store.delete_meetings()?;
         self.calendars.remove_all()
+    }
+
+    /// The summary of a meeting in another language, kept beside it. Fails as `summarize_meeting` does.
+    pub async fn translate_summary(&self, id: i64, to: yozma_core::Locale) -> Result<(), &'static str> {
+        talks::translate(&self.store, self.signed_in().ok(), id, to).await?;
+        self.store.count_use("kotib.translate");
+        Ok(())
     }
 
     /// Tells whether the summary of a meeting was of use. Fails as `summarize_meeting` does.

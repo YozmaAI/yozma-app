@@ -1,17 +1,23 @@
 //! What a model is asked about a meeting: its summary, and questions. Apart from the running app, so
 //! that it can be tried against a backend on this computer.
 
-use crate::{CloudLink, ErrorKind};
+use crate::{CloudLink, ErrorKind, LENGTH_SETTING, WISHES_SETTING};
+use std::collections::BTreeMap;
 use std::pin::pin;
-use yozma_cloud::{CloudError, MeetingAnswer, MeetingSummary, MeetingWords, SummaryTurn};
+use yozma_cloud::{CloudError, MeetingAnswer, MeetingSummary, MeetingWords, SummaryStyle, SummaryTurn};
 use yozma_core::Locale;
 use yozma_core::ports::SessionStore;
 use yozma_store::{Meeting, MeetingFix, Store, StoreError};
-use yozma_text::{ApostropheStyle, legacy_to_new_latin, mend_mixed_cyrillic, mend_mixed_words, new_to_legacy_latin, normalize_apostrophes};
+use yozma_text::{
+    ApostropheStyle, answer_to_cyrillic, cyrillic_to_latin, legacy_to_new_latin, mend_mixed_cyrillic, mend_mixed_words,
+    new_to_legacy_latin, normalize_apostrophes,
+};
 
 /// As many earlier questions as the backend takes.
 pub(crate) const EARLIER: usize = 10;
 pub(crate) const MAX_QUESTION_CHARS: usize = 1_000;
+/// As the backend takes them.
+const MAX_WISHES_CHARS: usize = 500;
 /// The backend refuses a whole meeting for a higher number or a longer name.
 pub(crate) const MAX_PEOPLE: u32 = 50;
 const MAX_NAME_CHARS: usize = 60;
@@ -196,14 +202,17 @@ pub async fn summarize(
     let ended = meeting.ended_at_ms.ok_or("not_ready")?;
     let words = words(&meeting, ended, locale);
     let style = store.settings().apostrophe;
-    let mut whole = pin!(link.summarize_meeting(words.clone(), template.into(), false));
+    let set = |key: &str| store.hub_setting(key).ok().flatten().unwrap_or_default();
+    let length = Some(set(LENGTH_SETTING)).filter(|length| !length.is_empty()).unwrap_or("normal".into());
+    let wanted = SummaryStyle { template: template.into(), length, wishes: sent_within(&set(WISHES_SETTING), MAX_WISHES_CHARS) };
+    let mut whole = pin!(link.summarize_meeting(words.clone(), wanted.clone(), false));
     let answer = if kept(&meeting).is_some_and(|summary| !summary.draft) {
         whole.await
     } else {
         tokio::select! {
             biased;
             answer = &mut whole => answer,
-            draft = link.summarize_meeting(words, template.into(), true) => {
+            draft = link.summarize_meeting(words, wanted, true) => {
                 match draft {
                     Ok(draft) => {
                         let draft = shown_summary(draft, locale, style);
@@ -223,6 +232,51 @@ pub async fn summarize(
     let done = store.save_meeting_summary(id, &json, &fixes).map_err(unkept)?;
     log::info!("meeting summary: kept, {done} of {} corrections made", fixes.len());
     keep_name(store, id, &summary.title)
+}
+
+/// Keeps the summary in another language beside it, unless it is there already. Between the two alphabets
+/// of Uzbek nothing is sent. Only a whole summary: fails with "not_ready" for a draft.
+pub async fn translate(store: &Store, link: Option<&CloudLink>, id: i64, to: Locale) -> Result<(), &'static str> {
+    let meeting = with_words(store, id)?;
+    let summary = kept(&meeting).filter(|summary| !summary.draft).ok_or("not_ready")?;
+    let code = to.as_str();
+    if summary.language.as_deref() == Some(code) || summary.translations.contains_key(code) {
+        return Ok(());
+    }
+    let apostrophe = store.settings().apostrophe;
+    let mut told = MeetingSummary { language: Some(code.into()), translations: BTreeMap::new(), ..summary.clone() };
+    let mut written = summary.language.as_deref().and_then(Locale::parse);
+    if !matches!(written, Some(Locale::UzLatin | Locale::UzCyrillic)) || !matches!(to, Locale::UzLatin | Locale::UzCyrillic) {
+        // In Cyrillic the model gets the letters of Uzbek numbers wrong.
+        let into = if to == Locale::UzCyrillic { Locale::UzLatin } else { to };
+        let texts: Vec<String> = told.texts().into_iter().map(|text| sent(text)).collect();
+        let back = link.ok_or("signed_out")?.translate_summary(meeting.uid.clone(), into, texts).await.map_err(refused)?;
+        let places = told.texts();
+        if places.len() != back.len() {
+            return Err("failed");
+        }
+        for (place, text) in places.into_iter().zip(back) {
+            *place = shown(&text, into, apostrophe);
+        }
+        written = Some(into);
+    }
+    for text in told.texts() {
+        match (written, to) {
+            (Some(Locale::UzLatin), Locale::UzCyrillic) => *text = answer_to_cyrillic(&sent(text)),
+            (Some(Locale::UzCyrillic), Locale::UzLatin) => *text = cyrillic_to_latin(text, apostrophe),
+            _ => {}
+        }
+    }
+    // It may have been written again meanwhile, and another translation may have come.
+    let meeting = with_words(store, id)?;
+    let mut now = kept(&meeting).ok_or("not_ready")?;
+    if (MeetingSummary { translations: BTreeMap::new(), ..now.clone() }) != (MeetingSummary { translations: BTreeMap::new(), ..summary }) {
+        return Err("failed");
+    }
+    now.translations.insert(code.into(), told);
+    let json = serde_json::to_string(&now).expect("a summary is plain data");
+    store.save_meeting_summary(id, &json, &[]).map_err(unkept)?;
+    Ok(())
 }
 
 /// A `command`, by its name, takes the question's place. Without either: what was missed.
@@ -251,6 +305,7 @@ pub async fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yozma_cloud::SummaryStep;
     use yozma_store::{MeetingPerson, MeetingSide, MeetingTurn};
 
     fn meeting(texts: &[&str]) -> Meeting {
@@ -279,6 +334,40 @@ mod tests {
         assert_eq!(shown("Javob keча keldi", Locale::UzLatin, ApostropheStyle::Official), "Javob kecha keldi");
         assert_eq!(shown("Аziz Telegramга ёзди, Zoom", Locale::UzCyrillic, ApostropheStyle::New), "Азиз Telegramга ёзди, Zoom");
         assert_eq!(shown("API-интеграция, oʻn", Locale::Russian, ApostropheStyle::New), "API-интеграция, oʻn");
+    }
+
+    #[test]
+    fn between_the_two_alphabets_a_summary_is_translated_here_and_a_new_one_drops_it() {
+        let path = std::env::temp_dir().join(format!("yozma-translate-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path, Some(yozma_store::TextKey::from_bytes([7; 32]))).unwrap();
+        let id = store.start_meeting().unwrap().unwrap();
+        store.add_meeting_turn(id, &MeetingTurn { side: MeetingSide::You, start_ms: 0, text: "Salom".into(), person: None }).unwrap();
+        let summary = MeetingSummary {
+            tldr: "Narx sakkiz million söm, Word şart emas.".into(),
+            next_steps: vec![SummaryStep { action: "Şartnoma tuziş".into(), owner: Some("Siz".into()), due: None, start_ms: 7 }],
+            language: Some("uz-Latn".into()),
+            ..MeetingSummary::default()
+        };
+        let keep = |summary: &MeetingSummary| store.save_meeting_summary(id, &serde_json::to_string(summary).unwrap(), &[]).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let translate = |to| runtime.block_on(super::translate(&store, None, id, to));
+        assert_eq!(translate(Locale::UzCyrillic), Err("not_ready"));
+        keep(&MeetingSummary { draft: true, ..summary.clone() });
+        assert_eq!(translate(Locale::UzCyrillic), Err("not_ready"));
+        keep(&summary);
+        assert_eq!((translate(Locale::UzLatin), translate(Locale::UzCyrillic), translate(Locale::UzCyrillic)), (Ok(()), Ok(()), Ok(())));
+        assert_eq!(translate(Locale::Russian), Err("signed_out"), "that one needs the backend");
+        let now = kept(&store.meeting(id).unwrap().unwrap()).unwrap();
+        assert_eq!((now.tldr.as_str(), now.translations.len()), (summary.tldr.as_str(), 1));
+        let told = &now.translations["uz-Cyrl"];
+        assert_eq!(told.tldr, "Нарх саккиз миллион сўм, Word шарт эмас.");
+        assert_eq!(
+            (told.next_steps[0].action.as_str(), told.next_steps[0].owner.as_deref(), told.next_steps[0].start_ms),
+            ("Шартнома тузиш", Some("Сиз"), 7)
+        );
+        drop(store);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

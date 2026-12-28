@@ -33,6 +33,7 @@
   --accent-soft: var(--green-soft);
   --accent-line: var(--green);
   --lit: var(--green);
+  --switch-on: #111111;
   --lavender: var(--green);
   --amber: var(--green);
   --amber-line: var(--green);
@@ -86,6 +87,7 @@
     --shadow-card: 0 12px 32px -12px rgb(0 0 0 / 60%);
     --green: #1e4d38;
     --lit: color-mix(in srgb, var(--green-lift) 70%, var(--paper));
+    --switch-on: color-mix(in srgb, var(--green-lift) 80%, var(--green));
     --green-soft: color-mix(in srgb, #1e4d38 45%, #111111);
     --who-share: 60%;
     color-scheme: dark;
@@ -120,6 +122,7 @@
   --shadow-card: 0 12px 32px -12px rgb(0 0 0 / 60%);
   --green: #1e4d38;
   --lit: color-mix(in srgb, var(--green-lift) 70%, var(--paper));
+  --switch-on: color-mix(in srgb, var(--green-lift) 80%, var(--green));
   --green-soft: color-mix(in srgb, #1e4d38 45%, #111111);
   --who-share: 60%;
   color-scheme: dark;
@@ -1125,7 +1128,7 @@ input[type="text"] {
   padding: 0;
   border: 0;
   border-radius: 9px;
-  background: #cfcdc8;
+  background: var(--line-strong);
   cursor: pointer;
   transition: background-color 120ms;
 }
@@ -1143,7 +1146,7 @@ input[type="text"] {
 }
 
 .toggle[aria-checked="true"] {
-  background: #111111;
+  background: var(--switch-on);
 }
 
 .toggle[aria-checked="true"]::after {
@@ -4736,6 +4739,29 @@ button.meeting-who:hover {
 .meeting-at:hover {
   color: var(--ink);
   text-decoration: underline;
+}
+
+.summary-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.meeting-summary .summary-untold {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+}
+
+.summary-telling {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 4px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
 }
 
 .meeting-rating {

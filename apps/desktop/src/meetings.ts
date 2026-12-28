@@ -177,6 +177,12 @@ const ASK_PROBLEMS: Record<string, MessageKey> = {
   signed_out: "kotib.askSignedOut",
   not_ready: "kotib.askNoText",
 };
+const TRANSLATE_PROBLEMS: Record<string, MessageKey> = {
+  plan: "kotib.translatePlan",
+  limit: "kotib.askLimit",
+  offline: "kotib.summaryOffline",
+  signed_out: "kotib.summarySignedOut",
+};
 const RECALL_PROBLEMS: Record<string, MessageKey> = {
   ...ASK_PROBLEMS,
   plan: "kotib.allPlan",
@@ -192,6 +198,7 @@ const NAME_PROBLEMS: Record<string, MessageKey> = {
 };
 export const nameProblem = (code: unknown): MessageKey => NAME_PROBLEMS[String(code)] ?? "kotib.nameFailed";
 export const askProblem = (code: unknown): MessageKey => ASK_PROBLEMS[String(code)] ?? "kotib.askFailed";
+export const translateProblem = (code: unknown): MessageKey => TRANSLATE_PROBLEMS[String(code)] ?? "kotib.translateFailed";
 export const recallProblem = (code: unknown): MessageKey => RECALL_PROBLEMS[String(code)] ?? "kotib.askFailed";
 export const summaryProblem = (code: unknown): MessageKey => SUMMARY_PROBLEMS[String(code)] ?? "kotib.summaryFailed";
 

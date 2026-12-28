@@ -46,6 +46,9 @@ export interface Settings {
   kotib_detect: "on" | "off";
   /** Every meeting is summed up as soon as it ends. */
   kotib_summary: "on" | "off";
+  /** How long summaries are, and what is wanted of them in one's own words. With Pro. */
+  kotib_length: SummaryLength;
+  kotib_wishes: string;
   /** Whether a meeting without a name gets one as it ends. */
   kotib_title: "on" | "off";
   /** A card a minute before a meeting in a connected calendar begins. */
@@ -546,6 +549,8 @@ export type MeetingTemplate = (typeof MEETING_TEMPLATES)[number];
 export const MEETING_COMMANDS = ["followUp", "teamUpdate", "todos", "brief", "outline"] as const;
 export type MeetingCommand = (typeof MEETING_COMMANDS)[number];
 
+export type SummaryLength = "short" | "normal" | "detailed";
+
 export interface MeetingSummary {
   title: string;
   tldr: string;
@@ -556,6 +561,10 @@ export interface MeetingSummary {
   template?: MeetingTemplate;
   /** Only how it ended: the whole one is being written, or did not come. */
   draft?: boolean;
+  /** What it is written in; not known of older ones. */
+  language?: Locale;
+  /** The same in other languages. */
+  translations?: Partial<Record<Locale, MeetingSummary>>;
 }
 
 /** Without a question and a command it was asked what was missed. */
@@ -691,6 +700,8 @@ export const meetingName = (id: number) => invoke<void>("meeting_name", { id });
 /** Whether the summary was of use, and nothing else. Fails as `meetingSummarize` does. */
 export const meetingRate = (id: number, useful: boolean) => invoke<void>("meeting_rate", { id, useful });
 /** Also while the meeting goes on. A command takes the question's place; without either: what was missed. Fails as `meetingSummarize` does. */
+/** The translation is in the summary by the time it is over. */
+export const meetingTranslate = (id: number, locale: Locale) => invoke<void>("meeting_translate", { id, locale });
 export const meetingAsk = (id: number, question: string, command: MeetingCommand | null = null) => invoke<void>("meeting_ask", { id, question, command });
 /** Where an answer about all the meetings comes from; `startMs` when it rests on something said. */
 export interface RecallSource {

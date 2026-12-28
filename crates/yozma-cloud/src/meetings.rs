@@ -73,6 +73,12 @@ pub struct MeetingSummary {
     /// Only how it ended: the whole summary takes its place when it is written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub draft: bool,
+    /// What it is written in. Not known of those kept before there were translations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// The same in other languages, by their code. Gone when the summary is written again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub translations: BTreeMap<String, MeetingSummary>,
 }
 
 /// What goes to the backend about a meeting.
@@ -111,6 +117,31 @@ pub struct MeetingAnswer {
     pub answer: String,
     /// When what it rests on was said, in milliseconds from the start.
     pub moments: Vec<u64>,
+}
+
+impl MeetingSummary {
+    /// Everything in it that is read, always in the same order.
+    pub fn texts(&mut self) -> Vec<&mut String> {
+        let topics = self
+            .topics
+            .iter_mut()
+            .flat_map(|topic| [&mut topic.title].into_iter().chain(topic.points.iter_mut().map(|point| &mut point.text)));
+        let steps = self.next_steps.iter_mut().flat_map(|step| [&mut step.action].into_iter().chain(&mut step.owner).chain(&mut step.due));
+        let points = self.decisions.iter_mut().chain(&mut self.open_questions).map(|point| &mut point.text);
+        let all = [&mut self.title, &mut self.tldr].into_iter().chain(topics).chain(steps).chain(points);
+        all.filter(|text| !text.trim().is_empty()).collect()
+    }
+}
+
+/// What a summary is to be like: the kind of meeting, which decides the headings, and how the person
+/// wants all of theirs.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SummaryStyle {
+    pub template: String,
+    /// `short`, `normal` or `detailed`.
+    pub length: String,
+    /// In their own words.
+    pub wishes: String,
 }
 
 /// A question about all the meetings, not about one.
@@ -202,24 +233,40 @@ impl Cloud {
         self.authorized(|http| http.post(&url).header("content-type", "application/json").body(body.clone()).timeout(ANSWER_TIMEOUT)).await
     }
 
-    /// `template` is the kind of meeting, which decides the headings. A `draft` is only how it ended,
-    /// and comes sooner.
-    pub async fn summarize_meeting(&self, words: &MeetingWords, template: &str, draft: bool) -> Result<MeetingSummary, CloudError> {
+    /// A `draft` is only how it ended, and comes sooner.
+    pub async fn summarize_meeting(&self, words: &MeetingWords, style: &SummaryStyle, draft: bool) -> Result<MeetingSummary, CloudError> {
         #[derive(Serialize)]
         struct Wanted<'a> {
             #[serde(flatten)]
             words: &'a MeetingWords,
-            template: &'a str,
+            #[serde(flatten)]
+            style: &'a SummaryStyle,
             draft: bool,
         }
         #[derive(Deserialize)]
         struct Answer {
             summary: MeetingSummary,
         }
-        let body = serde_json::to_string(&Wanted { words, template, draft }).expect("words are plain data");
+        let body = serde_json::to_string(&Wanted { words, style, draft }).expect("words are plain data");
         let timeout = if draft { ANSWER_TIMEOUT } else { SUMMARY_TIMEOUT };
         let bytes = self.about_meeting(&words.id, "summary", body, timeout).await?;
-        crate::client::parse::<Answer>(&bytes).map(|answer| MeetingSummary { template: Some(template.into()), draft, ..answer.summary })
+        crate::client::parse::<Answer>(&bytes).map(|answer| MeetingSummary {
+            template: Some(style.template.clone()),
+            draft,
+            language: Some(words.locale.as_str().into()),
+            ..answer.summary
+        })
+    }
+
+    /// The lines of a summary in another language, as many as were given. `id` is the meeting's.
+    pub async fn translate_summary(&self, id: &str, locale: Locale, texts: &[String]) -> Result<Vec<String>, CloudError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            texts: Vec<String>,
+        }
+        let body = serde_json::json!({ "locale": locale.as_str(), "texts": texts }).to_string();
+        let bytes = self.about_meeting(id, "translate", body, SUMMARY_TIMEOUT).await?;
+        crate::client::parse::<Answer>(&bytes).map(|answer| answer.texts)
     }
 
     /// A few words for what it was about. Not taken off the plan's meetings, so it needs few words itself.

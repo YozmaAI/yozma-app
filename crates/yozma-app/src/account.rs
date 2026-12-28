@@ -487,20 +487,28 @@ impl CloudLink {
     pub async fn summarize_meeting(
         &self,
         words: yozma_cloud::MeetingWords,
-        template: String,
+        style: yozma_cloud::SummaryStyle,
         draft: bool,
     ) -> Result<yozma_cloud::MeetingSummary, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
-        self.runtime
-            .spawn(async move { cloud.summarize_meeting(&words, &template, draft).await })
-            .await
-            .expect("the summary request panicked")
+        self.runtime.spawn(async move { cloud.summarize_meeting(&words, &style, draft).await }).await.expect("the summary request panicked")
     }
 
     /// The same for a name.
     pub async fn title_meeting(&self, words: yozma_cloud::MeetingWords) -> Result<String, yozma_cloud::CloudError> {
         let cloud = self.cloud.clone();
         self.runtime.spawn(async move { cloud.title_meeting(&words).await }).await.expect("the request for a name panicked")
+    }
+
+    /// The lines of its summary in another language.
+    pub async fn translate_summary(
+        &self,
+        id: String,
+        locale: yozma_core::Locale,
+        texts: Vec<String>,
+    ) -> Result<Vec<String>, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.translate_summary(&id, locale, &texts).await }).await.expect("the translation panicked")
     }
 
     /// Whether its last summary was of use, by the meeting's own uuid.

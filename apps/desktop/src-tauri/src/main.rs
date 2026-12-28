@@ -29,9 +29,9 @@ use updates::Updates;
 use yozma_app::recall::Recalled;
 use yozma_app::{
     Account, App, AppConfig, AudioChoice, CalendarNews, CalendarProblem, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError,
-    FileInput, FileProgress, FileReadError, FoundIn, HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingFound, MeetingNews,
-    MeetingRow, MeetingTurn, MicPermission, OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError, SttChoice,
-    SyncDetails, TITLE_SETTING, TurnedOn, find, forward_deep_link, mic_permission, opened_files, page_in_link,
+    FileInput, FileProgress, FileReadError, FoundIn, HistorySync, HistorySyncError, LENGTH_SETTING, LoginCheck, MeetingError, MeetingFound,
+    MeetingNews, MeetingRow, MeetingTurn, MicPermission, OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError,
+    SttChoice, SyncDetails, TITLE_SETTING, TurnedOn, WISHES_SETTING, find, forward_deep_link, mic_permission, opened_files, page_in_link,
 };
 use yozma_core::Locale;
 use yozma_core::library::NoteMeta;
@@ -47,6 +47,7 @@ pub(crate) const HUB_LABEL: &str = "hub";
 const HISTORY_ROWS: u32 = 500;
 const MAX_MIC_NAME: usize = 256;
 const MAX_TRANSFORM_KEY: usize = 64;
+const MAX_WISHES_CHARS: usize = 500;
 const LATENCY_WINDOW: u32 = 100;
 
 #[derive(Serialize)]
@@ -97,6 +98,10 @@ struct SettingsDto {
     kotib_summary: String,
     /// Whether a meeting without a name gets one as it ends.
     kotib_title: String,
+    /// `short`, `normal` or `detailed`: how long summaries are.
+    kotib_length: String,
+    /// What the person wants of every summary, in their own words.
+    kotib_wishes: String,
     theme: String,
     mic_device: String,
     hotkey: String,
@@ -864,6 +869,15 @@ async fn meeting_summarize(handle: AppHandle, app: State<'_, App>, id: i64, temp
     let done = app.summarize_meeting(id, &template, locale, changed).await;
     changed();
     done
+}
+
+/// Fails as `meeting_summarize` does. Its summary in another language, kept beside it.
+#[tauri::command]
+async fn meeting_translate(handle: AppHandle, app: State<'_, App>, id: i64, locale: String) -> Result<(), &'static str> {
+    let to = yozma_core::Locale::parse(&locale).ok_or("failed")?;
+    app.translate_summary(id, to).await?;
+    let _ = handle.emit(MEETINGS_CHANGED, ());
+    Ok(())
 }
 
 /// Fails as `meeting_summarize` does. Whether its summary was of use, and nothing else.
@@ -1697,6 +1711,8 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         kotib_detect: hub_setting_or(&app, call_card::SETTING, "on"),
         kotib_summary: hub_setting_or(&app, SUMMARY_SETTING, "off"),
         kotib_title: hub_setting_or(&app, TITLE_SETTING, "on"),
+        kotib_length: hub_setting_or(&app, LENGTH_SETTING, "normal"),
+        kotib_wishes: hub_setting_or(&app, WISHES_SETTING, ""),
         kotib_remind: hub_setting_or(&app, REMIND_SETTING, "on"),
         mic_device: hub_setting_or(&app, "mic_device", ""),
         hotkey: hub_setting_or(&app, "hotkey", yozma_win::hook::DEFAULT_HOTKEY),
@@ -1864,6 +1880,8 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "dictionary_learning" | call_card::SETTING | SUMMARY_SETTING | TITLE_SETTING | REMIND_SETTING | USAGE_COUNTS_SETTING => {
             matches!(value, "on" | "off")
         }
+        LENGTH_SETTING => matches!(value, "short" | "normal" | "detailed"),
+        WISHES_SETTING => value.chars().count() <= MAX_WISHES_CHARS,
         "script" => matches!(value, "latin" | "cyrillic"),
         "apostrophe" => matches!(value, "new" | "official" | "ascii"),
         "locale" => yozma_core::Locale::parse(value).is_some(),
@@ -2348,6 +2366,7 @@ fn main() {
             meeting_summarize,
             meeting_name,
             meeting_rate,
+            meeting_translate,
             meeting_ask,
             recalls,
             recall_ask,
