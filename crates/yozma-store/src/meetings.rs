@@ -3,11 +3,12 @@
 //!
 //! What is said is written as it is heard, so a crash loses a sentence and not the meeting.
 //! Meetings stay until deleted: the retention setting is about dictations, which are many and
-//! small. They stay on this device, and each account sees its own.
+//! small. They stay on this device unless the person has them synced (`meeting_sync.rs`), and each
+//! account sees its own.
 
 use crate::seal::Sealer;
 use crate::{OF_CURRENT_ACCOUNT, Store, StoreError, now_ms};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Params, params};
 
 pub(crate) const MIGRATION: &str = r#"
     -- Kotib's meetings, see `meetings.rs`. Titles, notes and what was said are sealed; `uid` is
@@ -67,11 +68,11 @@ pub(crate) const PEOPLE_MIGRATION: &str = r#"
     );
 "#;
 
-const TITLE_KIND: &str = "meeting_title";
-const NOTES_KIND: &str = "meeting_notes";
-const SUMMARY_KIND: &str = "meeting_summary";
-const ANSWER_KIND: &str = "meeting_answer";
-const GUESTS_KIND: &str = "meeting_guests";
+pub(crate) const TITLE_KIND: &str = "meeting_title";
+pub(crate) const NOTES_KIND: &str = "meeting_notes";
+pub(crate) const SUMMARY_KIND: &str = "meeting_summary";
+pub(crate) const ANSWER_KIND: &str = "meeting_answer";
+pub(crate) const GUESTS_KIND: &str = "meeting_guests";
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_NAME_CHARS: usize = 60;
 const MAX_NOTES_CHARS: usize = 50_000;
@@ -95,15 +96,15 @@ impl MeetingSide {
 }
 
 /// What sealing a turn's text is bound to: its side and moment cannot be changed under it.
-fn turn_kind(side: &str, start_ms: i64) -> String {
+pub(crate) fn turn_kind(side: &str, start_ms: i64) -> String {
     format!("meeting_turn:{side}:{start_ms}")
 }
 
-fn name_kind(person: u32) -> String {
+pub(crate) fn name_kind(person: u32) -> String {
     format!("meeting_person:{person}")
 }
 
-fn heard_kind(side: &str, start_ms: i64) -> String {
+pub(crate) fn heard_kind(side: &str, start_ms: i64) -> String {
     format!("meeting_heard:{side}:{start_ms}")
 }
 
@@ -255,7 +256,13 @@ impl Store {
 
     pub fn end_meeting(&self, id: i64) -> Result<(), StoreError> {
         let connection = self.reader.lock().unwrap();
-        connection.execute("UPDATE meeting SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL", params![id, now_ms() as i64])?;
+        let ended =
+            connection.execute("UPDATE meeting SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL", params![id, now_ms() as i64])?;
+        if ended > 0 {
+            changed(&connection, id, &[TURNS_AT])?;
+        }
+        drop(connection);
+        self.meeting_changed();
         Ok(())
     }
 
@@ -300,7 +307,7 @@ impl Store {
         let summary: Option<String> =
             connection.query_row("SELECT summary FROM meeting_summary WHERE meeting_id = ?1", params![id], |row| row.get(0)).optional()?;
         let answers = connection
-            .prepare("SELECT said FROM meeting_answer WHERE meeting_id = ?1 ORDER BY id")?
+            .prepare("SELECT said FROM meeting_answer WHERE meeting_id = ?1 ORDER BY created_at, id")?
             .query_map(params![id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let guests: Option<String> = connection.query_row("SELECT guests FROM meeting WHERE id = ?1", params![id], |row| row.get(0))?;
@@ -337,7 +344,10 @@ impl Store {
                 params![id, i64::try_from(*start_ms).unwrap_or(i64::MAX), person],
             )?;
         }
+        changed(&transaction, id, &[TURNS_AT])?;
         transaction.commit()?;
+        drop(connection);
+        self.meeting_changed();
         Ok(())
     }
 
@@ -356,6 +366,9 @@ impl Store {
                 params![id, person, sealer.seal(&name, &uid, &name_kind(person))],
             )?;
         }
+        changed(&connection, id, &[PEOPLE_AT])?;
+        drop(connection);
+        self.meeting_changed();
         Ok(())
     }
 
@@ -371,7 +384,10 @@ impl Store {
         let transaction = connection.transaction()?;
         transaction.execute("UPDATE meeting_turn SET person = ?3 WHERE meeting_id = ?1 AND person = ?2", params![id, from, into])?;
         transaction.execute("DELETE FROM meeting_person WHERE meeting_id = ?1 AND person = ?2", params![id, from])?;
+        changed(&transaction, id, &[TURNS_AT, PEOPLE_AT])?;
         transaction.commit()?;
+        drop(connection);
+        self.meeting_changed();
         Ok(())
     }
 
@@ -382,9 +398,12 @@ impl Store {
         // Deleted while the answer was on its way.
         let Some(uid) = uid_of(&connection, id)? else { return Ok(()) };
         connection.execute(
-            "INSERT INTO meeting_answer (meeting_id, said, created_at) VALUES (?1, ?2, ?3)",
-            params![id, sealer.seal(said, &uid, ANSWER_KIND), now_ms() as i64],
+            "INSERT INTO meeting_answer (meeting_id, said, created_at, uid) VALUES (?1, ?2, ?3, ?4)",
+            params![id, sealer.seal(said, &uid, ANSWER_KIND), now_ms() as i64, uuid::Uuid::new_v4().to_string()],
         )?;
+        changed(&connection, id, &[])?;
+        drop(connection);
+        self.meeting_changed();
         Ok(())
     }
 
@@ -398,7 +417,7 @@ impl Store {
         let transaction = connection.transaction()?;
         transaction.execute(
             "INSERT INTO meeting_summary (meeting_id, summary, created_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (meeting_id) DO UPDATE SET summary = excluded.summary, created_at = excluded.created_at",
+             ON CONFLICT (meeting_id) DO UPDATE SET summary = excluded.summary, created_at = MAX(excluded.created_at, created_at + 1)",
             params![id, sealer.seal(summary, &uid, SUMMARY_KIND), now_ms() as i64],
         )?;
         let mut done = 0;
@@ -417,46 +436,86 @@ impl Store {
             turn.text = text;
             done += 1;
         }
+        changed(&transaction, id, if done > 0 { &[TURNS_AT] } else { &[] })?;
         transaction.commit()?;
+        drop(connection);
+        self.meeting_changed();
         Ok(done)
     }
 
     pub fn set_meeting_title(&self, id: i64, title: &str) -> Result<(), StoreError> {
         // One line, however it was pasted.
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE_CHARS).collect();
-        self.set_sealed(id, "UPDATE meeting SET title = ?2 WHERE id = ?1", &title, TITLE_KIND)
+        self.set_sealed(id, "title", &title, TITLE_KIND)
     }
 
     pub fn set_meeting_guests(&self, id: i64, guests: &str) -> Result<(), StoreError> {
-        self.set_sealed(id, "UPDATE meeting SET guests = ?2 WHERE id = ?1", guests, GUESTS_KIND)
+        self.set_sealed(id, "guests", guests, GUESTS_KIND)
     }
 
     /// The person's own notes, kept exactly as they were written.
     pub fn set_meeting_notes(&self, id: i64, notes: &str) -> Result<(), StoreError> {
         let notes: String = notes.chars().take(MAX_NOTES_CHARS).collect();
-        self.set_sealed(id, "UPDATE meeting SET notes = ?2 WHERE id = ?1", &notes, NOTES_KIND)
+        self.set_sealed(id, "notes", &notes, NOTES_KIND)
     }
 
-    fn set_sealed(&self, id: i64, update: &str, text: &str, kind: &str) -> Result<(), StoreError> {
+    /// `part` is a column of the meeting: title, notes or guests.
+    fn set_sealed(&self, id: i64, part: &str, text: &str, kind: &str) -> Result<(), StoreError> {
         let Some(sealer) = self.sealer.as_deref() else { return Ok(()) };
         let connection = self.reader.lock().unwrap();
         if let Some(uid) = uid_of(&connection, id)? {
-            connection.execute(update, params![id, sealer.seal(text, &uid, kind)])?;
+            connection.execute(&format!("UPDATE meeting SET {part} = ?2 WHERE id = ?1"), params![id, sealer.seal(text, &uid, kind)])?;
+            changed(&connection, id, &[&format!("{part}_at")])?;
         }
+        drop(connection);
+        self.meeting_changed();
         Ok(())
     }
 
     pub fn delete_meeting(&self, id: i64) -> Result<(), StoreError> {
-        let connection = self.reader.lock().unwrap();
-        connection.execute(&format!("DELETE FROM meeting AS s WHERE s.id = ?1 AND {OF_CURRENT_ACCOUNT}"), params![id])?;
-        Ok(())
+        self.delete_where(&format!("s.id = ?1 AND {OF_CURRENT_ACCOUNT}"), params![id])
     }
 
     /// All of them, with what was made of them.
     pub fn delete_meetings(&self) -> Result<(), StoreError> {
-        self.reader.lock().unwrap().execute(&format!("DELETE FROM meeting AS s WHERE {OF_CURRENT_ACCOUNT}"), [])?;
+        self.delete_where(OF_CURRENT_ACCOUNT, [])
+    }
+
+    fn delete_where<P: Params + Copy>(&self, filter: &str, values: P) -> Result<(), StoreError> {
+        let mut connection = self.reader.lock().unwrap();
+        let transaction = connection.transaction()?;
+        crate::meeting_sync::bury(&transaction, filter, values)?;
+        transaction.execute(&format!("DELETE FROM meeting AS s WHERE {filter}"), values)?;
+        transaction.commit()?;
+        drop(connection);
+        self.meeting_changed();
         Ok(())
     }
+
+    /// Called after anything about a meeting changed here, for the sync to go round soon.
+    pub fn on_meeting_change(&self, listener: impl Fn() + Send + Sync + 'static) {
+        *self.meeting_listener.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    fn meeting_changed(&self) {
+        if let Some(listener) = self.meeting_listener.lock().unwrap().as_ref() {
+            listener();
+        }
+    }
+}
+
+pub(crate) const TURNS_AT: &str = "turns_at";
+pub(crate) const PEOPLE_AT: &str = "people_at";
+
+/// Something of a meeting changed: when, for the parts it changed in, and it waits to be synced. Always
+/// later than before, whatever the clock says, so that a change made after another one wins over it.
+fn changed(connection: &Connection, id: i64, parts: &[&str]) -> rusqlite::Result<()> {
+    let parts: String = parts.iter().map(|part| format!("{part} = MAX(?2, {part} + 1), ")).collect();
+    connection.execute(
+        &format!("UPDATE meeting SET {parts}sync_updated = MAX(?2, sync_updated + 1), sync_sent = 0 WHERE id = ?1"),
+        params![id, now_ms() as i64],
+    )?;
+    Ok(())
 }
 
 /// Only of the account signed in, so nothing is written into another's meeting.

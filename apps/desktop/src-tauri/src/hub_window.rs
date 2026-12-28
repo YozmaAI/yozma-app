@@ -97,9 +97,12 @@ pub fn looked_at(handle: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         if let Some(link) = handle.state::<App>().cloud()
             && link.is_signed_in()
-            && let Err(error) = link.account().await
         {
-            log::warn!("could not read the profile for the Hub: {error}");
+            // A meeting recorded at work is wanted at home as soon as the window is looked at.
+            link.look_for_news();
+            if let Err(error) = link.account().await {
+                log::warn!("could not read the profile for the Hub: {error}");
+            }
         }
     });
 }

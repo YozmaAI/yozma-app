@@ -87,7 +87,7 @@ impl Yozma {
         self.history.nudge();
         Ok(match self.runtime.block_on(self.history.status())? {
             HistorySync::NotOnPlan => empty("not_on_plan"),
-            HistorySync::Off => empty("off"),
+            HistorySync::Off { .. } => empty("off"),
             HistorySync::WaitingForApproval { code } => HistorySyncInfo { code: Some(code), ..empty("waiting") },
             HistorySync::On(details) => HistorySyncInfo {
                 waiting: details
@@ -108,7 +108,7 @@ impl Yozma {
     }
 
     pub fn turn_on_history_sync(&self) -> Result<TurnedOnInfo, SyncError> {
-        Ok(match self.runtime.block_on(self.history.turn_on())? {
+        Ok(match self.runtime.block_on(self.history.turn_on(false))? {
             TurnedOn::First { recovery_code } => TurnedOnInfo { kind: "first".into(), recovery_code: Some(recovery_code), code: None },
             TurnedOn::Joined => TurnedOnInfo { kind: "joined".into(), recovery_code: None, code: None },
             TurnedOn::WaitingForApproval { code } => TurnedOnInfo { kind: "waiting".into(), recovery_code: None, code: Some(code) },

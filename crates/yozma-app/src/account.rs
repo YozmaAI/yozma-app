@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
-use yozma_cloud::history::{HistorySync, HistorySyncError, HistorySyncRunner, TurnedOn};
+use yozma_cloud::history::{HistorySync, HistorySyncError, HistorySyncRunner, Pulled, TurnedOn};
 use yozma_cloud::{
     Account, ActivityOutbox, Cloud, CredentialStore, DayCounts, LibrarySync, LoginCheck, LoginProblem, MemoryCredentials, NewsEvent,
     Provider, Surface, UnsentEvent, UsageOutbox, flush_activity, flush_usage, report_activity_forever, report_usage_forever,
@@ -216,7 +216,8 @@ pub struct CloudLink {
     on_page_asked: Arc<Mutex<Option<PageListener>>>,
     /// The words, snippets, notes and settings that follow the account.
     library: LibrarySync,
-    /// The dictation history on the account's other devices, sealed there. Plus and Pro.
+    /// The dictation history on the account's other devices, sealed there. Plus and Pro. Kotib's meetings
+    /// go with it on Pro, if the person wants that.
     history: HistorySyncRunner,
     /// Asks for the numbers of use to go soon.
     activity: Arc<Notify>,
@@ -225,19 +226,26 @@ pub struct CloudLink {
 }
 
 impl CloudLink {
-    /// `on_pulled` runs when the account brought words or settings, for the engine to read them again.
+    /// `on_pulled` runs when the account brought words or settings, for the engine to read them again, and
+    /// `on_meetings` when it brought Kotib's meetings from another computer.
     pub(crate) fn start(
         cloud: Arc<Cloud>,
         tokens: Arc<TokenPool>,
         store: Store,
         runtime: Handle,
         on_pulled: impl Fn() + Send + Sync + 'static,
+        on_meetings: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let on_pulled: Arc<dyn Fn() + Send + Sync> = Arc::new(on_pulled);
         let library_pulled = on_pulled.clone();
         let library = LibrarySync::start(&runtime, cloud.clone(), Arc::new(store.clone()), move || library_pulled());
-        let history = HistorySyncRunner::start(&runtime, cloud.clone(), Arc::new(store.clone()), move || on_pulled());
+        let (history_store, meeting_store) = (Arc::new(store.clone()), Arc::new(store.clone()));
+        let history = HistorySyncRunner::start(&runtime, cloud.clone(), history_store, Some(meeting_store), move |pulled| match pulled {
+            Pulled::Dictations => on_pulled(),
+            Pulled::Meetings => on_meetings(),
+        });
         store.on_library_change(library.nudger());
+        store.on_meeting_change(history.meeting_nudger());
         let link = Self {
             cloud,
             tokens,
@@ -535,9 +543,26 @@ impl CloudLink {
         self.runtime.spawn(async move { history.status().await }).await.expect("the history sync panicked")
     }
 
-    pub async fn turn_on_history_sync(&self) -> Result<TurnedOn, HistorySyncError> {
+    /// What the account's other devices have, looked for now rather than in minutes.
+    pub fn look_for_news(&self) {
+        self.history.nudge();
+    }
+
+    /// `with_meetings`: the person was told that Kotib's meetings go too.
+    pub async fn turn_on_history_sync(&self, with_meetings: bool) -> Result<TurnedOn, HistorySyncError> {
         let history = self.history.clone();
-        self.runtime.spawn(async move { history.turn_on().await }).await.expect("the history sync panicked")
+        self.runtime.spawn(async move { history.turn_on(with_meetings).await }).await.expect("the history sync panicked")
+    }
+
+    /// Whether Kotib's meetings go too. `None`: not said yet.
+    pub async fn meeting_sync(&self) -> Result<Option<bool>, HistorySyncError> {
+        let history = self.history.clone();
+        self.runtime.spawn(async move { history.meetings_wanted().await }).await.expect("the history sync panicked")
+    }
+
+    pub async fn set_meeting_sync(&self, on: bool) -> Result<(), HistorySyncError> {
+        let history = self.history.clone();
+        self.runtime.spawn(async move { history.want_meetings(on).await }).await.expect("the history sync panicked")
     }
 
     /// `code` is what the person read on the waiting device.

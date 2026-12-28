@@ -61,7 +61,9 @@ export function MeetingView({ id, at, state, onPlans, onBack }: { id: number; at
   const writing = state?.summarizing.includes(id) ?? false;
 
   const opened = useRef(false);
-  // Only what was said, by whom, and when it ended: a title or a note being typed is not read back over.
+  const kept = useRef({ title: "", notes: "" });
+  // A title or a note being typed is not read back over. One left alone since it was read is: it may have
+  // been changed on another computer.
   const readAgain = useCallback(() => {
     readMeeting(id).then(
       (found) => {
@@ -72,7 +74,17 @@ export function MeetingView({ id, at, state, onPlans, onBack }: { id: number; at
           // What it came to is what a finished meeting is opened for.
           if (!at.tab && found.endedAt !== null && found.summary) setTab("summary");
         }
-        setMeeting((old) => (old ? { ...old, turns: found.turns, people: found.people, guests: found.guests, endedAt: found.endedAt, summary: found.summary, answers: found.answers, title: old.title || found.title } : found));
+        const before = kept.current;
+        kept.current = { title: found.title, notes: found.notes };
+        setMeeting(
+          (old) =>
+            old && {
+              ...found,
+              title: old.title === before.title ? found.title : old.title || found.title,
+              notes: old.notes === before.notes ? found.notes : old.notes,
+            },
+        );
+        setMeeting((old) => old ?? found);
       },
       () => setProblem(true),
     );

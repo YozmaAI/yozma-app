@@ -13,6 +13,7 @@ pub mod fake;
 pub mod history_sync;
 pub mod library;
 pub mod live;
+pub mod meeting_sync;
 pub mod pipeline;
 pub mod ports;
 pub mod record;

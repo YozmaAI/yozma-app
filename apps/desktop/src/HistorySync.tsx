@@ -5,6 +5,7 @@ import {
   copyText,
   historySync,
   historySyncApprove,
+  historySyncMeetings,
   historySyncNewCode,
   historySyncOff,
   historySyncOn,
@@ -27,7 +28,7 @@ export function spacedCode(code: string): string {
 }
 
 /**
- * The history on every device of the account, Plus and Pro. Sealed here before it leaves: the
+ * The history on every device of the account, Plus and Pro, and on Pro Kotib's meetings. Sealed here before it leaves: the
  * server keeps only what it cannot open. The first device makes the key and a recovery code;
  * every other device is approved by one that has the key, after the person checks both show the
  * same six digits, or opens with the recovery code.
@@ -87,7 +88,7 @@ export function HistorySync({ onSynced }: { onSynced: (on: boolean) => void }) {
         <div className="group-row">
           <div>
             <h3>{t("sync.title")}</h3>
-            <p>{t(sync.state === "not_on_plan" ? "sync.locked" : "sync.hint")}</p>
+            <p>{t(sync.state === "not_on_plan" ? "sync.locked" : sync.state === "off" && sync.meetings === "on" ? "sync.hintMeetings" : "sync.hint")}</p>
           </div>
           {sync.state === "not_on_plan" ? (
             <button type="button" className="btn wide" onClick={() => setPlansOpen(true)}>
@@ -169,6 +170,29 @@ export function HistorySync({ onSynced }: { onSynced: (on: boolean) => void }) {
 
         {sync.state === "on" && (
           <>
+            {sync.meetings && (
+              <div className="group-row">
+                <div>
+                  <h3>{t("sync.meetings")}</h3>
+                  <p>{t(sync.meetings === "locked" ? "sync.meetingsLocked" : "sync.meetingsHint")}</p>
+                </div>
+                {sync.meetings === "locked" ? (
+                  <button type="button" className="btn wide" onClick={() => setPlansOpen(true)}>
+                    {t("usage.plans")}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="toggle"
+                    role="switch"
+                    aria-checked={sync.meetings === "on"}
+                    aria-label={t("sync.meetings")}
+                    disabled={busy}
+                    onClick={() => void act(() => historySyncMeetings(sync.meetings !== "on"))}
+                  />
+                )}
+              </div>
+            )}
             <div className="group-row">
               <div>
                 <h3>{t("sync.items", { count: sync.items })}</h3>

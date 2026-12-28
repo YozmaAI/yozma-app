@@ -427,6 +427,7 @@ export function App() {
                 onOpened={meetingOpened}
                 onIntroduced={() => setIntroduced(true)}
                 onPlans={() => setPlansOpen(true)}
+                onSync={() => setSheet("privacy")}
               />
             )}
             {page === "transforms" && <TransformsPage current={current} onChoose={(key, value) => void choose(key, value)} />}

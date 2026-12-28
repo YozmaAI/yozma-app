@@ -13,6 +13,9 @@ use tokio::runtime::Runtime;
 use yozma_cloud::history::{self, HistorySync, HistorySyncError, TurnedOn};
 use yozma_cloud::{Cloud, CloudConfig, CredentialStore, MemoryCredentials};
 use yozma_core::history_sync::{HistoryCursor, HistoryEntry, HistoryStore, SyncSecret, SyncedEntry};
+use yozma_core::library::LibraryStore;
+use yozma_core::meeting_sync::MeetingStore;
+use yozma_store::{MeetingSide, MeetingTurn, Store, TextKey};
 
 const ACCOUNT: &str = "acct-1";
 
@@ -30,6 +33,9 @@ struct Server {
     envelopes: HashMap<String, String>,
     recovery: Option<Value>,
     items: BTreeMap<String, Stored>,
+    meetings: BTreeMap<String, Stored>,
+    /// The plan has Kotib's meetings too.
+    meetings_allowed: bool,
     rev: u64,
     limit_items: Option<usize>,
 }
@@ -74,6 +80,7 @@ impl Server {
                         "pending": pending,
                         "usage": { "items": self.items.values().filter(|item| item.1.is_some()).count(), "bytes": 0, "limitItems": self.limit_items, "limitBytes": null },
                         "allowed": self.plan_allows,
+                        "meetings": { "allowed": self.meetings_allowed, "items": self.meetings.len(), "bytes": 0, "limitItems": 9, "limitBytes": 9 },
                     }),
                 )
             }
@@ -126,9 +133,11 @@ impl Server {
                 self.envelopes.insert(target.to_string(), body["envelope"].as_str().unwrap().to_string());
                 (204, Value::Null)
             }
-            ("GET", "/v1/sync/history") => {
+            (_, "/v1/sync/meetings") if !self.meetings_allowed => error(403, "PLAN_REQUIRED"),
+            ("GET", "/v1/sync/history" | "/v1/sync/meetings") => {
+                let kept = if route.ends_with("meetings") { &self.meetings } else { &self.items };
                 let since: u64 = query.trim_start_matches("since=").parse().unwrap_or(0);
-                let mut page: Vec<(&String, &Stored)> = self.items.iter().filter(|(_, item)| item.2 > since).collect();
+                let mut page: Vec<(&String, &Stored)> = kept.iter().filter(|(_, item)| item.2 > since).collect();
                 page.sort_by_key(|(_, item)| item.2);
                 let more = page.len() > 2;
                 page.truncate(2);
@@ -163,8 +172,18 @@ impl Server {
                 }
                 (200, json!({ "applied": applied }))
             }
+            ("PUT", "/v1/sync/meetings") => {
+                for item in body["items"].as_array().unwrap() {
+                    let (id, updated) = (item["id"].as_str().unwrap().to_string(), item["updatedAt"].as_u64().unwrap());
+                    if self.meetings.get(&id).is_none_or(|stored| updated > stored.0) {
+                        self.rev += 1;
+                        self.meetings.insert(id, (updated, item["blob"].as_str().map(String::from), self.rev));
+                    }
+                }
+                (200, json!({ "applied": 1 }))
+            }
             ("DELETE", "/v1/sync") => {
-                *self = Server { plan_allows: self.plan_allows, ..Default::default() };
+                *self = Server { plan_allows: self.plan_allows, meetings_allowed: self.meetings_allowed, ..Default::default() };
                 (204, Value::Null)
             }
             _ => error(404, "NOT_FOUND"),
@@ -316,6 +335,11 @@ impl HistoryStore for Device {
         Ok(changed)
     }
 
+    fn send_history_again(&self, account: &str) {
+        self.set_history_cursor(account, 0);
+        self.items.lock().unwrap().values_mut().for_each(|item| item.2 = false);
+    }
+
     fn sync_secret(&self, _account: &str, which: SyncSecret) -> Option<[u8; 32]> {
         self.secrets.lock().unwrap().get(name(which)).copied()
     }
@@ -445,5 +469,143 @@ fn starting_over_forgets_the_key_everywhere() {
     runtime.block_on(history::start_over(&laptop, &store)).unwrap();
     assert_eq!(store.sync_secret(ACCOUNT, SyncSecret::History), None);
     assert_eq!(server.lock().unwrap().key_version, None);
-    assert_eq!(runtime.block_on(history::history_status(&laptop, &store)).unwrap(), HistorySync::Off);
+    assert!(matches!(runtime.block_on(history::history_status(&laptop, &store)).unwrap(), HistorySync::Off { .. }));
+}
+
+/// A computer with Kotib: a real database of its own, sealed with its own key.
+struct Computer {
+    cloud: Arc<Cloud>,
+    store: Store,
+    path: std::path::PathBuf,
+}
+
+impl Computer {
+    fn new(url: &str, device: &str, key: u8) -> Self {
+        let path = std::env::temp_dir().join(format!("yozma-meetings-over-the-wire-{device}-{}.db", std::process::id()));
+        let computer = Self { cloud: cloud(url, device), store: Store::open(&path, Some(TextKey::from_bytes([key; 32]))).unwrap(), path };
+        computer.store.adopt_account(ACCOUNT);
+        computer
+    }
+
+    fn round(&self, runtime: &Runtime) -> history::HistoryReport {
+        runtime.block_on(history::meetings::sync_meetings(&self.cloud, &self.store, &self.store)).unwrap()
+    }
+
+    fn meeting(&self) -> yozma_store::Meeting {
+        let ids = self.store.meeting_ids(10).unwrap();
+        assert_eq!(ids.len(), 1);
+        self.store.meeting(ids[0]).unwrap().unwrap()
+    }
+}
+
+impl Drop for Computer {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.path.display()));
+        }
+    }
+}
+
+#[test]
+fn a_meeting_recorded_on_one_computer_is_read_on_another_and_the_server_never_sees_it() {
+    let runtime = Runtime::new().unwrap();
+    let (url, server) = start(&runtime, Server { plan_allows: true, meetings_allowed: true, ..Default::default() });
+    let (work, home) = (Computer::new(&url, "work", 1), Computer::new(&url, "home", 2));
+    let TurnedOn::First { recovery_code } = runtime.block_on(history::turn_on(&work.cloud, &work.store)).unwrap() else { panic!("first") };
+    runtime.block_on(history::turn_on(&home.cloud, &home.store)).unwrap();
+    runtime.block_on(history::recover(&home.cloud, &home.store, &recovery_code)).unwrap();
+
+    let id = work.store.start_meeting().unwrap().unwrap();
+    for (start_ms, side, text) in [(0, MeetingSide::You, "Şartnomani imzolaymiz"), (4_000, MeetingSide::Them, "Juma kuni")] {
+        work.store.add_meeting_turn(id, &MeetingTurn { side, start_ms, text: text.into(), person: None }).unwrap();
+    }
+    work.store.end_meeting(id).unwrap();
+    // Not asked for, nothing goes.
+    assert_eq!(work.round(&runtime), history::HistoryReport::default());
+    assert!(server.lock().unwrap().meetings.is_empty());
+
+    for computer in [&work, &home] {
+        computer.store.set_meetings_synced(ACCOUNT, true);
+    }
+    assert_eq!(work.round(&runtime).pushed, 1);
+    assert_eq!(home.round(&runtime).pulled, 1);
+    assert_eq!(home.meeting().turns, work.meeting().turns);
+    // Its own meeting comes back from the server once, and changes nothing.
+    assert_eq!(work.round(&runtime), history::HistoryReport::default());
+
+    let kept = server.lock().unwrap().meetings.values().filter_map(|item| item.1.clone()).collect::<String>();
+    let kept = String::from_utf8_lossy(&STANDARD.decode(kept).unwrap()).to_string();
+    assert!(!kept.contains("imzolaymiz") && !kept.contains("Juma"), "the server holds only ciphertext");
+
+    home.store.set_meeting_title(home.meeting().id, "Şartnoma").unwrap();
+    work.store.set_meeting_notes(id, "Muhrni olib boriş").unwrap();
+    for computer in [&home, &work, &home, &work] {
+        computer.round(&runtime);
+    }
+    for computer in [&home, &work] {
+        assert_eq!((computer.meeting().title.as_str(), computer.meeting().notes.as_str()), ("Şartnoma", "Muhrni olib boriş"));
+    }
+
+    home.store.delete_meeting(home.meeting().id).unwrap();
+    home.round(&runtime);
+    work.round(&runtime);
+    assert!(work.store.meeting_ids(10).unwrap().is_empty());
+}
+
+#[test]
+fn starting_over_sends_everything_again_under_the_new_key() {
+    let runtime = Runtime::new().unwrap();
+    let (url, server) = start(&runtime, Server { plan_allows: true, meetings_allowed: true, ..Default::default() });
+    let work = Computer::new(&url, "work-again", 1);
+    let nothing_pulled = |_| {};
+    let runner = history::HistorySyncRunner::start(
+        runtime.handle(),
+        work.cloud.clone(),
+        Arc::new(work.store.clone()),
+        Some(Arc::new(work.store.clone())),
+        nothing_pulled,
+    );
+    let id = work.store.start_meeting().unwrap().unwrap();
+    work.store.end_meeting(id).unwrap();
+    // Turned on for the first time, it takes the meetings along.
+    runtime.block_on(runner.turn_on(true)).unwrap();
+    assert_eq!(runtime.block_on(runner.meetings_wanted()), Ok(Some(true)));
+    runtime.block_on(runner.now()).unwrap();
+    let first = server.lock().unwrap().meetings.clone();
+    assert_eq!(first.len(), 1);
+
+    runtime.block_on(runner.start_over()).unwrap();
+    assert!(server.lock().unwrap().meetings.is_empty());
+    runtime.block_on(runner.turn_on(true)).unwrap();
+    runtime.block_on(runner.now()).unwrap();
+    let again = server.lock().unwrap().meetings.clone();
+    assert_eq!(again.keys().collect::<Vec<_>>(), first.keys().collect::<Vec<_>>());
+    assert_ne!(again.values().next().unwrap().1, first.values().next().unwrap().1);
+
+    // Switched off by the person, turning the sync on again does not bring it back.
+    runtime.block_on(runner.want_meetings(false)).unwrap();
+    runtime.block_on(runner.turn_on(true)).unwrap();
+    assert_eq!(runtime.block_on(runner.meetings_wanted()), Ok(Some(false)));
+}
+
+#[test]
+fn a_plan_without_meetings_keeps_the_history_in_step() {
+    let runtime = Runtime::new().unwrap();
+    let (url, server) = start(&runtime, Server { plan_allows: true, ..Default::default() });
+    let work = Computer::new(&url, "work-plus", 1);
+    let runner = history::HistorySyncRunner::start(
+        runtime.handle(),
+        work.cloud.clone(),
+        Arc::new(work.store.clone()),
+        Some(Arc::new(work.store.clone())),
+        |_| {},
+    );
+    let id = work.store.start_meeting().unwrap().unwrap();
+    work.store.end_meeting(id).unwrap();
+    runtime.block_on(runner.turn_on(true)).unwrap();
+    assert_eq!(runtime.block_on(runner.now()), Ok(history::HistoryReport::default()));
+    assert!(server.lock().unwrap().meetings.is_empty());
+    let HistorySync::On(details) = runtime.block_on(runner.status()).unwrap() else { panic!("on") };
+    assert_eq!(details.meetings.map(|meetings| meetings.allowed), Some(false));
+    assert_eq!(runtime.block_on(runner.meetings_wanted()), Ok(None), "a later plan does not take them along unasked");
 }

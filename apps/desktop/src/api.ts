@@ -745,6 +745,8 @@ export interface HistorySyncState {
   recovery: boolean;
   items: number;
   limitItems: number | null;
+  /** Kotib's meetings go too: on, off, or locked on a plan without that. While the sync is off: whether they go once it is on. */
+  meetings: "on" | "off" | "locked" | null;
 }
 
 export interface TurnedOn {
@@ -762,5 +764,6 @@ export const historySyncOn = () => invoke<TurnedOn>("history_sync_on");
 export const historySyncApprove = (deviceId: string, code: string) => invoke<void>("history_sync_approve", { deviceId, code });
 export const historySyncRecover = (code: string) => invoke<void>("history_sync_recover", { code });
 export const historySyncNewCode = () => invoke<string>("history_sync_new_code");
+export const historySyncMeetings = (on: boolean) => invoke<void>("history_sync_meetings", { on });
 export const historySyncOff = () => invoke<void>("history_sync_off");
 export const historySyncStartOver = () => invoke<void>("history_sync_start_over");
