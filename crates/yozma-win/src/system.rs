@@ -3,11 +3,16 @@
 use crate::access::Typing;
 use std::path::Path;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
     RegCreateKeyExW, RegDeleteKeyValueW, RegGetValueW, RegSetValueExW,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL};
 use windows::core::{HSTRING, PCWSTR, w};
@@ -19,6 +24,33 @@ pub const KEYBOARD_SETTINGS: &str = "ms-settings:typing";
 
 /// Only a Mac asks before an app may type into others.
 pub const TYPING_SETTINGS: &str = KEYBOARD_SETTINGS;
+
+/// Ends the other processes of this same program. An assistant may have one open to read the meetings
+/// (`--mcp`), and Windows writes over no file that a process runs from: no update could be installed.
+pub fn end_other_copies() {
+    let Ok(own) = std::env::current_exe() else { return };
+    let mine = own.to_string_lossy().to_lowercase();
+    // SAFETY: the snapshot and each process handle are closed below, and `entry` says its own size.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let id = entry.th32ProcessID;
+            if id != std::process::id()
+                && let Ok(process) = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, id)
+            {
+                if crate::target::process_path(process).to_lowercase() == mine {
+                    let ended = TerminateProcess(process, 0);
+                    log::info!("another copy of this program was closed: {}", ended.is_ok());
+                }
+                let _ = CloseHandle(process);
+            }
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+}
 
 pub fn typing() -> Typing {
     Typing::All
@@ -190,5 +222,30 @@ mod tests {
         assert!(top.contains("URL Protocol"), "{top}");
         assert!(command.contains(r#""C:\Program Files\Yozma Test\yozma.exe" "%1""#), "{command}");
         assert!(query(&root).is_empty(), "cleaned up");
+    }
+
+    #[test]
+    #[ignore = "only stands there, for the test below to end"]
+    fn another_copy() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn other_copies_of_this_program_are_ended_and_nothing_else_is() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let quiet = |command: &mut Command| command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let mut copy = quiet(Command::new(std::env::current_exe().unwrap()).args(["system::tests::another_copy", "--exact", "--ignored"]));
+        let mut other = quiet(Command::new("ping").args(["-n", "30", "127.0.0.1"]));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(copy.try_wait().unwrap().is_none());
+        end_other_copies();
+        let began = Instant::now();
+        while copy.try_wait().unwrap().is_none() {
+            assert!(began.elapsed() < Duration::from_secs(5), "it still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(other.try_wait().unwrap().is_none(), "another program goes on");
+        let _ = other.kill();
     }
 }

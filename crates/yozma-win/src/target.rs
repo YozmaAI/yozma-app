@@ -60,15 +60,19 @@ fn integrity_level(process: HANDLE) -> windows::core::Result<u32> {
     result
 }
 
-fn process_file_name(process: HANDLE) -> String {
+/// Empty when Windows does not say.
+pub(crate) fn process_path(process: HANDLE) -> String {
     let mut buffer = [0u16; 1024];
     let mut length = buffer.len() as u32;
     let ok = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_FORMAT(0), PWSTR(buffer.as_mut_ptr()), &mut length) };
     if ok.is_err() {
         return String::new();
     }
-    let path = String::from_utf16_lossy(&buffer[..length as usize]);
-    path.rsplit('\\').next().unwrap_or_default().to_string()
+    String::from_utf16_lossy(&buffer[..length as usize])
+}
+
+fn process_file_name(process: HANDLE) -> String {
+    process_path(process).rsplit('\\').next().unwrap_or_default().to_string()
 }
 
 pub fn foreground_window() -> Option<ForegroundWindow> {

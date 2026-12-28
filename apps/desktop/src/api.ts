@@ -49,6 +49,8 @@ export interface Settings {
   /** How long summaries are, and what is wanted of them in one's own words. With Pro. */
   kotib_length: SummaryLength;
   kotib_wishes: string;
+  /** Whether the person's AI assistants may read the summaries of their meetings. */
+  kotib_mcp: "on" | "off";
   /** Whether a meeting without a name gets one as it ends. */
   kotib_title: "on" | "off";
   /** A card a minute before a meeting in a connected calendar begins. */
@@ -703,6 +705,19 @@ export const meetingRate = (id: number, useful: boolean) => invoke<void>("meetin
 /** The translation is in the summary by the time it is over. */
 export const meetingTranslate = (id: number, locale: Locale) => invoke<void>("meeting_translate", { id, locale });
 export const meetingAsk = (id: number, question: string, command: MeetingCommand | null = null) => invoke<void>("meeting_ask", { id, question, command });
+export type AssistantId = "claude-code" | "codex" | "claude";
+export interface Assistants {
+  /** Those on this computer. */
+  here: { id: AssistantId; connected: boolean }[];
+  /** What goes into the settings of any other. */
+  snippet: string;
+  /** Which one read something last. */
+  last: { client: string; at: number } | null;
+}
+export const assistants = () => invoke<Assistants>("assistants");
+/** Tells the assistant about Yozma, or takes that out again. */
+export const assistantConnect = (id: AssistantId, on: boolean) => invoke<void>("assistant_connect", { id, on });
+
 /** Where an answer about all the meetings comes from; `startMs` when it rests on something said. */
 export interface RecallSource {
   meeting: number;

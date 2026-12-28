@@ -92,6 +92,7 @@ const state: Settings = {
   kotib_summary: "off",
   kotib_length: "normal",
   kotib_wishes: "",
+  kotib_mcp: "off",
   kotib_title: "on",
   kotib_remind: "on",
   speech_engine: "device",
@@ -261,6 +262,7 @@ let fileItems: FileHistoryItem[] =
       ];
 // Kotib: `?page=kotib` lists one meeting, `?meetings=none` none.
 let recallItems: Recall[] = [];
+let devAssistants = [{ id: "claude-code", connected: false }, { id: "codex", connected: true }];
 const OLDER_MEETINGS = ["Narx va şartnoma", "Mijoz bilan taqdimot", "Haftalik reja", "Yangi xodim bilan suhbat", "Sayt dizayni"];
 let meetingItems: Meeting[] =
   query.get("meetings") === "none"
@@ -918,6 +920,19 @@ mockIPC((command, args) => {
           meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, answers: [...item.answers, answer] } : item));
           done(undefined);
         }, 2200),
+      );
+    }
+    case "assistants":
+      return { here: devAssistants, snippet: '{ "mcpServers": { "yozma": {} } }', last: { client: "claude-code", at: now - 3 * 60_000 } };
+    case "assistant_connect": {
+      // `?mcp=fail` fails.
+      const { id, on } = args as { id: string; on: boolean };
+      return new Promise((done, failed) =>
+        setTimeout(() => {
+          if (query.get("mcp") === "fail") return failed("failed");
+          devAssistants = devAssistants.map((one) => (one.id === id ? { ...one, connected: on } : one));
+          done(undefined);
+        }, 900),
       );
     }
     case "recalls":

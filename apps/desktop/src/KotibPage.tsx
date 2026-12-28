@@ -23,6 +23,7 @@ import { MeetingRecall } from "./MeetingRecall";
 import { startProblem } from "./meetings";
 import { PageHead } from "./PageHead";
 import { usePlan } from "./AccountPanel";
+import { AssistantRows } from "./AssistantRows";
 import { Select } from "./Select";
 import { ToggleRow } from "./SettingsPage";
 import { MEETING_KEYS } from "./shortcut";
@@ -39,6 +40,8 @@ export function KotibPage({
   onLength,
   wishes,
   onWishes,
+  mcp,
+  onMcp,
   naming,
   onNaming,
   remind,
@@ -59,6 +62,9 @@ export function KotibPage({
   onLength: (length: SummaryLength) => void;
   wishes: string;
   onWishes: (wishes: string) => void;
+  /** Whether the person's AI assistants may read the summaries. */
+  mcp: boolean;
+  onMcp: (on: boolean) => void;
   /** Whether a meeting without a name gets one as it ends. */
   naming: boolean;
   onNaming: (on: boolean) => void;
@@ -212,6 +218,7 @@ export function KotibPage({
           <ToggleRow label="kotib.autoName" hint="kotib.autoNameHint" on={naming} onChange={onNaming} />
           <ToggleRow label="kotib.auto" hint="kotib.autoHint" on={auto} onChange={onAuto} />
           <SummaryWishes length={length} onLength={onLength} wishes={wishes} onWishes={onWishes} onPlans={onPlans} />
+          <AssistantRows on={mcp} onChange={onMcp} />
           <div className="group-row">
             <div>
               <h3>{t("kotib.sync")}</h3>

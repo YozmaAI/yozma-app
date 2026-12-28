@@ -26,6 +26,8 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 use updates::Updates;
+use yozma_app::assistants::connect::{self, Assistant, Places};
+use yozma_app::assistants::{self, MCP_SETTING};
 use yozma_app::recall::Recalled;
 use yozma_app::{
     Account, App, AppConfig, AudioChoice, CalendarNews, CalendarProblem, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError,
@@ -102,6 +104,8 @@ struct SettingsDto {
     kotib_length: String,
     /// What the person wants of every summary, in their own words.
     kotib_wishes: String,
+    /// Whether the person's AI assistants may read the summaries of their meetings.
+    kotib_mcp: String,
     theme: String,
     mic_device: String,
     hotkey: String,
@@ -983,6 +987,53 @@ fn recalls_clear(app: State<'_, App>) -> Result<(), String> {
     app.store().delete_recalls().map_err(describe)
 }
 
+#[derive(Serialize)]
+struct AssistantDto {
+    /// `claude-code`, `codex` or `claude`.
+    id: &'static str,
+    connected: bool,
+}
+
+#[derive(Serialize)]
+struct AssistantsDto {
+    /// Those on this computer.
+    here: Vec<AssistantDto>,
+    /// What goes into the settings of any other.
+    snippet: String,
+    /// Which one read something last, and when: `{ client, at }`.
+    last: Option<serde_json::Value>,
+}
+
+/// The AI assistants that may read the summaries of meetings, once `kotib_mcp` is on.
+#[tauri::command(async)]
+fn assistants(app: State<'_, App>) -> Result<AssistantsDto, String> {
+    let exe = std::env::current_exe().map_err(describe)?;
+    let places = Places::here();
+    let here = |places: &Places| {
+        let found = Assistant::ALL.into_iter().filter(|one| places.has(*one));
+        found.map(|one| AssistantDto { id: one.as_str(), connected: places.knows(one, &exe) }).collect()
+    };
+    let last = app.store().hub_setting(assistants::LAST_SETTING).map_err(describe)?;
+    Ok(AssistantsDto {
+        here: places.as_ref().map(here).unwrap_or_default(),
+        snippet: connect::snippet(&exe),
+        last: last.and_then(|last| serde_json::from_str(&last).ok()),
+    })
+}
+
+/// Tells the assistant about Yozma, or takes that out again. Fails with not_found or failed.
+#[tauri::command(async)]
+fn assistant_connect(app: State<'_, App>, id: String, on: bool) -> Result<(), &'static str> {
+    let assistant = Assistant::parse(&id).ok_or("not_found")?;
+    let places = Places::here().ok_or("not_found")?;
+    if !on {
+        return places.disconnect(assistant);
+    }
+    places.connect(assistant, &std::env::current_exe().map_err(|_| "failed")?)?;
+    app.store().count_use("kotib.mcp_connect");
+    Ok(())
+}
+
 /// One being recorded is stopped first.
 #[tauri::command(async)]
 fn meeting_delete(app: State<'_, App>, id: i64) -> Result<(), String> {
@@ -1713,6 +1764,7 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         kotib_title: hub_setting_or(&app, TITLE_SETTING, "on"),
         kotib_length: hub_setting_or(&app, LENGTH_SETTING, "normal"),
         kotib_wishes: hub_setting_or(&app, WISHES_SETTING, ""),
+        kotib_mcp: hub_setting_or(&app, MCP_SETTING, "off"),
         kotib_remind: hub_setting_or(&app, REMIND_SETTING, "on"),
         mic_device: hub_setting_or(&app, "mic_device", ""),
         hotkey: hub_setting_or(&app, "hotkey", yozma_win::hook::DEFAULT_HOTKEY),
@@ -1880,6 +1932,7 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "dictionary_learning" | call_card::SETTING | SUMMARY_SETTING | TITLE_SETTING | REMIND_SETTING | USAGE_COUNTS_SETTING => {
             matches!(value, "on" | "off")
         }
+        MCP_SETTING => matches!(value, "on" | "off"),
         LENGTH_SETTING => matches!(value, "short" | "normal" | "detailed"),
         WISHES_SETTING => value.chars().count() <= MAX_WISHES_CHARS,
         "script" => matches!(value, "latin" | "cyrillic"),
@@ -2281,6 +2334,10 @@ fn dev_sign_in() -> Option<String> {
 static BORN: OnceLock<std::time::Instant> = OnceLock::new();
 
 fn main() {
+    // An assistant started it to ask about the meetings. No window, and nothing but answers on the output.
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        return yozma_app::assistants::run_bridge();
+    }
     let _ = BORN.set(std::time::Instant::now());
     #[cfg(target_os = "linux")]
     yozma_win::system::prepare_display();
@@ -2371,6 +2428,8 @@ fn main() {
             recalls,
             recall_ask,
             recalls_clear,
+            assistants,
+            assistant_connect,
             meeting_delete,
             call_card::call_card,
             call_card::call_card_accept,

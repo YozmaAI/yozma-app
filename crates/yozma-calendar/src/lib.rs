@@ -8,6 +8,7 @@ mod links;
 mod times;
 
 pub use links::link;
+pub use times::utc_offset_minutes;
 
 use calcard::icalendar::{
     ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarParameterName, ICalendarProperty, ICalendarValue,

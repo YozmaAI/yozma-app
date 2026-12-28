@@ -260,6 +260,8 @@ pub fn install(handle: &AppHandle) -> Result<(), String> {
     // To the keychain the next version is another program, and it would ask for the person's password.
     #[cfg(target_os = "macos")]
     yozma_win::credentials::hand_over();
+    #[cfg(windows)]
+    yozma_win::system::end_other_copies();
     let installed = ready.update.install(bytes).map_err(|error| error.to_string());
     // The Windows installer starts the new version by itself, and this is not reached there.
     if installed.is_ok() && yozma_win::system::open_again_after_quit(hub_open) {

@@ -423,6 +423,8 @@ export function App() {
                 onLength={(length) => void choose("kotib_length", length)}
                 wishes={current.kotib_wishes}
                 onWishes={(wishes) => void choose("kotib_wishes", wishes)}
+                mcp={current.kotib_mcp === "on"}
+                onMcp={(on) => void choose("kotib_mcp", on ? "on" : "off")}
                 naming={current.kotib_title === "on"}
                 onNaming={(on) => void choose("kotib_title", on ? "on" : "off")}
                 remind={current.kotib_remind === "on"}
