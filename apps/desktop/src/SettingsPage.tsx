@@ -12,7 +12,7 @@ import { type MicDevice, type SettingKey, type Settings, account, clearHistory, 
 import { VOICE_CONSENT_VERSION } from "../../../packages/shared/src/plans";
 import { LOCALES, LOCALE_NAMES, type MessageKey, useT } from "./i18n";
 import { writingSample } from "./setup-flow";
-import { IS_LINUX, IS_MAC, shortcutLabel } from "./shortcut";
+import { CAN_TALK, IS_LINUX, IS_MAC, assistantKeyFor, shortcutLabel } from "./shortcut";
 import { useUpdate } from "./use-update";
 
 export type Section = "general" | "speech" | "style" | "system" | "account" | "billing" | "privacy";
@@ -65,7 +65,7 @@ export function ToggleRow({ label, hint, on, onChange, disabled }: { label: Mess
 function General({ current, onChoose }: Shared) {
   const t = useT();
   const shared = { current, onChoose };
-  const [dialog, setDialog] = useState<"mic" | "shortcut" | null>(null);
+  const [dialog, setDialog] = useState<"mic" | "shortcut" | "assistant" | null>(null);
   const [devices, setDevices] = useState<MicDevice[]>([]);
 
   useEffect(() => {
@@ -73,6 +73,12 @@ function General({ current, onChoose }: Shared) {
       .then(setDevices)
       .catch(() => setDevices([]));
   }, [dialog]);
+
+  const talk = (on: boolean) => {
+    const key = assistantKeyFor(current.hotkey, current.assistant_key);
+    if (on && key !== current.assistant_key) onChoose("assistant_key", key);
+    onChoose("assistant_voice", on ? "on" : "off");
+  };
 
   const micName = devices.find((device) => device.id === current.mic_device)?.name ?? t("settings.micAuto");
 
@@ -89,6 +95,18 @@ function General({ current, onChoose }: Shared) {
             {t("settings.change")}
           </button>
         </div>
+        {CAN_TALK && current.on_device && <ToggleRow label="talk.title" hint="talk.hint" on={current.assistant_voice === "on"} onChange={talk} />}
+        {CAN_TALK && current.on_device && current.assistant_voice === "on" && (
+          <div className="group-row">
+            <div>
+              <h3>{t("talk.key")}</h3>
+              <p>{withKeycap(t("talk.keyHint"), "plain", shortcutLabel(current.assistant_key))}</p>
+            </div>
+            <button type="button" className="btn wide" onClick={() => setDialog("assistant")}>
+              {t("settings.change")}
+            </button>
+          </div>
+        )}
         <div className="group-row">
           <div>
             <h3>{t("settings.microphone")}</h3>
@@ -112,6 +130,7 @@ function General({ current, onChoose }: Shared) {
       </div>
       {dialog === "mic" && <MicDialog current={current} onChoose={onChoose} onClose={() => setDialog(null)} />}
       {dialog === "shortcut" && <ShortcutDialog current={current} onChoose={onChoose} onClose={() => setDialog(null)} />}
+      {dialog === "assistant" && <ShortcutDialog setting="assistant_key" current={current} onChoose={onChoose} onClose={() => setDialog(null)} />}
     </>
   );
 }

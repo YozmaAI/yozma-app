@@ -5,14 +5,15 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use yozma_core::Assistant;
 use yozma_core::ErrorCode;
 use yozma_core::Trigger;
 use yozma_core::audio::CHUNK_SAMPLES;
 use yozma_core::engine::{Deps, Engine, EngineEvent, Hotkey};
 use yozma_core::fake::{FakeAudio, FakeBar, FakeDesktop, FakeReply, FakeRewriter, FakeStore, FakeStt};
 use yozma_core::ports::{
-    BarAction, BarView, Cue, Notice, PlanLimits, RewriteTask, Rewriter, SttEvent, SttEvents, SttFailure, SttProvider, SttRequest,
-    SttSession,
+    BarAction, BarView, Cue, Notice, PlanLimits, RewriteTask, Rewriter, ShortText, SttEvent, SttEvents, SttFailure, SttProvider,
+    SttRequest, SttSession,
 };
 use yozma_core::session::TAIL_MS;
 use yozma_core::settings::{BAR_X_MIDDLE, BarPosition, Cleanup, SpeechEngine};
@@ -37,6 +38,7 @@ struct Setup {
     limits: Arc<PlanLimits>,
     russian: Option<Arc<FakeStt>>,
     fallback: Option<Arc<FakeStt>>,
+    on_device: Option<Arc<FakeStt>>,
     rewriter: Option<Arc<FakeRewriter>>,
     store: FakeStore,
     desktop: FakeDesktop,
@@ -54,6 +56,7 @@ impl Setup {
             limits: Arc::default(),
             russian: None,
             fallback: None,
+            on_device: None,
             rewriter: None,
             store,
             desktop: FakeDesktop::default(),
@@ -74,6 +77,7 @@ impl Setup {
             stt: self.other_stt.unwrap_or(self.stt as Arc<dyn SttProvider>),
             russian: self.russian.map(|russian| russian as Arc<dyn SttProvider>),
             fallback: self.fallback.map(|fallback| fallback as Arc<dyn SttProvider>),
+            on_device: self.on_device.map(|device| [device.clone() as Arc<dyn SttProvider>, device]),
             rewriter: self.rewriter.map(|rewriter| rewriter as Arc<dyn Rewriter>),
             desktop: Box::new(desktop.clone()),
             bar: Box::new(bar.clone()),
@@ -1228,4 +1232,85 @@ fn clicks_are_no_longer_watched_once_the_dictation_is_history() {
     rig.send(EngineEvent::Hotkey(Hotkey::Cancel));
     rig.wait_for_state("cancelled");
     wait_until(|| !rig.desktop.watching.load(Ordering::SeqCst), "the watch to end");
+}
+
+/// Something said to an assistant on the other key. The provider for typing hears something else.
+fn telling(said: &str, open: &[Assistant]) -> Rig {
+    let mut setup = Setup::new(FakeStt::text("bulutdan"));
+    setup.on_device = Some(Arc::new(FakeStt::text(said)));
+    setup.store.settings.lock().unwrap().save_audio = true;
+    *setup.desktop.assistants.lock().unwrap() = open.to_vec();
+    setup.start()
+}
+
+fn tell(rig: &Rig) {
+    rig.send(EngineEvent::Hotkey(Hotkey::Start(Trigger::Assistant)));
+    wait_until(|| rig.mic_open.load(Ordering::SeqCst), "mic open");
+    wait_until(|| rig.audio_delivered.load(Ordering::SeqCst) >= rig.audio_chunks, "all the audio");
+    rig.release();
+}
+
+#[test]
+fn what_is_said_to_an_assistant_goes_to_the_one_used_last_and_nowhere_else() {
+    let rig = telling("Testlarni yurit,\nyiqilganini tuzat.", &[Assistant::Claude, Assistant::Codex]);
+    tell(&rig);
+    let shown = ShortText::new("Testlarni yurit, yiqilganini tuzat.");
+    rig.wait_for_view(BarView::Telling { to: Assistant::Claude, text: shown, asks: false });
+    assert!(rig.desktop.told.lock().unwrap().is_empty(), "shown before it goes");
+    assert!(rig.desktop.cancel_armed.load(Ordering::SeqCst));
+    assert!(rig.bar.live.lock().unwrap().iter().any(|text| text == "Claude Code tinglayapti"));
+
+    rig.wait_for_view(BarView::Notice(Notice::Told(Assistant::Claude)));
+    assert_eq!(*rig.desktop.told.lock().unwrap(), [(Assistant::Claude, "Testlarni yurit, yiqilganini tuzat.".to_string())]);
+    assert!(rig.desktop.inserted.lock().unwrap().is_empty(), "nothing where the cursor is");
+    assert!(rig.store.saved.lock().unwrap().is_empty(), "not in the history, so not among the counted words");
+}
+
+#[test]
+fn an_assistant_named_at_the_start_gets_it_without_the_name() {
+    let rig = telling("Kodeksga ayt, testlarni yurit", &[Assistant::Claude, Assistant::Codex]);
+    tell(&rig);
+    rig.wait_for_view(BarView::Notice(Notice::Told(Assistant::Codex)));
+    assert_eq!(*rig.desktop.told.lock().unwrap(), [(Assistant::Codex, "testlarni yurit".to_string())]);
+}
+
+#[test]
+fn one_named_but_not_open_gets_nothing_and_neither_does_the_other() {
+    let rig = telling("Kodeksga ayt, testlarni yurit", &[Assistant::Claude]);
+    tell(&rig);
+    rig.wait_for_view(BarView::TextReady { code: ErrorCode::AssistantGone });
+    rig.send(EngineEvent::Bar(BarAction::Copy));
+    wait_until(|| !rig.desktop.copied.lock().unwrap().is_empty(), "the words to be copied");
+    assert_eq!(*rig.desktop.copied.lock().unwrap(), ["testlarni yurit"]);
+    assert!(rig.desktop.told.lock().unwrap().is_empty());
+}
+
+#[test]
+fn esc_while_it_is_shown_sends_nothing() {
+    let rig = telling("Hammasini oʻchir", &[Assistant::Claude]);
+    tell(&rig);
+    wait_until(|| rig.views().iter().any(|view| matches!(view, BarView::Telling { .. })), "the words on the bar");
+    rig.send(EngineEvent::Hotkey(Hotkey::Cancel));
+    rig.wait_for_view(BarView::Cancelled);
+    std::thread::sleep(Duration::from_millis(yozma_core::session::CONFIRM_MS + 200));
+    assert!(rig.desktop.told.lock().unwrap().is_empty());
+}
+
+#[test]
+fn with_no_assistant_open_nothing_is_heard() {
+    let rig = telling("Testlarni yurit", &[]);
+    rig.send(EngineEvent::Hotkey(Hotkey::Start(Trigger::Assistant)));
+    rig.wait_for_view(BarView::Notice(Notice::NoAssistant));
+    wait_until(|| !rig.mic_open.load(Ordering::SeqCst), "the microphone to close");
+}
+
+#[test]
+fn without_speech_on_this_device_the_other_key_does_nothing() {
+    let setup = Setup::new(FakeStt::text("bulutdan"));
+    *setup.desktop.assistants.lock().unwrap() = vec![Assistant::Claude];
+    let rig = setup.start();
+    rig.send(EngineEvent::Hotkey(Hotkey::Start(Trigger::Assistant)));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!rig.mic_open.load(Ordering::SeqCst));
+    assert!(rig.views().is_empty());
 }

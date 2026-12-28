@@ -8,8 +8,10 @@
 
 #[cfg(windows)]
 fn views() -> Vec<(&'static str, yozma_core::ports::BarView)> {
-    use yozma_core::ErrorCode;
-    use yozma_core::ports::{BarView, Notice};
+    use yozma_core::ports::{BarView, Notice, ShortText};
+    use yozma_core::{Assistant, ErrorCode};
+    let telling = |text: &str, asks| BarView::Telling { to: Assistant::Claude, text: ShortText::new(text), asks };
+    let long = "Testlarni yurit, yiqilganlarini birma-bir tuzat, keyin nima özgarganini menga qisqa qilib yozib ber va kommit qil";
     vec![
         ("idle", BarView::Idle),
         ("listening", BarView::Listening { hands_free: false, warning: None }),
@@ -22,6 +24,12 @@ fn views() -> Vec<(&'static str, yozma_core::ports::BarView)> {
         ("offline", BarView::Failed { code: ErrorCode::NetOffline, can_retry: true }),
         ("mic denied", BarView::Failed { code: ErrorCode::MicDeniedDesktop, can_retry: false }),
         ("notice", BarView::Notice(Notice::Busy)),
+        ("telling", telling("Testlarni yurit, yiqilganini tuzat", false)),
+        ("telling long", telling(long, false)),
+        ("telling asks", telling("Ha", true)),
+        ("told", BarView::Notice(Notice::Told(Assistant::Claude))),
+        ("no assistant", BarView::Notice(Notice::NoAssistant)),
+        ("assistant asks", BarView::TextReady { code: ErrorCode::AssistantAsks }),
         ("idle again", BarView::Idle),
     ]
 }

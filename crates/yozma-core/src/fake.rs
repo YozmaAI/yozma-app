@@ -1,6 +1,7 @@
 //! Deterministic stand-ins for everything outside the engine, used by tests and by the
 //! headless runner when no microphone, network or speaking human is available.
 
+use crate::assistant::Assistant;
 use crate::errors::ErrorCode;
 use crate::ports::{
     AudioCapture, AudioEvent, AudioEvents, AudioSource, BarSink, BarView, Desktop, InsertOutcome, RewriteTask, Rewriter, SessionStore,
@@ -276,6 +277,9 @@ pub struct FakeDesktop {
     pub touches: Arc<Mutex<crate::ports::Touches>>,
     /// Clicks are told of only between `writes_live` and `live_over`, as on Windows.
     pub watching: Arc<AtomicBool>,
+    /// The assistants that are open, the last used first, and what was written to them.
+    pub assistants: Arc<Mutex<Vec<Assistant>>>,
+    pub told: Arc<Mutex<Vec<(Assistant, String)>>>,
     seen: Arc<Mutex<crate::ports::Touches>>,
 }
 
@@ -298,6 +302,8 @@ impl Default for FakeDesktop {
             field_was: Arc::default(),
             touches: Arc::default(),
             watching: Arc::default(),
+            assistants: Arc::default(),
+            told: Arc::default(),
             seen: Arc::default(),
         }
     }
@@ -354,6 +360,18 @@ impl Desktop for FakeDesktop {
     fn writes_live(&mut self, _target: &Target) -> bool {
         self.watching.store(true, Ordering::SeqCst);
         self.writes_live.load(Ordering::SeqCst)
+    }
+
+    fn find_assistants(&mut self, found: Box<dyn FnOnce(Vec<Assistant>) + Send>) {
+        found(self.assistants.lock().unwrap().clone());
+    }
+
+    fn tell(&mut self, to: Assistant, text: &str) -> Result<(), ErrorCode> {
+        if let Some(code) = *self.refuse_with.lock().unwrap() {
+            return Err(code);
+        }
+        self.told.lock().unwrap().push((to, text.to_string()));
+        Ok(())
     }
 
     fn touches(&mut self) -> crate::ports::Touches {

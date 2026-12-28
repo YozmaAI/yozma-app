@@ -4,12 +4,14 @@
 //! ```text
 //! idle > arming > recording > stopping > transcribing > processing > inserting > done
 //! recording, stopping, transcribing, processing > cancelled (undo for a few seconds)
+//! processing > confirming > inserting, when talking to an assistant: Esc still takes it back
 //! any active phase > failed(code)   [retry only while the audio is still in memory]
 //! inserting > copied (could not insert, the text is ready)
 //! ```
 
+use crate::assistant::Assistant;
 use crate::errors::ErrorCode;
-use crate::ports::{BarAction, BarView, Cue, Notice, SttFailure};
+use crate::ports::{BarAction, BarView, Cue, Notice, ShortText, SttFailure};
 
 /// Audio captured after the key is released, so the last syllable is not cut off. People let go
 /// once they have finished speaking, and test-build logs showed this wait as pure delay at 300 ms.
@@ -32,11 +34,17 @@ pub const CANCEL_WINDOW_MS: u64 = 10_000;
 pub const RETRY_WINDOW_MS: u64 = 5 * 60 * 1_000;
 pub const TEXT_READY_MS: u64 = 12_000;
 pub const NOTICE_MS: u64 = 2_500;
+/// How long what was said to an assistant is shown before it goes.
+pub const CONFIRM_MS: u64 = 1_500;
+/// How long it waits for a yes when it does not go by itself.
+pub const ASK_MS: u64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
     PushToTalk,
     HandsFree,
+    /// The other key: what is said goes to a coding assistant that is open.
+    Assistant,
 }
 
 impl Trigger {
@@ -44,6 +52,7 @@ impl Trigger {
         match self {
             Trigger::PushToTalk => "push_to_talk",
             Trigger::HandsFree => "hands_free",
+            Trigger::Assistant => "assistant",
         }
     }
 }
@@ -56,6 +65,8 @@ pub enum Phase {
     Stopping,
     Transcribing,
     Processing,
+    /// What was said to an assistant is on the bar, and can still be taken back.
+    Confirming,
     Inserting,
     Done,
     Copied,
@@ -66,7 +77,16 @@ pub enum Phase {
 impl Phase {
     /// A dictation is under way and a second one may not begin.
     pub fn is_active(self) -> bool {
-        matches!(self, Phase::Arming | Phase::Recording | Phase::Stopping | Phase::Transcribing | Phase::Processing | Phase::Inserting)
+        matches!(
+            self,
+            Phase::Arming
+                | Phase::Recording
+                | Phase::Stopping
+                | Phase::Transcribing
+                | Phase::Processing
+                | Phase::Confirming
+                | Phase::Inserting
+        )
     }
 
     pub fn can_cancel(self) -> bool {
@@ -82,6 +102,7 @@ impl Phase {
             Phase::Stopping => "stopping",
             Phase::Transcribing => "transcribing",
             Phase::Processing => "processing",
+            Phase::Confirming => "confirming",
             Phase::Inserting => "inserting",
             Phase::Done => "done",
             Phase::Copied => "copied",
@@ -101,6 +122,7 @@ pub enum Timer {
     CancelWindow,
     RetryWindow,
     Notice,
+    Confirm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +152,16 @@ pub enum Input {
         changed: bool,
     },
     InsertDone(InsertResult),
+    /// No assistant is open to be talked to.
+    NoAssistant,
+    /// What was said to an assistant is ready to go. `asks`: only once the person says so.
+    ReadyToTell {
+        to: Assistant,
+        text: ShortText,
+        asks: bool,
+    },
+    /// It arrived there, or why it did not.
+    Told(Result<Assistant, ErrorCode>),
     UndoDone {
         ok: bool,
     },
@@ -164,6 +196,8 @@ pub enum Effect {
     CloseStt,
     Process(String),
     Insert,
+    /// Hand what was said to the assistant.
+    Tell,
     InsertLast,
     Copy,
     UndoInsert {
@@ -180,7 +214,7 @@ pub enum Effect {
     Persist(Phase),
 }
 
-const ALL_TIMERS: [Timer; 8] = [
+const ALL_TIMERS: [Timer; 9] = [
     Timer::Tail,
     Timer::SttDeadline,
     Timer::MicSilence,
@@ -189,6 +223,7 @@ const ALL_TIMERS: [Timer; 8] = [
     Timer::CancelWindow,
     Timer::RetryWindow,
     Timer::Notice,
+    Timer::Confirm,
 ];
 
 #[derive(Debug)]
@@ -197,6 +232,8 @@ pub struct Machine {
     /// What the bar shows when no short notice is covering it.
     view: BarView,
     hands_free: bool,
+    /// It is said to an assistant, not typed.
+    telling: bool,
     /// The live connection died while recording. Audio is still arriving and is not lost.
     stt_failure: Option<SttFailure>,
     fallback_tried: bool,
@@ -205,7 +242,15 @@ pub struct Machine {
 
 impl Machine {
     pub fn new(has_fallback: bool) -> Self {
-        Self { phase: Phase::Idle, view: BarView::Idle, hands_free: false, stt_failure: None, fallback_tried: false, has_fallback }
+        Self {
+            phase: Phase::Idle,
+            view: BarView::Idle,
+            hands_free: false,
+            telling: false,
+            stt_failure: None,
+            fallback_tried: false,
+            has_fallback,
+        }
     }
 
     pub fn phase(&self) -> Phase {
@@ -291,6 +336,38 @@ impl Machine {
                     }
                 }
             }
+            Input::NoAssistant => match self.phase {
+                Phase::Arming | Phase::Recording if self.telling => {
+                    self.on_discard(&mut out);
+                    out.push(Effect::ResetGesture);
+                    self.notice(Notice::NoAssistant, &mut out);
+                }
+                // The one named is not there, or none was by the time the words were in.
+                Phase::Processing if self.telling => {
+                    out.push(Effect::WipeAudio);
+                    self.text_ready(ErrorCode::AssistantGone, &mut out);
+                }
+                _ => {}
+            },
+            Input::ReadyToTell { to, text, asks } => {
+                if self.phase == Phase::Processing {
+                    self.phase = Phase::Confirming;
+                    self.show(BarView::Telling { to, text, asks }, &mut out);
+                    out.push(Effect::SetTimer(Timer::Confirm, if asks { ASK_MS } else { CONFIRM_MS }));
+                }
+            }
+            Input::Told(result) => {
+                if self.phase == Phase::Inserting {
+                    match result {
+                        Ok(to) => {
+                            self.phase = Phase::Idle;
+                            self.view = BarView::Idle;
+                            self.notice(Notice::Told(to), &mut out);
+                        }
+                        Err(code) => self.text_ready(code, &mut out),
+                    }
+                }
+            }
             Input::UndoDone { ok } => {
                 if self.phase == Phase::Done {
                     out.push(Effect::CancelTimer(Timer::UndoWindow));
@@ -360,6 +437,7 @@ impl Machine {
 
         self.phase = Phase::Arming;
         self.hands_free = trigger == Trigger::HandsFree;
+        self.telling = trigger == Trigger::Assistant;
         self.stt_failure = None;
         self.fallback_tried = false;
         out.extend([
@@ -411,7 +489,8 @@ impl Machine {
 
     fn on_stt_failure(&mut self, failure: SttFailure, out: &mut Vec<Effect>) {
         out.extend([Effect::CancelTimer(Timer::SttDeadline), Effect::CloseStt]);
-        if failure.try_fallback && self.has_fallback && !self.fallback_tried {
+        // What is said to an assistant is heard on this computer or not at all.
+        if failure.try_fallback && self.has_fallback && !self.fallback_tried && !self.telling {
             self.fallback_tried = true;
             self.phase = Phase::Transcribing;
             self.send_retained_audio(SttRoute::Fallback, out);
@@ -444,6 +523,7 @@ impl Machine {
                     out.push(Effect::LatchGesture);
                 }
             }
+            (BarAction::Tell, Phase::Confirming) => self.tell(out),
             (BarAction::FinishDictation, _) => self.on_stop(out),
             (BarAction::CancelDictation, _) => self.on_cancel(out),
             (BarAction::Copy, _) if !self.phase.is_active() => out.push(Effect::Copy),
@@ -483,6 +563,14 @@ impl Machine {
             // The timer starts when the device opens, so this cannot happen; should it, the
             // silence is judged once there is something to judge.
             (Timer::MicSilence, Phase::Arming) => out.push(Effect::SetTimer(Timer::MicSilence, MIC_SILENCE_MS)),
+            (Timer::Confirm, Phase::Confirming) => {
+                if matches!(self.view, BarView::Telling { asks: true, .. }) {
+                    // Nobody said yes.
+                    self.on_cancel(out);
+                } else {
+                    self.tell(out);
+                }
+            }
             (Timer::MaxLength, _) => self.on_stop(out),
             (Timer::UndoWindow, Phase::Done) => self.return_to_idle(out),
             (Timer::CancelWindow, Phase::Cancelled) | (Timer::RetryWindow, Phase::Failed(_)) => {
@@ -498,6 +586,13 @@ impl Machine {
             (Timer::Notice, _) => out.push(Effect::Show(self.view)),
             _ => {}
         }
+    }
+
+    fn tell(&mut self, out: &mut Vec<Effect>) {
+        self.phase = Phase::Inserting;
+        out.extend([Effect::CancelTimer(Timer::Confirm), Effect::WipeAudio]);
+        self.show(BarView::Processing, out);
+        out.push(Effect::Tell);
     }
 
     fn return_to_idle(&mut self, out: &mut Vec<Effect>) {
@@ -629,6 +724,107 @@ mod tests {
 
         machine.step(Input::TimerFired(Timer::UndoWindow));
         assert_eq!(machine.phase(), Phase::Idle);
+    }
+
+    fn telling() -> Machine {
+        let mut machine = Machine::new(true);
+        machine.step(Input::Start(Trigger::Assistant));
+        machine.step(Input::MicOpened);
+        machine.step(Input::Stop);
+        machine.step(Input::TimerFired(Timer::Tail));
+        machine.step(Input::SttFinal("testlarni yurit".into()));
+        assert_eq!(machine.phase(), Phase::Processing);
+        machine
+    }
+
+    fn ready(asks: bool) -> Input {
+        Input::ReadyToTell { to: Assistant::Claude, text: ShortText::new("testlarni yurit"), asks }
+    }
+
+    #[test]
+    fn what_is_said_to_an_assistant_is_shown_first_and_then_goes() {
+        let mut machine = telling();
+        let effects = machine.step(ready(false));
+        assert_eq!(machine.phase(), Phase::Confirming);
+        assert!(effects.contains(&Effect::SetTimer(Timer::Confirm, CONFIRM_MS)));
+        assert!(!effects.contains(&Effect::Tell), "not before the person has seen it");
+        assert!(machine.phase().can_cancel(), "Esc is ours while it is shown");
+
+        let effects = machine.step(Input::TimerFired(Timer::Confirm));
+        assert_eq!(machine.phase(), Phase::Inserting);
+        assert!(effects.contains(&Effect::Tell));
+        assert!(!effects.contains(&Effect::Insert), "nothing is typed where the cursor is");
+
+        let effects = machine.step(Input::Told(Ok(Assistant::Claude)));
+        assert_eq!(machine.phase(), Phase::Idle);
+        assert!(effects.contains(&Effect::Show(BarView::Notice(Notice::Told(Assistant::Claude)))));
+    }
+
+    #[test]
+    fn esc_keeps_it_from_the_assistant_and_it_can_be_brought_back() {
+        let mut machine = telling();
+        machine.step(ready(false));
+        let effects = machine.step(Input::Cancel);
+        assert_eq!(machine.phase(), Phase::Cancelled);
+        assert!(effects.contains(&Effect::CancelTimer(Timer::Confirm)));
+        assert!(machine.step(Input::TimerFired(Timer::Confirm)).is_empty(), "a late timer sends nothing");
+
+        machine.step(Input::Action(BarAction::UndoCancel));
+        machine.step(Input::SttFinal("testlarni yurit".into()));
+        machine.step(ready(false));
+        assert_eq!(machine.phase(), Phase::Confirming, "shown again, not sent at once");
+    }
+
+    #[test]
+    fn a_word_or_so_waits_for_a_yes_and_goes_nowhere_without_one() {
+        let mut machine = telling();
+        machine.step(ready(true));
+        let effects = machine.step(Input::TimerFired(Timer::Confirm));
+        assert_eq!(machine.phase(), Phase::Cancelled);
+        assert!(!effects.contains(&Effect::Tell));
+
+        let mut machine = telling();
+        machine.step(ready(true));
+        assert!(machine.step(Input::Action(BarAction::Tell)).contains(&Effect::Tell));
+    }
+
+    #[test]
+    fn with_no_assistant_open_the_recording_ends_and_the_bar_says_so() {
+        let mut machine = Machine::new(true);
+        machine.step(Input::Start(Trigger::Assistant));
+        machine.step(Input::MicOpened);
+        let effects = machine.step(Input::NoAssistant);
+        assert_eq!(machine.phase(), Phase::Idle);
+        assert!(effects.contains(&Effect::CloseMic));
+        assert!(effects.contains(&Effect::WipeAudio));
+        assert!(effects.contains(&Effect::Show(BarView::Notice(Notice::NoAssistant))));
+        assert!(machine.step(Input::Stop).is_empty(), "letting the key go changes nothing");
+
+        let mut dictating = recording();
+        assert!(dictating.step(Input::NoAssistant).is_empty(), "a dictation needs none");
+    }
+
+    #[test]
+    fn an_assistant_that_cannot_take_it_leaves_the_words_to_be_copied() {
+        let mut machine = telling();
+        machine.step(ready(false));
+        machine.step(Input::TimerFired(Timer::Confirm));
+        let effects = machine.step(Input::Told(Err(ErrorCode::AssistantAsks)));
+        assert_eq!(machine.phase(), Phase::Copied);
+        assert!(effects.contains(&Effect::Show(BarView::TextReady { code: ErrorCode::AssistantAsks })));
+        assert_eq!(machine.step(Input::Action(BarAction::Copy)), [Effect::Copy]);
+    }
+
+    #[test]
+    fn what_is_said_to_an_assistant_never_goes_to_the_cloud() {
+        let mut machine = Machine::new(true);
+        machine.step(Input::Start(Trigger::Assistant));
+        machine.step(Input::MicOpened);
+        machine.step(Input::Stop);
+        machine.step(Input::TimerFired(Timer::Tail));
+        let effects = machine.step(Input::SttFailed(failure(ErrorCode::SttFailed, true)));
+        assert!(!effects.contains(&Effect::OpenStt(SttRoute::Fallback)));
+        assert_eq!(machine.phase(), Phase::Failed(ErrorCode::SttFailed));
     }
 
     #[test]

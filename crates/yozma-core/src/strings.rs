@@ -1,5 +1,6 @@
 //! Bar wording other than errors, in all four interface languages.
 
+use crate::assistant::Assistant;
 use crate::errors::Locale;
 use crate::ports::Notice;
 use std::borrow::Cow;
@@ -16,10 +17,24 @@ pub enum Label {
     Restore,
     /// Accessible name for the × button.
     Close,
+    /// Lets an assistant have what was said.
+    Send,
+    /// Keeps it from the assistant.
+    Keep,
 }
 
 impl Label {
-    pub const ALL: [Label; 7] = [Label::Hint, Label::Meeting, Label::Undo, Label::Original, Label::Cancelled, Label::Restore, Label::Close];
+    pub const ALL: [Label; 9] = [
+        Label::Hint,
+        Label::Meeting,
+        Label::Undo,
+        Label::Original,
+        Label::Cancelled,
+        Label::Restore,
+        Label::Close,
+        Label::Send,
+        Label::Keep,
+    ];
 
     pub fn text(self, locale: Locale) -> &'static str {
         match (self, locale) {
@@ -51,6 +66,14 @@ impl Label {
             (Label::Close, Locale::UzCyrillic) => "Ёпиш",
             (Label::Close, Locale::Russian) => "Закрыть",
             (Label::Close, Locale::English) => "Close",
+            (Label::Send, Locale::UzLatin) => "Yuboriş",
+            (Label::Send, Locale::UzCyrillic) => "Юбориш",
+            (Label::Send, Locale::Russian) => "Отправить",
+            (Label::Send, Locale::English) => "Send",
+            (Label::Keep, Locale::UzLatin) => "Yubormaslik",
+            (Label::Keep, Locale::UzCyrillic) => "Юбормаслик",
+            (Label::Keep, Locale::Russian) => "Не отправлять",
+            (Label::Keep, Locale::English) => "Do not send",
         }
     }
 }
@@ -58,7 +81,29 @@ impl Label {
 pub fn notice_text(notice: Notice, locale: Locale) -> Cow<'static, str> {
     match notice {
         Notice::Learned(words) => Cow::Owned(format!("{}: {}", learned(locale), words.as_str())),
+        Notice::Told(to) => Cow::Owned(told(to, locale)),
         notice => Cow::Borrowed(fixed_text(notice, locale)),
+    }
+}
+
+fn told(to: Assistant, locale: Locale) -> String {
+    let name = to.name();
+    match locale {
+        Locale::UzLatin => format!("{name}ʼga yuborildi"),
+        Locale::UzCyrillic => format!("{name}'га юборилди"),
+        Locale::Russian => format!("Отправлено в {name}"),
+        Locale::English => format!("Sent to {name}"),
+    }
+}
+
+/// Over the listening pill, while something is being said to an assistant.
+pub fn listens(who: Assistant, locale: Locale) -> String {
+    let name = who.name();
+    match locale {
+        Locale::UzLatin => format!("{name} tinglayapti"),
+        Locale::UzCyrillic => format!("{name} тинглаяпти"),
+        Locale::Russian => format!("{name} слушает"),
+        Locale::English => format!("{name} is listening"),
     }
 }
 
@@ -74,6 +119,12 @@ fn learned(locale: Locale) -> &'static str {
 fn fixed_text(notice: Notice, locale: Locale) -> &'static str {
     match (notice, locale) {
         (Notice::Learned(_), locale) => learned(locale),
+        // Names who: `told`.
+        (Notice::Told(_), _) => "",
+        (Notice::NoAssistant, Locale::UzLatin) => "Oçiq yordamçi topilmadi",
+        (Notice::NoAssistant, Locale::UzCyrillic) => "Очиқ ёрдамчи топилмади",
+        (Notice::NoAssistant, Locale::Russian) => "Открытый помощник не найден",
+        (Notice::NoAssistant, Locale::English) => "No open assistant found",
         (Notice::Busy, Locale::UzLatin) => "Oldingisi tugayapti",
         (Notice::Busy, Locale::UzCyrillic) => "Олдингиси тугаяпти",
         (Notice::Busy, Locale::Russian) => "Предыдущая ещё обрабатывается",
@@ -157,7 +208,7 @@ fn fixed_text(notice: Notice, locale: Locale) -> &'static str {
 mod tests {
     use super::*;
 
-    fn notices() -> [Notice; 14] {
+    fn notices() -> [Notice; 17] {
         [
             Notice::Busy,
             Notice::Copied,
@@ -173,6 +224,9 @@ mod tests {
             Notice::Answered,
             Notice::VoiceReady,
             Notice::Learned(crate::ports::ShortText::new("")),
+            Notice::NoAssistant,
+            Notice::Told(Assistant::Claude),
+            Notice::Told(Assistant::Codex),
         ]
     }
 
@@ -199,6 +253,8 @@ mod tests {
                 .replace("Yozma", "")
                 .replace("Ctrl+Z", "")
                 .replace("⌘Z", "")
+                .replace("Claude Code", "")
+                .replace("Codex", "")
                 .replace("Plus", "")
                 .replace("Pro", "");
             let text = text.trim_end_matches([':', ' ']);

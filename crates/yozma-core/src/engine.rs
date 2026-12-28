@@ -1,13 +1,14 @@
 //! Runs the session machine on one thread: everything that happens elsewhere arrives as an
 //! event on a channel, and each effect the machine asks for is carried out here in order.
 
+use crate::assistant::{self, Assistant};
 use crate::audio::{AudioBuffer, level_of};
 use crate::errors::ErrorCode;
 use crate::live::{LiveWriting, Touched};
 use crate::pipeline;
 use crate::ports::{
     AudioCapture, AudioEvent, AudioSource, BarAction, BarSink, BarView, Desktop, InsertOutcome, Notice, PlanLimits, RewriteTask, Rewriter,
-    SessionStore, SttEvent, SttProvider, SttRequest, SttSession, Target,
+    SessionStore, ShortText, SttEvent, SttProvider, SttRequest, SttSession, Target,
 };
 use crate::record::{InsertMethod, InsertionAttempt, LatencyReport, SessionRecord, app_category};
 use crate::session::{Effect, Input, InsertResult, MIC_SILENCE_MS, Machine, Phase, SttRoute, Timer, Trigger};
@@ -86,6 +87,11 @@ pub enum EngineEvent {
         ticket: u64,
         text: Option<String>,
     },
+    /// The assistants that are open, the last used first.
+    AssistantsFound {
+        ticket: u64,
+        open: Vec<Assistant>,
+    },
     SettingsChanged,
     Shutdown,
 }
@@ -97,6 +103,9 @@ pub struct Deps {
     /// For whoever chose Russian, where `stt` would not write it in its own alphabet.
     pub russian: Option<Arc<dyn SttProvider>>,
     pub fallback: Option<Arc<dyn SttProvider>>,
+    /// Hears on this device and sends nothing, Uzbek and Russian: for what is said to an assistant, which
+    /// needs one.
+    pub on_device: Option<[Arc<dyn SttProvider>; 2]>,
     /// Without one, everything a model would do stays as the rules left it.
     pub rewriter: Option<Arc<dyn Rewriter>>,
     pub desktop: Box<dyn Desktop>,
@@ -157,6 +166,18 @@ struct Current {
     target: Option<Target>,
     marks: Marks,
     input_stamp: u64,
+    /// Said to an assistant. Nothing of it is written down.
+    telling: Option<Telling>,
+}
+
+#[derive(Default)]
+struct Telling {
+    /// `None` until they have been looked for.
+    open: Option<Vec<Assistant>>,
+    /// Heard before that was known.
+    raw: Option<String>,
+    /// What goes, and to whom.
+    message: Option<(Assistant, String)>,
 }
 
 pub struct Engine {
@@ -193,10 +214,16 @@ pub struct Engine {
     edit_ticket: u64,
     /// This dictation's words as they are written where the cursor is, before the last one is said.
     live: LiveWriting,
+    /// Which search for open assistants counts.
+    search: u64,
+}
+
+fn speaks_russian(settings: &Settings) -> bool {
+    settings.language_hints.first().is_some_and(|hint| hint.starts_with("ru"))
 }
 
 fn primary_provider(deps: &Deps, settings: &Settings) -> Arc<dyn SttProvider> {
-    let russian = settings.language_hints.first().is_some_and(|hint| hint.starts_with("ru"));
+    let russian = speaks_russian(settings);
     match &deps.russian {
         Some(provider) if russian => provider.clone(),
         _ => deps.stt.clone(),
@@ -292,6 +319,7 @@ impl Engine {
             editing: None,
             edit_ticket: 0,
             live: LiveWriting::new(Instant::now()),
+            search: 0,
         }
     }
 
@@ -471,6 +499,7 @@ impl Engine {
             EngineEvent::Hotkey(Hotkey::Prime) => self.prime(),
             // Dropping it closes the device and wipes what it heard.
             EngineEvent::Hotkey(Hotkey::Unprime) => self.primed = None,
+            EngineEvent::Hotkey(Hotkey::Start(Trigger::Assistant)) if self.deps.on_device.is_none() => {}
             EngineEvent::Hotkey(hotkey) => self.feed(match hotkey {
                 Hotkey::Start(trigger) => Input::Start(trigger),
                 Hotkey::Stop => Input::Stop,
@@ -495,6 +524,8 @@ impl Engine {
             EngineEvent::Rewritten { .. } => {}
             EngineEvent::Transform(digit) => self.on_transform(digit),
             EngineEvent::Transformed { ticket, text } => self.on_transformed(ticket, text),
+            EngineEvent::AssistantsFound { ticket, open } if ticket == self.search => self.on_assistants(open),
+            EngineEvent::AssistantsFound { .. } => {}
             EngineEvent::ForgetLastText => self.last_text = None,
             EngineEvent::Announce(notice) => self.to_announce = Some(notice),
             EngineEvent::SettingsChanged => {
@@ -569,6 +600,10 @@ impl Engine {
                 // the work being finished, and the final text is what lands.
                 if self.is_speaking() && self.settings.live_text && self.deps.limits.live_text() {
                     let text = self.after_what_was_kept(&text);
+                    if self.is_telling() {
+                        // Never where the cursor is: these words are not for that window.
+                        return self.deps.bar.live(&pipeline::preview(&text, self.context()));
+                    }
                     if self.live.is_undecided() {
                         self.choose_live_place();
                     }
@@ -693,6 +728,7 @@ impl Engine {
             }
             Effect::Process(raw) => queue.extend(self.process(raw)),
             Effect::Insert => queue.push_back(self.insert_final()),
+            Effect::Tell => queue.push_back(self.tell()),
             Effect::InsertLast => queue.push_back(self.insert_last()),
             Effect::Copy => queue.push_back(self.copy()),
             Effect::UndoInsert { restore_original } => queue.push_back(self.undo(restore_original)),
@@ -731,14 +767,74 @@ impl Engine {
             ..SessionRecord::default()
         };
         let marks = Marks { pressed: Some(Instant::now()), ..Marks::default() };
-        self.current = Some(Current { record, target, marks, input_stamp: 0 });
+        let telling = (trigger == Trigger::Assistant).then(Telling::default);
+        let is_telling = telling.is_some();
+        self.current = Some(Current { record, target, marks, input_stamp: 0, telling });
         self.deps.desktop.live_over();
         self.live = LiveWriting::new(Instant::now() + Duration::from_millis(LIVE_AFTER_MS));
         self.silent_warned = false;
         // The store keeps it only when saving audio is on; donating needs it either way.
-        let keep_audio =
-            (self.settings.save_audio && self.settings.retention != crate::settings::Retention::Never) || self.settings.donate_voice;
+        let keep_audio = !is_telling
+            && ((self.settings.save_audio && self.settings.retention != crate::settings::Retention::Never) || self.settings.donate_voice);
         self.recording = keep_audio.then(crate::adpcm::Encoder::default);
+        if is_telling {
+            self.find_assistants();
+        }
+    }
+
+    fn is_telling(&self) -> bool {
+        self.current.as_ref().is_some_and(|current| current.telling.is_some())
+    }
+
+    /// Looked for at the press, so what counts is the one used last before speaking.
+    fn find_assistants(&mut self) {
+        self.search += 1;
+        let (ticket, sender) = (self.search, self.sender.clone());
+        self.deps.desktop.find_assistants(Box::new(move |open| {
+            let _ = sender.send(EngineEvent::AssistantsFound { ticket, open });
+        }));
+    }
+
+    fn on_assistants(&mut self, open: Vec<Assistant>) {
+        let speaking = matches!(self.machine.phase(), Phase::Arming | Phase::Recording);
+        let Some(telling) = self.current.as_mut().and_then(|current| current.telling.as_mut()) else { return };
+        let (first, waiting) = (open.first().copied(), telling.raw.take());
+        telling.open = Some(open);
+        if let Some(raw) = waiting {
+            let input = self.address(&raw);
+            self.feed(input);
+        } else if let Some(first) = first.filter(|_| speaking) {
+            self.deps.bar.live(&crate::strings::listens(first, self.settings.locale));
+        } else if first.is_none() {
+            self.feed(Input::NoAssistant);
+        }
+    }
+
+    /// Whom it is said to and what, shown before it goes. Heard on this device; no model edits it.
+    fn address(&mut self, raw: &str) -> Input {
+        let (named, said) = assistant::addressed(raw);
+        let text = assistant::as_words(&pipeline::process(said, self.context()).final_text);
+        self.last_text = Some(text.clone());
+        let Some(telling) = self.current.as_mut().and_then(|current| current.telling.as_mut()) else { return Input::NoAssistant };
+        let open = telling.open.as_deref().unwrap_or_default();
+        let Some(to) = named.map_or(open.first(), |named| open.iter().find(|one| **one == named)).copied() else {
+            return Input::NoAssistant;
+        };
+        let ready = Input::ReadyToTell { to, text: ShortText::new(&text), asks: assistant::is_too_short(&text) };
+        telling.message = Some((to, text));
+        ready
+    }
+
+    fn tell(&mut self) -> Input {
+        let message = self.current.as_mut().and_then(|current| current.telling.as_mut()).and_then(|telling| telling.message.take());
+        let Some((to, text)) = message else { return Input::Told(Err(ErrorCode::AssistantUnsure)) };
+        let asked = Instant::now();
+        let told = self.deps.desktop.tell(to, &text);
+        log::info!("said to {}: {} in {} ms", to.name(), told.err().map_or("sent", ErrorCode::as_str), asked.elapsed().as_millis());
+        if told.is_ok() {
+            self.deps.store.count("feature.assistant");
+        }
+        Input::Told(told.map(|()| to))
     }
 
     fn open_mic(&mut self) {
@@ -768,6 +864,12 @@ impl Engine {
 
     fn open_stt(&mut self, route: SttRoute) {
         let provider = match route {
+            // On this device or nowhere, whatever model the person chose for typing.
+            _ if self.is_telling() => self
+                .deps
+                .on_device
+                .as_ref()
+                .map(|[uzbek, russian]| if speaks_russian(&self.settings) { russian.clone() } else { uzbek.clone() }),
             SttRoute::Primary => Some(primary_provider(&self.deps, &self.settings)),
             SttRoute::Fallback => self.deps.fallback.clone(),
         };
@@ -816,7 +918,7 @@ impl Engine {
 
     fn context(&self) -> pipeline::Context<'_> {
         let target = self.current.as_ref().and_then(|current| current.target.as_ref());
-        let plain = target.is_some_and(|target| app_category(&target.process_name) == "terminal");
+        let plain = self.is_telling() || target.is_some_and(|target| app_category(&target.process_name) == "terminal");
         pipeline::Context {
             settings: &self.settings,
             dictionary: &self.dictionary,
@@ -828,6 +930,13 @@ impl Engine {
 
     /// `None` means the answer comes later, as `EngineEvent::Rewritten`.
     fn process(&mut self, raw: String) -> Option<Input> {
+        if let Some(telling) = self.current.as_mut().and_then(|current| current.telling.as_mut()) {
+            if telling.open.is_none() {
+                telling.raw = Some(raw);
+                return None;
+            }
+            return Some(self.address(&raw));
+        }
         let processed = pipeline::process(&raw, self.context());
         if let Some(current) = &mut self.current {
             current.record.raw = Some(raw);
@@ -1011,7 +1120,8 @@ impl Engine {
     }
 
     fn persist(&mut self, phase: Phase) {
-        let Some(current) = &mut self.current else { return };
+        // What is said to an assistant is not a dictation: it goes in no history and no count of words.
+        let Some(current) = self.current.as_mut().filter(|current| current.telling.is_none()) else { return };
         current.record.state = phase.as_str().into();
         current.record.latency = current.marks.report();
         current.record.error_code = match phase {

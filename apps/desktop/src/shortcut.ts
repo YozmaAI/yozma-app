@@ -7,6 +7,15 @@ export const IS_LINUX = (typeof navigator !== "undefined" && navigator.userAgent
 /** The dictation key, as the settings keep it: `vk:<code>` for a key, `mouse:x1` or `mouse:x2`. */
 export const DEFAULT_HOTKEY = IS_MAC ? "vk:63" : IS_LINUX ? "vk:97" : "vk:20";
 
+/** The one held to talk to a coding assistant, until another is chosen. Right Ctrl, or Right Alt if that one dictates. */
+export function assistantKeyFor(hotkey: string, chosen: string): string {
+  if (chosen !== hotkey) return chosen;
+  return hotkey === "vk:163" ? "vk:165" : "vk:163";
+}
+
+/** Talking to a coding assistant is only on Windows so far. */
+export const CAN_TALK = !IS_MAC && !IS_LINUX;
+
 /** Only on Windows can a side button of the mouse dictate. */
 export const HAS_MOUSE_KEYS = !IS_MAC && !IS_LINUX;
 

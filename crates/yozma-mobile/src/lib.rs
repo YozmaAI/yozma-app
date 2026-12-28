@@ -461,6 +461,8 @@ impl Yozma {
             stt: self.speech.primary.clone(),
             russian: Some(self.speech.russian.clone()),
             fallback: Some(self.speech.fallback.clone()),
+            // A phone has no coding assistant open to talk to.
+            on_device: None,
             rewriter: Some(self.rewriter.clone()),
             desktop: Box::new(PhoneDesktop { screen: screen.clone(), learner }),
             bar: Box::new(PhoneBubble { screen, locale, view }),

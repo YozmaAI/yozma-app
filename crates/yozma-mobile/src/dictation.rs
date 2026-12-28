@@ -248,7 +248,8 @@ impl PhoneBubble {
         match view {
             BarView::Idle => BubbleState::Idle,
             BarView::Listening { hands_free, warning } => BubbleState::Listening { hands_free, warning: warning.map(message) },
-            BarView::Processing => BubbleState::Processing,
+            // The second never comes on a phone.
+            BarView::Processing | BarView::Telling { .. } => BubbleState::Processing,
             BarView::Inserted { .. } => BubbleState::Inserted { undo: Label::Undo.text(locale).to_string() },
             BarView::Cancelled => BubbleState::Cancelled { restore: Label::Restore.text(locale).to_string() },
             BarView::TextReady { code } => BubbleState::TextReady { message: message(code) },

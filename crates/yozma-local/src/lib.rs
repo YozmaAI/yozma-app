@@ -65,6 +65,14 @@ impl Voice {
     fn index(self) -> usize {
         self as usize
     }
+
+    /// As the history names it.
+    fn model(self) -> &'static str {
+        match self {
+            Voice::Uzbek => "uz",
+            Voice::Russian => "en-ru-uk",
+        }
+    }
 }
 
 /// Uzbek alone: English words still come out well, Russian ones in Latin, and it is the fastest.
@@ -471,10 +479,7 @@ impl SttProvider for LocalFirst {
         if !self.here(self.voice) || self.cloud_with_backup(self.voice) {
             return self.backend.model();
         }
-        match self.voice {
-            Voice::Uzbek => "uz",
-            Voice::Russian => "en-ru-uk",
-        }
+        self.voice.model()
     }
 
     fn prepare(&self) {
@@ -493,6 +498,46 @@ impl SttProvider for LocalFirst {
             Some(voice) => self.local.open_voice(voice, events),
             None => self.backend.open(request, events),
         }
+    }
+}
+
+/// On the device or not at all: nothing said goes to the backend, even when the device fails.
+pub struct OnDevice {
+    local: Arc<TinyAsr>,
+    voice: Voice,
+    gate: Gate,
+}
+
+impl OnDevice {
+    pub fn new(local: Arc<TinyAsr>, voice: Voice, gate: Gate) -> Self {
+        Self { local, voice, gate }
+    }
+}
+
+impl SttProvider for OnDevice {
+    fn name(&self) -> &str {
+        PROVIDER
+    }
+
+    fn model(&self) -> &str {
+        self.voice.model()
+    }
+
+    fn prepare(&self) {
+        self.local.prepare_voice(self.voice);
+    }
+
+    fn open(&self, _request: SttRequest, events: SttEvents) -> Box<dyn SttSession> {
+        let refused = if !self.gate.allowed() {
+            Some(ErrorCode::AuthExpired)
+        } else if !self.local.usable(self.voice) {
+            Some(ErrorCode::SttFailed)
+        } else {
+            None
+        };
+        let Some(code) = refused else { return self.local.open_voice(self.voice, events) };
+        events(SttEvent::Failed(SttFailure { code, try_fallback: false, detail: "not heard on the device".into() }));
+        Box::new(LocalSession { sender: None })
     }
 }
 

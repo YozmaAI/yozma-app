@@ -1,6 +1,7 @@
 //! The engine's view of the outside world. Each trait has a real implementation in its own
 //! crate and a fake in `crate::fake`.
 
+use crate::assistant::Assistant;
 use crate::errors::ErrorCode;
 use crate::record::{InsertMethod, SessionRecord};
 use crate::settings::{BarPosition, Settings, SttMode};
@@ -232,6 +233,10 @@ pub enum Notice {
     VoiceReady,
     /// A fix the person made taught the dictionary these words.
     Learned(ShortText),
+    /// No coding assistant is open to be talked to.
+    NoAssistant,
+    /// What was said has gone to the assistant.
+    Told(Assistant),
 }
 
 /// A few words that can ride in a `Copy` view, such as the words a fix taught. Cut to fit, with
@@ -282,6 +287,12 @@ pub enum BarView {
         warning: Option<ErrorCode>,
     },
     Processing,
+    /// What was said to an assistant, about to go to it. `asks`: it goes only once that is confirmed.
+    Telling {
+        to: Assistant,
+        text: ShortText,
+        asks: bool,
+    },
     /// Text landed. Undo stays on offer for a few seconds.
     Inserted {
         can_restore_original: bool,
@@ -315,6 +326,8 @@ pub enum BarAction {
     FinishDictation,
     /// The cross while dictating hands-free.
     CancelDictation,
+    /// Yes, let the assistant have it.
+    Tell,
     /// A click on the clock of the meeting being written down. Not about dictating.
     OpenMeeting,
 }
@@ -404,6 +417,15 @@ pub trait Desktop: Send {
     fn live_rests(&mut self, _text: Option<&str>) {}
     /// Nobody asks for touches any more.
     fn live_over(&mut self) {}
+    /// Looks for the assistants that are open, on a thread of its own, and names them, the last used first.
+    fn find_assistants(&mut self, found: Box<dyn FnOnce(Vec<Assistant>) + Send>) {
+        found(Vec::new());
+    }
+    /// Writes to the assistant found before and sends it. Blocks for as long as that takes, a second or two.
+    /// Nothing is written unless it is certain to be taken as words, by that assistant and no other program.
+    fn tell(&mut self, _to: Assistant, _text: &str) -> Result<(), ErrorCode> {
+        Err(ErrorCode::AssistantGone)
+    }
     /// What is selected in the focused window, with the clipboard left as it was. Blocks briefly.
     fn selected_text(&mut self) -> Option<String> {
         None

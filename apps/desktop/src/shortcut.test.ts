@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_HOTKEY, hotkeyFromHook, isUsableKey, shortcutLabel, virtualKey } from "./shortcut";
+import { DEFAULT_HOTKEY, assistantKeyFor, hotkeyFromHook, isUsableKey, shortcutLabel, virtualKey } from "./shortcut";
 
 describe("shortcutLabel", () => {
   it("names keys the way they are printed", () => {
@@ -14,6 +14,14 @@ describe("isUsableKey", () => {
   it("takes only keys nobody needs for typing, as the hook does", () => {
     for (const code of [20, 19, 145, 112, 135, 163, 165, 93]) expect(isUsableKey(code), String(code)).toBe(true);
     for (const code of [13, 27, 32, 65, 91, 160, 0]) expect(isUsableKey(code), String(code)).toBe(false);
+  });
+});
+
+describe("assistantKeyFor", () => {
+  it("is never the key that dictates", () => {
+    expect(assistantKeyFor("vk:20", "vk:163")).toBe("vk:163");
+    expect(assistantKeyFor("vk:163", "vk:163")).toBe("vk:165");
+    expect(assistantKeyFor("vk:119", "vk:119")).toBe("vk:163");
   });
 });
 
