@@ -180,6 +180,20 @@ pub fn shows_code(window: isize) -> Option<bool> {
     shown
 }
 
+/// What a trial wants to know of the app without touching it. None of anyone's words.
+#[doc(hidden)]
+pub fn describe(window: isize) -> String {
+    let look = Page::of(HWND(window as *mut _)).and_then(|page| page.look(is_code_address));
+    match look {
+        Ok(seen) => {
+            let fields: Vec<_> =
+                seen.fields.iter().map(|field| (text_of(field).map(|text| text.is_empty()).ok(), is_focused(field))).collect();
+            format!("code page {}, asks {}, fields (empty, focused) {fields:?}", seen.is_code, seen.asks)
+        }
+        Err(error) => format!("does not tell: {error}"),
+    }
+}
+
 /// Writes to Claude Code in the app and sends it.
 pub fn tell(window: isize, text: &str) -> Result<(), Refusal> {
     tell_page(window, text, is_code_address)

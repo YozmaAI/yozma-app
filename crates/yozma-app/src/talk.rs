@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use yozma_core::{Assistant, ErrorCode};
@@ -212,12 +213,20 @@ impl Talk {
     }
 }
 
-/// A trial by hand, with the whole way from finding to sending. Only ever a terminal: what is tried out must
-/// not end up in a conversation someone has in the app.
+/// Set by the headless runner: what is tried out must not end up in a conversation someone has in the app.
+static ONLY_TERMINALS: AtomicBool = AtomicBool::new(false);
+
+#[doc(hidden)]
+pub fn only_terminals() {
+    ONLY_TERMINALS.store(true, Ordering::SeqCst);
+}
+
+/// A trial by hand, with the whole way from finding to sending.
 #[doc(hidden)]
 pub fn try_out(name: &str, text: &str) -> String {
+    only_terminals();
     let talk = Talk::default();
-    let here: Vec<_> = look_around().into_iter().filter(|(_, spot)| matches!(spot, Spot::Terminal(_))).collect();
+    let here = look_around();
     let Some((kind, _)) = here.iter().find(|(kind, _)| assistant(*kind).name().to_lowercase().starts_with(name)) else {
         return format!("no {name} in a terminal: {here:?}");
     };
@@ -227,7 +236,10 @@ pub fn try_out(name: &str, text: &str) -> String {
 }
 
 fn look_around() -> Vec<(Kind, Spot)> {
-    let all = open();
+    let mut all = open();
+    if ONLY_TERMINALS.load(Ordering::SeqCst) {
+        all.retain(|one| matches!(one.place, Place::Terminal { .. }));
+    }
     let terminals: Vec<(u32, Who)> = all
         .iter()
         .filter_map(|one| match &one.place {

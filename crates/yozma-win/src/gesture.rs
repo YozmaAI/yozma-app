@@ -188,6 +188,11 @@ impl Gesture {
         self.state == State::Combo
     }
 
+    /// Whether something is being said with it, or it is down and that may still begin.
+    pub fn is_in_use(&self) -> bool {
+        !matches!(self.state, State::Idle | State::TapReleased { .. })
+    }
+
     pub fn needs_tick(&self) -> bool {
         matches!(self.state, State::Pressed { .. } | State::TapReleased { .. })
     }

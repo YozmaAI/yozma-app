@@ -92,6 +92,8 @@ fn main() {
     {
         return println!("{}", yozma_app::talk::try_out(name, words));
     }
+    #[cfg(windows)]
+    yozma_app::talk::only_terminals();
     let args = parse_args();
     if args.report {
         report(&args);

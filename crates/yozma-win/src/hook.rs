@@ -341,13 +341,15 @@ impl Job {
 struct Held {
     gesture: Gesture,
     is_down: bool,
+    /// Pressed while something was being said with the other key: this press starts nothing.
+    aside: bool,
     /// How its latest press came in, to send it on if it turns out to be a shortcut.
     stroke: Stroke,
 }
 
 impl Held {
     fn new(gesture: Gesture) -> Self {
-        Self { gesture, is_down: false, stroke: Stroke::default() }
+        Self { gesture, is_down: false, aside: false, stroke: Stroke::default() }
     }
 
     /// In the order of `Job::ALL`.
@@ -379,6 +381,11 @@ struct HookState {
 impl HookState {
     fn held(&mut self, job: Job) -> &mut Held {
         &mut self.keys[job as usize]
+    }
+
+    /// Whether something is being said with another key than this one.
+    fn is_speaking_elsewhere(&mut self, job: Job) -> bool {
+        Job::ALL.into_iter().any(|other| other != job && self.held(other).gesture.is_in_use())
     }
 }
 
@@ -436,6 +443,21 @@ fn on_hotkey(state: &mut HookState, job: Job, now: u64, is_press: bool, is_relea
             state.control.probe.release();
         }
         return (true, None);
+    }
+    // One thing is said at a time. Heard as a start of its own, this press would have both keys start over,
+    // and letting the first one go would no longer end what is being said with it.
+    if is_press && !state.held(job).is_down && state.is_speaking_elsewhere(job) {
+        state.held(job).is_down = true;
+        state.held(job).aside = true;
+    }
+    if state.held(job).aside {
+        if is_release {
+            state.held(job).is_down = false;
+            state.held(job).aside = false;
+        }
+        // Ctrl does nothing by itself and may be meant for a shortcut. Any other key would do its own job.
+        let is_modifier = matches!(state.control.key(job), Some(Hotkey::Key(code)) if is_silent(code));
+        return (!is_modifier, None);
     }
     if state.held(job).gesture.is_combo() {
         // Part of a shortcut: the press went on to Windows, so its repeats and release go too.
@@ -965,6 +987,59 @@ mod tests {
 
         down(&mut state, RIGHT_CTRL);
         assert_eq!(up(&mut state, RIGHT_CTRL), (true, Some(Hotkey::Key(RIGHT_CTRL))), "given back at once");
+    }
+
+    /// Whether a press or release was kept from the window in front, and which tap to replay.
+    type Kept = (bool, Option<Hotkey>);
+
+    /// Both held at once, with the engine answering a second start as it does: busy, and both start over.
+    fn hold_both(first: (Job, u32), second: (Job, u32)) -> (Vec<HookEvent>, Kept, Kept) {
+        let (mut state, control, heard) = hook_state();
+        control.set_assistant_key(Some(Hotkey::Key(RIGHT_CTRL)));
+        hold(&mut state, first.0, first.1);
+        let pressed = down(&mut state, second.1);
+        let later = state.started.elapsed().as_millis() as u64 + 300;
+        let started = state.held(second.0).gesture.on_tick(later);
+        deliver(&mut state, second.0, started);
+        if started.is_some() {
+            control.reset_gesture();
+        }
+        let released = up(&mut state, second.1);
+        up(&mut state, first.1);
+        let events = heard.lock().unwrap().iter().copied().filter(|event| !matches!(event, HookEvent::Prime(_))).collect();
+        (events, pressed, released)
+    }
+
+    #[test]
+    fn the_dictation_key_pressed_while_an_assistant_listens_changes_nothing() {
+        let (events, pressed, released) = hold_both((Job::Assistant, RIGHT_CTRL), (Job::Dictate, CAPS));
+        let whole = [HookEvent::Assistant(GestureAction::StartPushToTalk), HookEvent::Assistant(GestureAction::StopPushToTalk)];
+        assert_eq!(events, whole, "letting the first one go still ends it");
+        assert_eq!((pressed, released), ((true, None), (true, None)), "and no capitals either");
+    }
+
+    #[test]
+    fn the_assistants_key_pressed_during_a_dictation_changes_nothing() {
+        let (events, pressed, released) = hold_both((Job::Dictate, CAPS), (Job::Assistant, RIGHT_CTRL));
+        let whole = [HookEvent::Gesture(GestureAction::StartPushToTalk), HookEvent::Gesture(GestureAction::StopPushToTalk)];
+        assert_eq!(events, whole);
+        assert_eq!((pressed, released), ((false, None), (false, None)), "Ctrl stays Ctrl for the window in front");
+    }
+
+    #[test]
+    fn hands_free_goes_on_when_the_other_key_is_pressed() {
+        let (mut state, control, heard) = hook_state();
+        control.set_assistant_key(Some(Hotkey::Key(RIGHT_CTRL)));
+        control.latch_gesture();
+        assert_eq!(down(&mut state, RIGHT_CTRL), (false, None));
+        assert_eq!(down(&mut state, KEY_C), (false, None), "Right Ctrl+C copies as ever");
+        up(&mut state, KEY_C);
+        up(&mut state, RIGHT_CTRL);
+        assert!(heard.lock().unwrap().is_empty());
+        down(&mut state, CAPS);
+        assert_eq!(*heard.lock().unwrap(), [HookEvent::Gesture(GestureAction::StopHandsFree)]);
+        up(&mut state, CAPS);
+        assert_eq!(down(&mut state, RIGHT_CTRL), (true, None), "free again, it is the assistant's key");
     }
 
     #[test]
