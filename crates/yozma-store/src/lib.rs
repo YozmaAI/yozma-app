@@ -11,6 +11,7 @@ mod file_history;
 mod history_sync;
 mod learning;
 mod library;
+mod meeting_sync;
 mod meetings;
 pub mod reminders;
 mod seal;
@@ -389,6 +390,7 @@ const MIGRATIONS: &[&str] = &[
     meetings::PEOPLE_MIGRATION,
     calendars::MIGRATION,
     activity::MIGRATION,
+    meeting_sync::MIGRATION,
 ];
 
 pub fn now_ms() -> u64 {
@@ -899,6 +901,7 @@ pub struct Store {
     audio_dir: PathBuf,
     /// Told after a change to anything that follows the account, so it can be sent soon.
     library_listener: Arc<Mutex<Option<Listener>>>,
+    meeting_listener: Arc<Mutex<Option<Listener>>>,
     /// How many words of their own the plan keeps, as the backend last said. `NO_CAP` when it set
     /// none. Only new words are counted against it: whatever is here already keeps working.
     dictionary_cap: Arc<AtomicU32>,
@@ -1005,6 +1008,7 @@ impl Store {
             sealer,
             audio_dir,
             library_listener: Arc::new(Mutex::new(None)),
+            meeting_listener: Arc::new(Mutex::new(None)),
             dictionary_cap: Arc::new(AtomicU32::new(NO_CAP)),
             _writer: Arc::new(WriterThread { writes, thread: Mutex::new(Some(thread)) }),
         })

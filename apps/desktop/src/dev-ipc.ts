@@ -919,12 +919,14 @@ mockIPC((command, args) => {
         recovery: true,
         items: 1284,
         limitItems: 10000,
+        meetings: query.get("meetings") ?? "on",
       };
     case "history_sync_on":
       return { kind: "first", recoveryCode: "K7M2-QXAB-4ZTR-9PLW-HN3C-E6YD-RU5S-VB2F", code: null };
     case "history_sync_new_code":
       return "TQ4M-8XNA-WZ3K-P7RC-JD2E-5LHY-UB6V-SG9F";
     case "history_sync_approve":
+    case "history_sync_meetings":
     case "history_sync_recover":
     case "history_sync_off":
     case "history_sync_start_over":

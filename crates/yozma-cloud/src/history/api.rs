@@ -7,6 +7,8 @@ use serde_json::json;
 use std::time::Duration;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Meetings are far bigger, and a slow line has to be able to carry them.
+const MEETING_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +22,18 @@ pub struct SyncState {
     pub usage: HistoryUsage,
     /// The plan includes the history sync.
     pub allowed: bool,
+    /// `None` from a backend that does not keep meetings yet.
+    #[serde(default)]
+    pub meetings: Option<MeetingUsage>,
+}
+
+/// Kotib's synced meetings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingUsage {
+    /// The plan includes them.
+    pub allowed: bool,
+    pub items: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -82,11 +96,26 @@ pub struct SealedRecovery {
     pub kdf: Kdf,
 }
 
+#[derive(Deserialize)]
+struct Applied {
+    applied: u64,
+}
+
 impl Cloud {
     async fn sync_call(&self, method: reqwest::Method, path: &str, body: Option<String>) -> Result<Vec<u8>, CloudError> {
+        self.sync_call_within(REQUEST_TIMEOUT, method, path, body).await
+    }
+
+    async fn sync_call_within(
+        &self,
+        timeout: Duration,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<Vec<u8>, CloudError> {
         let url = self.url(path);
         self.authorized(|http| {
-            let builder = http.request(method.clone(), &url).timeout(REQUEST_TIMEOUT);
+            let builder = http.request(method.clone(), &url).timeout(timeout);
             match &body {
                 Some(body) => builder.header("content-type", "application/json").body(body.clone()),
                 None => builder,
@@ -144,11 +173,19 @@ impl Cloud {
 
     /// Returns how many the backend took: an item older than what it has is not taken.
     pub async fn push_history(&self, items: &[WireItem]) -> Result<u64, CloudError> {
-        #[derive(Deserialize)]
-        struct Applied {
-            applied: u64,
-        }
         let bytes = self.sync_call(reqwest::Method::PUT, "/v1/sync/history", Some(json!({ "items": items }).to_string())).await?;
+        Ok(parse::<Applied>(&bytes)?.applied)
+    }
+
+    /// Kotib's meetings, as the history is pulled and pushed.
+    pub async fn pull_meetings(&self, since: u64) -> Result<HistoryPage, CloudError> {
+        let path = format!("/v1/sync/meetings?since={since}");
+        parse(&self.sync_call_within(MEETING_TIMEOUT, reqwest::Method::GET, &path, None).await?)
+    }
+
+    pub async fn push_meetings(&self, items: &[WireItem]) -> Result<u64, CloudError> {
+        let body = json!({ "items": items }).to_string();
+        let bytes = self.sync_call_within(MEETING_TIMEOUT, reqwest::Method::PUT, "/v1/sync/meetings", Some(body)).await?;
         Ok(parse::<Applied>(&bytes)?.applied)
     }
 

@@ -8,6 +8,7 @@ description = "Dictation core with no OS dependencies: session state machine, en
 
 [dependencies]
 log = "0.4"
+serde = { version = "1", features = ["derive"] }
 uuid = { version = "1", features = ["v4"] }
 yozma-text = { path = "../yozma-text" }
 

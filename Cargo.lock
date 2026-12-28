@@ -7147,6 +7147,7 @@ dependencies = [
  "argon2",
  "base64 0.22.1",
  "data-encoding",
+ "flate2",
  "getrandom 0.3.4",
  "hkdf",
  "log",
@@ -7171,6 +7172,7 @@ name = "yozma-core"
 version = "0.1.0"
 dependencies = [
  "log",
+ "serde",
  "uuid",
  "yozma-text",
 ]

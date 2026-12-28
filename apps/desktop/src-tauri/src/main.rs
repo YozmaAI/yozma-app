@@ -30,7 +30,7 @@ use yozma_app::{
     Account, App, AppConfig, AudioChoice, CalendarNews, CalendarProblem, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError,
     FileInput, FileProgress, FileReadError, FoundIn, HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingFound, MeetingNews,
     MeetingRow, MeetingTurn, MicPermission, OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError, SttChoice,
-    TITLE_SETTING, TurnedOn, find, forward_deep_link, mic_permission, opened_files, page_in_link,
+    SyncDetails, TITLE_SETTING, TurnedOn, find, forward_deep_link, mic_permission, opened_files, page_in_link,
 };
 use yozma_core::Locale;
 use yozma_core::library::NoteMeta;
@@ -1034,6 +1034,9 @@ struct HistorySyncDto {
     recovery: bool,
     items: u64,
     limit_items: Option<u64>,
+    /// Kotib's meetings: on, off, or locked when the plan does not have them on other computers. While the
+    /// sync itself is off: whether they go once it is turned on. `None` where there is nothing to say.
+    meetings: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -1071,11 +1074,27 @@ fn history_code(error: HistorySyncError) -> String {
 }
 
 #[tauri::command]
-async fn history_sync(app: State<'_, App>) -> Result<HistorySyncDto, String> {
-    let empty = |state| HistorySyncDto { state, code: None, waiting: Vec::new(), recovery: false, items: 0, limit_items: None };
-    Ok(match cloud(&app)?.history_sync().await.map_err(history_code)? {
+async fn history_sync(handle: AppHandle, app: State<'_, App>) -> Result<HistorySyncDto, String> {
+    let link = cloud(&app)?;
+    let sync = link.history_sync().await.map_err(history_code)?;
+    let wanted = link.meeting_sync().await.map_err(history_code)?;
+    let (HistorySync::Off { meetings: usage } | HistorySync::On(SyncDetails { meetings: usage, .. })) = &sync else {
+        return Ok(sync_dto(sync, None));
+    };
+    let on = wanted.unwrap_or(matches!(sync, HistorySync::Off { .. }));
+    let meetings = usage.filter(|_| kotib_shown(&handle)).map(|usage| match (usage.allowed, on) {
+        (false, _) => "locked",
+        (true, true) => "on",
+        (true, false) => "off",
+    });
+    Ok(sync_dto(sync, meetings))
+}
+
+fn sync_dto(sync: HistorySync, meetings: Option<&'static str>) -> HistorySyncDto {
+    let empty = |state| HistorySyncDto { state, code: None, waiting: Vec::new(), recovery: false, items: 0, limit_items: None, meetings };
+    match sync {
         HistorySync::NotOnPlan => empty("not_on_plan"),
-        HistorySync::Off => empty("off"),
+        HistorySync::Off { .. } => empty("off"),
         HistorySync::WaitingForApproval { code } => HistorySyncDto { code: Some(code), ..empty("waiting") },
         HistorySync::On(details) => HistorySyncDto {
             waiting: details
@@ -1092,16 +1111,21 @@ async fn history_sync(app: State<'_, App>) -> Result<HistorySyncDto, String> {
             limit_items: details.usage.limit_items,
             ..empty("on")
         },
-    })
+    }
 }
 
 #[tauri::command]
-async fn history_sync_on(app: State<'_, App>) -> Result<TurnedOnDto, String> {
-    Ok(match cloud(&app)?.turn_on_history_sync().await.map_err(history_code)? {
+async fn history_sync_on(handle: AppHandle, app: State<'_, App>) -> Result<TurnedOnDto, String> {
+    Ok(match cloud(&app)?.turn_on_history_sync(kotib_shown(&handle)).await.map_err(history_code)? {
         TurnedOn::First { recovery_code } => TurnedOnDto { kind: "first", recovery_code: Some(recovery_code), code: None },
         TurnedOn::Joined => TurnedOnDto { kind: "joined", recovery_code: None, code: None },
         TurnedOn::WaitingForApproval { code } => TurnedOnDto { kind: "waiting", recovery_code: None, code: Some(code) },
     })
+}
+
+#[tauri::command]
+async fn history_sync_meetings(app: State<'_, App>, on: bool) -> Result<(), String> {
+    cloud(&app)?.set_meeting_sync(on).await.map_err(history_code)
 }
 
 #[tauri::command]
@@ -2283,6 +2307,7 @@ fn main() {
             take_opened_file,
             history_sync,
             history_sync_on,
+            history_sync_meetings,
             history_sync_approve,
             history_sync_recover,
             history_sync_new_code,
@@ -2437,6 +2462,10 @@ fn main() {
             core.on_library_pulled(move || {
                 reminders.nudge();
                 let _ = for_hub.emit("library-changed", ());
+            });
+            let for_hub = app.handle().clone();
+            core.on_meetings_pulled(move || {
+                let _ = for_hub.emit(MEETINGS_CHANGED, ());
             });
             // Kotib: each sentence as it is heard, for the page that is open.
             let for_hub = app.handle().clone();

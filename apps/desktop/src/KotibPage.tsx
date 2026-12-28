@@ -38,6 +38,7 @@ export function KotibPage({
   opened,
   onOpened,
   onPlans,
+  onSync,
   onIntroduced,
 }: {
   detect: boolean;
@@ -51,6 +52,8 @@ export function KotibPage({
   /** Whether a card comes up a minute before a meeting in the calendar. */
   remind: boolean;
   onRemind: (on: boolean) => void;
+  /** Opens the settings where the meetings are sent to the person's other computers. */
+  onSync: () => void;
   /** A meeting to open right away, asked for outside this page. */
   opened: number | null;
   onOpened: () => void;
@@ -191,6 +194,15 @@ export function KotibPage({
           <ToggleRow label="kotib.detect" hint="kotib.detectHint" on={detect} onChange={onDetect} />
           <ToggleRow label="kotib.autoName" hint="kotib.autoNameHint" on={naming} onChange={onNaming} />
           <ToggleRow label="kotib.auto" hint="kotib.autoHint" on={auto} onChange={onAuto} />
+          <div className="group-row">
+            <div>
+              <h3>{t("kotib.sync")}</h3>
+              <p>{t("kotib.syncHint")}</p>
+            </div>
+            <button type="button" className="btn wide" onClick={onSync}>
+              {t("kotib.syncOpen")}
+            </button>
+          </div>
           {calendar && <CalendarRows calendar={calendar} onChanged={readCalendar} remind={remind} onRemind={onRemind} />}
         </div>
       )}

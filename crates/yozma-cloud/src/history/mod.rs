@@ -9,12 +9,14 @@
 
 pub mod api;
 pub mod crypto;
+pub mod meetings;
 
 use crate::client::{Cloud, CloudError, ErrorKind};
-use api::{HistoryUsage, PendingDevice, WireItem};
+use api::{HistoryUsage, MeetingUsage, PendingDevice, WireItem};
 use crypto::{CryptoError, DeviceKey, RecoveryCode, SyncKey, approval_code, seal_for_device};
 use serde::{Deserialize, Serialize};
 use yozma_core::history_sync::{HistoryEntry, HistoryStore, SyncSecret, SyncedEntry};
+use yozma_core::meeting_sync::MeetingStore;
 
 /// Version 1 of the key: rotation is not in this version of the contract.
 const KEY_VERSION: u32 = 1;
@@ -66,8 +68,8 @@ impl std::fmt::Display for HistorySyncError {
 pub enum HistorySync {
     /// The plan does not include it.
     NotOnPlan,
-    /// Not turned on here.
-    Off,
+    /// Not turned on here. `meetings` as in [`SyncDetails`].
+    Off { meetings: Option<MeetingUsage> },
     /// On here, waiting for a device with the key to approve this one. Both show `code`.
     WaitingForApproval { code: String },
     /// This device has the key and syncs.
@@ -81,6 +83,8 @@ pub struct SyncDetails {
     /// The account has a recovery code.
     pub recovery: bool,
     pub usage: HistoryUsage,
+    /// Kotib's meetings go with it when the person wants that. `None` where they cannot.
+    pub meetings: Option<MeetingUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,21 +182,22 @@ pub async fn history_status(cloud: &Cloud, store: &dyn HistoryStore) -> Result<H
         return Ok(HistorySync::NotOnPlan);
     }
     let identity = cloud.identity().await?;
+    let off = Ok(HistorySync::Off { meetings: state.meetings });
     let Some(device) = store.sync_secret(&identity.account, SyncSecret::Device).map(DeviceKey::from_bytes) else {
-        return Ok(HistorySync::Off);
+        return off;
     };
     // The account started over elsewhere: the key here is no more, and this device is off until
     // the person turns it on again, which makes the new key.
     if state.key_version.is_none() {
         turn_off_here(store, &identity.account);
-        return Ok(HistorySync::Off);
+        return off;
     }
     // Signed in again, which makes a new device on the backend. With the key still here it only
     // has to say its public key again; without it, it is off.
     if !state.device.registered {
         if sync_key(store, &identity.account).is_none() {
             turn_off_here(store, &identity.account);
-            return Ok(HistorySync::Off);
+            return off;
         }
         cloud.register_sync_device(&device.public_key()).await?;
     }
@@ -207,6 +212,7 @@ pub async fn history_status(cloud: &Cloud, store: &dyn HistoryStore) -> Result<H
         waiting: state.pending.into_iter().map(WaitingDevice::from).collect(),
         recovery: state.recovery,
         usage: state.usage,
+        meetings: state.meetings,
     }))
 }
 
@@ -245,6 +251,8 @@ pub async fn turn_on(cloud: &Cloud, store: &dyn HistoryStore) -> Result<TurnedOn
         match cloud.create_sync_key(&envelope, Some((&recovery, &kdf))).await {
             Ok(()) => {
                 store.set_sync_secret(&identity.account, SyncSecret::History, Some(*key.as_bytes()));
+                // A new key means nothing is up there, whatever was sent under an older one.
+                store.send_history_again(&identity.account);
                 return Ok(TurnedOn::First { recovery_code: code.display() });
             }
             // Another device of the account was first, a moment ago: this one joins it.
@@ -409,6 +417,8 @@ fn sealed_batch<'a>(key: &SyncKey, account: &str, pending: &'a [SyncedEntry]) ->
 const EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// After a nudge, for the next few changes to join the same round.
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+/// The same after a change to a meeting.
+const SETTLE_MEETING: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Keeps the history in step in the background while the sync is on here, and runs the steps
 /// the settings ask for one at a time, so a round never meets a key that is changing.
@@ -418,23 +428,36 @@ pub struct HistorySyncRunner(std::sync::Arc<Runner>);
 struct Runner {
     cloud: std::sync::Arc<Cloud>,
     store: std::sync::Arc<dyn HistoryStore>,
+    /// `None` on a device without Kotib.
+    meetings: Option<std::sync::Arc<dyn MeetingStore>>,
     nudge: tokio::sync::Notify,
+    meeting_nudge: tokio::sync::Notify,
     alone: tokio::sync::Mutex<()>,
-    on_pulled: Box<dyn Fn() + Send + Sync>,
+    on_pulled: Box<dyn Fn(Pulled) + Send + Sync>,
+}
+
+/// What came from the account's other devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pulled {
+    Dictations,
+    Meetings,
 }
 
 impl HistorySyncRunner {
-    /// `on_pulled` runs after dictations came from another device, for the history to show them.
+    /// `on_pulled` runs after something came from another device, for the page that shows it.
     pub fn start(
         runtime: &tokio::runtime::Handle,
         cloud: std::sync::Arc<Cloud>,
         store: std::sync::Arc<dyn HistoryStore>,
-        on_pulled: impl Fn() + Send + Sync + 'static,
+        meetings: Option<std::sync::Arc<dyn MeetingStore>>,
+        on_pulled: impl Fn(Pulled) + Send + Sync + 'static,
     ) -> Self {
         let runner = Self(std::sync::Arc::new(Runner {
             cloud,
             store,
+            meetings,
             nudge: tokio::sync::Notify::new(),
+            meeting_nudge: tokio::sync::Notify::new(),
             alone: tokio::sync::Mutex::new(()),
             on_pulled: Box::new(on_pulled),
         }));
@@ -444,8 +467,14 @@ impl HistorySyncRunner {
                 if let Err(error) = round(&looping).await {
                     log::warn!("history sync failed: {error}");
                 }
-                if tokio::time::timeout(EVERY, looping.nudge.notified()).await.is_ok() {
-                    tokio::time::sleep(SETTLE).await;
+                tokio::select! {
+                    () = looping.nudge.notified() => tokio::time::sleep(SETTLE).await,
+                    // Something else asked for sooner does not wait for the notes to be finished.
+                    () = looping.meeting_nudge.notified() => tokio::select! {
+                        () = looping.nudge.notified() => {}
+                        () = tokio::time::sleep(SETTLE_MEETING) => {}
+                    },
+                    () = tokio::time::sleep(EVERY) => {}
                 }
             }
         });
@@ -457,18 +486,53 @@ impl HistorySyncRunner {
         self.0.nudge.notify_one();
     }
 
+    /// Something about a meeting changed here. A note being typed changes it every second, and each
+    /// time the whole meeting goes, so this waits longer.
+    pub fn meeting_nudger(&self) -> impl Fn() + Send + Sync + 'static {
+        let runner = self.0.clone();
+        move || runner.meeting_nudge.notify_one()
+    }
+
     pub async fn status(&self) -> Result<HistorySync, HistorySyncError> {
         let _alone = self.0.alone.lock().await;
         history_status(&self.0.cloud, self.0.store.as_ref()).await
     }
 
-    pub async fn turn_on(&self) -> Result<TurnedOn, HistorySyncError> {
+    /// `with_meetings`: the person was told that Kotib's meetings go too. They do if the plan has that, unless
+    /// the person once said no. A computer that had the sync before meetings could go is not taken along unasked.
+    pub async fn turn_on(&self, with_meetings: bool) -> Result<TurnedOn, HistorySyncError> {
         let turned = {
             let _alone = self.0.alone.lock().await;
-            turn_on(&self.0.cloud, self.0.store.as_ref()).await?
+            let turned = turn_on(&self.0.cloud, self.0.store.as_ref()).await?;
+            if let Some(meetings) = &self.0.meetings {
+                let account = self.0.cloud.identity().await?.account;
+                if matches!(turned, TurnedOn::First { .. }) {
+                    meetings.send_meetings_again(&account);
+                }
+                let on_plan = self.0.cloud.sync_state().await?.meetings.is_some_and(|meetings| meetings.allowed);
+                if with_meetings && on_plan && meetings.meetings_synced(&account).is_none() {
+                    meetings.set_meetings_synced(&account, true);
+                }
+            }
+            turned
         };
         self.nudge();
         Ok(turned)
+    }
+
+    /// Whether Kotib's meetings go with the history from this computer. `None`: not said yet.
+    pub async fn meetings_wanted(&self) -> Result<Option<bool>, HistorySyncError> {
+        let Some(meetings) = &self.0.meetings else { return Ok(None) };
+        Ok(meetings.meetings_synced(&self.0.cloud.identity().await?.account))
+    }
+
+    /// Turned off, what went up stays there and what is here stays here.
+    pub async fn want_meetings(&self, on: bool) -> Result<(), HistorySyncError> {
+        if let Some(meetings) = &self.0.meetings {
+            meetings.set_meetings_synced(&self.0.cloud.identity().await?.account, on);
+            self.nudge();
+        }
+        Ok(())
     }
 
     pub async fn approve(&self, device: &WaitingDevice, code: &str) -> Result<(), HistorySyncError> {
@@ -514,13 +578,28 @@ async fn round(runner: &Runner) -> Result<HistoryReport, HistorySyncError> {
     let report = match sync_history(&runner.cloud, runner.store.as_ref()).await {
         // Off here, or waiting to be approved: nothing to do, and nothing wrong.
         Err(HistorySyncError::NoKey | HistorySyncError::NotOnPlan) => return Ok(HistoryReport::default()),
-        other => other?,
+        other => other,
     };
+    // A history that is full, or did not go for another reason, does not hold up the meetings.
+    if let Some(store) = &runner.meetings {
+        match meetings::sync_meetings(&runner.cloud, runner.store.as_ref(), store.as_ref()).await {
+            Ok(done) => {
+                tell(runner, "meetings", done, Pulled::Meetings);
+            }
+            Err(HistorySyncError::NoKey | HistorySyncError::NotOnPlan) => {}
+            Err(error) => log::warn!("meetings not in step: {error}"),
+        }
+    }
+    let report = report?;
+    tell(runner, "history", report, Pulled::Dictations);
+    Ok(report)
+}
+
+fn tell(runner: &Runner, what: &str, report: HistoryReport, pulled: Pulled) {
     if report.pulled + report.pushed > 0 {
-        log::info!("history in step: {} in, {} out", report.pulled, report.pushed);
+        log::info!("{what} in step: {} in, {} out", report.pulled, report.pushed);
     }
     if report.pulled > 0 {
-        (runner.on_pulled)();
+        (runner.on_pulled)(pulled);
     }
-    Ok(report)
 }

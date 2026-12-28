@@ -45,7 +45,7 @@ pub use find::{FoundIn, MeetingFound};
 pub use meetings::{MeetingError, MeetingNews, MeetingState, Meetings};
 pub use setup::MicTest;
 pub use yozma_audio::{MicPermission, input_device_names, mic_permission};
-pub use yozma_cloud::history::{HistorySync, HistorySyncError, TurnedOn};
+pub use yozma_cloud::history::{HistorySync, HistorySyncError, SyncDetails, TurnedOn};
 pub use yozma_cloud::{
     Account, CloudError, ErrorKind, FaultKind, LoginCheck, LoginProblem, News, NewsAction, NewsButton, NewsEvent, NewsKind, NewsLook,
     NewsOption, Provider, Referral, SupportMessage, SupportPicture, SupportSide,
@@ -381,7 +381,7 @@ pub fn probe_cloud_link(url: &str, data_dir: &Path, credentials: CredentialChoic
     let config = CloudConfig { base_url: url.to_string(), app_version: APP_VERSION.to_string() };
     let cloud = Cloud::new(config, account::credential_store(credentials)).expect("the backend address");
     let tokens = TokenPool::new(Arc::new(CloudTokens(cloud.clone())), runtime.handle().clone());
-    (CloudLink::start(cloud, tokens, store, runtime.handle().clone(), || {}), runtime)
+    (CloudLink::start(cloud, tokens, store, runtime.handle().clone(), || {}, || {}), runtime)
 }
 
 /// Whoever wants to hear that the account brought changes. Only the shell knows who that is.
@@ -434,6 +434,7 @@ pub struct App {
     meeting_sign: HubOpener,
     /// Told when the account brought words, snippets, notes, transforms or settings.
     library_pulled: LibraryListener,
+    meetings_pulled: LibraryListener,
     /// Told when a fix in a field taught the dictionary a word.
     word_learned: learn::LearnedListener,
     wants_plans: Arc<AtomicBool>,
@@ -518,8 +519,16 @@ impl App {
                 listener();
             }
         };
-        let cloud =
-            speech.backend.map(|(cloud, tokens)| CloudLink::start(cloud, tokens, store.clone(), runtime.handle().clone(), on_pulled));
+        let meetings_pulled = LibraryListener::default();
+        let listener = meetings_pulled.clone();
+        let on_meetings = move || {
+            if let Some(listener) = listener.lock().unwrap().as_ref() {
+                listener();
+            }
+        };
+        let cloud = speech
+            .backend
+            .map(|(cloud, tokens)| CloudLink::start(cloud, tokens, store.clone(), runtime.handle().clone(), on_pulled, on_meetings));
         let flags = Arc::new(flags::Flags::kept(&store));
         if let Some(link) = &cloud {
             let (flags, store) = (flags.clone(), store.clone());
@@ -587,6 +596,7 @@ impl App {
             meeting_key,
             meeting_sign,
             library_pulled,
+            meetings_pulled,
             word_learned,
             wants_plans,
             first_try,
@@ -766,6 +776,11 @@ impl App {
     /// For the Hub to show what the account brought without being reopened.
     pub fn on_library_pulled(&self, listener: impl Fn() + Send + Sync + 'static) {
         *self.library_pulled.lock().unwrap() = Some(Box::new(listener));
+    }
+
+    /// Meetings came from another of the person's computers, or changed or went there.
+    pub fn on_meetings_pulled(&self, listener: impl Fn() + Send + Sync + 'static) {
+        *self.meetings_pulled.lock().unwrap() = Some(Box::new(listener));
     }
 
     /// For the Hub's "Yozma learned" note, with its Undo (`Store::unlearn`).

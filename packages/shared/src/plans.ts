@@ -62,7 +62,7 @@ export const PLAN_LIMITS: Record<"free" | "plus" | "pro" | "custom", PlanLimits>
   custom: { fileSeconds: 20 * 3600, dictionaryTerms: null, kotibMeetings: null, kotibSeconds: 20 * 3600, meetingQuestions: 200, historyItems: 50_000, historyBytes: 50 * MB },
 };
 
-export const FEATURE_NAMES = ["realtime", "cloudModel", "files", "librarySync", "historySync", "customStyles", "earlyAccess", "kotib", "meetingQa", "mcp"] as const;
+export const FEATURE_NAMES = ["realtime", "cloudModel", "files", "librarySync", "historySync", "customStyles", "earlyAccess", "kotib", "meetingQa", "meetingSync", "mcp"] as const;
 export type FeatureName = (typeof FEATURE_NAMES)[number];
 
 const PAID_FEATURES: Record<FeatureName, boolean> = {
@@ -75,14 +75,15 @@ const PAID_FEATURES: Record<FeatureName, boolean> = {
   earlyAccess: true,
   kotib: true,
   meetingQa: false,
+  meetingSync: false,
   mcp: false,
 };
 
 export const PLAN_FEATURES: Record<"free" | "plus" | "pro" | "custom", Record<FeatureName, boolean>> = {
   free: { ...PAID_FEATURES, realtime: false, cloudModel: false, files: false, historySync: false, customStyles: false, earlyAccess: false, kotib: false },
   plus: PAID_FEATURES,
-  pro: { ...PAID_FEATURES, meetingQa: true, mcp: true },
-  custom: { ...PAID_FEATURES, meetingQa: true, mcp: true },
+  pro: { ...PAID_FEATURES, meetingQa: true, meetingSync: true, mcp: true },
+  custom: { ...PAID_FEATURES, meetingQa: true, meetingSync: true, mcp: true },
 };
 
 /** Values the owner has not decided yet. Shown as such in the panel and in the entitlements answer. */
@@ -94,3 +95,8 @@ export const FILE_PART_MAX_SECONDS = 300;
 export const HISTORY_BLOB_MAX_BYTES = 128 * 1024;
 export const HISTORY_PUSH_MAX_ITEMS = 200;
 export const HISTORY_PAGE_ITEMS = 500;
+/** The same for a meeting, which is far bigger: three hours of talk are about 100 KB sealed. Not on the panel's list of limits. */
+export const MEETING_BLOB_MAX_BYTES = 1024 * 1024;
+export const MEETING_PUSH_MAX_ITEMS = 50;
+export const MEETING_PAGE_ITEMS = 10;
+export const MEETING_SYNC_LIMITS = { items: 2_000, bytes: 100 * MB } as const;

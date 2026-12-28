@@ -19,6 +19,7 @@ const VERSION: u8 = 0x01;
 const NONCE: usize = 12;
 const WRAP_INFO: &[u8] = b"yozma-sync-wrap-v1";
 const HISTORY_AAD: &str = "yozma-history-v1";
+const MEETING_AAD: &str = "yozma-meeting-v1";
 const RECOVERY_AAD: &str = "yozma-recovery-v1";
 /// Twenty random bytes: 32 letters and digits of base32, shown in groups of four.
 const RECOVERY_BYTES: usize = 20;
@@ -110,16 +111,25 @@ impl SyncKey {
 
     /// One history item. `item` is its uuid, so a blob cannot be moved onto another item.
     pub fn seal_item(&self, account: &str, item: &str, key_version: u32, plain: &[u8]) -> String {
-        encode(&seal(&self.0, plain, history_aad(account, item, key_version).as_bytes()))
+        encode(&seal(&self.0, plain, item_aad(HISTORY_AAD, account, item, key_version).as_bytes()))
     }
 
     pub fn open_item(&self, account: &str, item: &str, key_version: u32, blob: &str) -> Result<Vec<u8>, CryptoError> {
-        open(&self.0, &decode(blob)?, history_aad(account, item, key_version).as_bytes())
+        open(&self.0, &decode(blob)?, item_aad(HISTORY_AAD, account, item, key_version).as_bytes())
+    }
+
+    /// The same for one of Kotib's meetings: neither opens as the other.
+    pub fn seal_meeting(&self, account: &str, item: &str, key_version: u32, plain: &[u8]) -> String {
+        encode(&seal(&self.0, plain, item_aad(MEETING_AAD, account, item, key_version).as_bytes()))
+    }
+
+    pub fn open_meeting(&self, account: &str, item: &str, key_version: u32, blob: &str) -> Result<Vec<u8>, CryptoError> {
+        open(&self.0, &decode(blob)?, item_aad(MEETING_AAD, account, item, key_version).as_bytes())
     }
 }
 
-fn history_aad(account: &str, item: &str, key_version: u32) -> String {
-    format!("{HISTORY_AAD}\n{account}\n{item}\n{key_version}")
+fn item_aad(kind: &str, account: &str, item: &str, key_version: u32) -> String {
+    format!("{kind}\n{account}\n{item}\n{key_version}")
 }
 
 fn device_aad(account: &str, device: &str, key_version: u32) -> String {

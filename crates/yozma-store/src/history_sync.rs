@@ -213,6 +213,19 @@ impl HistoryStore for Store {
         Ok(changed)
     }
 
+    fn send_history_again(&self, account: &str) {
+        self.set_history_cursor(account, 0);
+        let reader = self.reader.lock().unwrap();
+        for again in [
+            "UPDATE dictation_session SET sync_sent = 0 WHERE account = ?1 AND sync_id IS NOT NULL",
+            "UPDATE history_tombstone SET sent = 0 WHERE account = ?1",
+        ] {
+            if let Err(error) = reader.execute(again, params![account]) {
+                log::error!("could not have the history sent again: {error}");
+            }
+        }
+    }
+
     fn sync_secret(&self, account: &str, which: SyncSecret) -> Option<[u8; 32]> {
         let sealer = self.sealer.as_deref()?;
         let key = secret_key(account, which);

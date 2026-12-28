@@ -52,6 +52,8 @@ pub trait HistoryStore: Send + Sync {
     /// From the account's other devices. Each is taken only if newer than what is here; a
     /// deletion removes the dictation. Returns how many changed anything.
     fn apply_history(&self, account: &str, items: &[SyncedEntry]) -> Result<usize, String>;
+    /// The account's synced history is gone from the backend: all of it has to go up again.
+    fn send_history_again(&self, account: &str);
     fn sync_secret(&self, account: &str, which: SyncSecret) -> Option<[u8; 32]>;
     /// `None` forgets it.
     fn set_sync_secret(&self, account: &str, which: SyncSecret, value: Option<[u8; 32]>);

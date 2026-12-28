@@ -409,7 +409,8 @@ impl Yozma {
         });
         store.on_library_change(library.nudger());
         // Dictations from another device show the next time the history screen reads.
-        let history = yozma_cloud::history::HistorySyncRunner::start(runtime.handle(), cloud.clone(), Arc::new(store.clone()), || {});
+        let history =
+            yozma_cloud::history::HistorySyncRunner::start(runtime.handle(), cloud.clone(), Arc::new(store.clone()), None, |_| {});
         // The plan's limits have to be right from the first dictation, and they come with the profile.
         let early = cloud.clone();
         runtime.spawn(async move {
