@@ -167,7 +167,7 @@ pub fn mend_mixed_words(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (run, is_word) in split_words(text) {
         if is_word && crate::has_latin_letter(run) && run.chars().any(is_cyrillic) {
-            out.push_str(&cyrillic_to_latin(run, ApostropheStyle::Official));
+            out.push_str(&cyrillic_to_latin(&run.replace('і', "i"), ApostropheStyle::Official));
         } else {
             out.push_str(run);
         }
@@ -461,6 +461,7 @@ mod tests {
             "Илованинг iOS қисмига Mac керак, PDF чиқди, нарх: саккиз."
         );
         assert_eq!(answer_to_cyrillic("Aziz «Хорошо» dedi, Word emas"), "Азиз «Хорошо» деди, Word эмас");
+        assert_eq!(mend_mixed_words("yettі million"), "yetti million");
         assert_eq!(mend_mixed_cyrillic("Аziz Telegramга ёзди"), "Азиз Telegramга ёзди");
     }
 

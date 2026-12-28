@@ -124,7 +124,7 @@ fn copy_of(connection: &Connection, sealer: &Sealer, id: i64) -> rusqlite::Resul
         })
         .optional()?;
     let answers = connection
-        .prepare("SELECT uid, created_at, said FROM meeting_answer WHERE meeting_id = ?1 AND uid IS NOT NULL ORDER BY created_at, id")?
+        .prepare("SELECT uid, created_at, said FROM meeting_answer WHERE meeting_id = ?1 AND uid IS NOT NULL ORDER BY created_at, uid")?
         .query_map(params![id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Some(MeetingCopy {

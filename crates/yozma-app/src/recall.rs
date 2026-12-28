@@ -29,6 +29,10 @@ const TOGETHER: usize = 2;
 /// A place that tells this much less than the best one is there by chance: with thousands of such lines around it,
 /// the model mistakes the one that answers for another.
 const WORTH: f32 = 0.45;
+/// So many of the best go all the same: a word that is said often may still be the one that was meant.
+const ALWAYS: usize = 40;
+/// And no more than this, when all of them tell as little.
+const MOST_PLACES: usize = 100;
 /// One long meeting must not push out the others.
 const MOST_OF_ONE: usize = ROOM / 2;
 /// As many turns of one meeting as the backend takes.
@@ -202,7 +206,7 @@ impl Weights {
         let turns = looked.iter().map(|meeting| meeting.turns.len()).sum::<usize>() as f32;
         let weight = |bit: usize| {
             let with = looked.iter().flat_map(|meeting| &meeting.turns).filter(|bits| *bits & (1 << bit) != 0).count() as f32;
-            (1.0 + turns / (1.0 + with)).ln() * (1.0 - 0.4 * bit as f32 / words as f32)
+            (1.0 + turns / (1.0 + with)).ln().powf(1.5) * (1.0 - 0.4 * bit as f32 / words as f32)
         };
         Self((0..words).map(weight).collect())
     }
@@ -234,7 +238,8 @@ fn places(looked: &[Looked], weights: &Weights) -> Vec<Place> {
     }
     places.sort_by(|a, b| b.score.total_cmp(&a.score));
     let worth = places.first().map_or(0.0, |best| best.score * WORTH);
-    places.retain(|place| place.score >= worth);
+    let good = places.iter().take_while(|place| place.score >= worth).count();
+    places.truncate(good.clamp(ALWAYS, MOST_PLACES));
     places
 }
 
