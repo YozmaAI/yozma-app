@@ -49,20 +49,20 @@ impl Places {
     pub fn here() -> Option<Self> {
         let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
         let home = var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
-        let mut apps = Vec::new();
         #[cfg(windows)]
-        {
-            apps.extend(var("APPDATA"));
+        let apps = {
+            let mut apps: Vec<PathBuf> = var("APPDATA").into_iter().collect();
             // Claude's app from its installer lives in a package, with an `AppData` of its own.
             if let Some(packages) = var("LOCALAPPDATA").and_then(|local| std::fs::read_dir(local.join("Packages")).ok()) {
                 let claude = packages.flatten().filter(|one| one.file_name().to_string_lossy().starts_with("Claude_"));
                 apps.extend(claude.map(|one| one.path().join("LocalCache").join("Roaming")));
             }
-        }
+            apps
+        };
         #[cfg(target_os = "macos")]
-        apps.push(home.join("Library").join("Application Support"));
+        let apps = vec![home.join("Library").join("Application Support")];
         #[cfg(target_os = "linux")]
-        apps.push(var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")));
+        let apps = vec![var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"))];
         let mut path: Vec<PathBuf> = var("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
         // An app started from the Dock or the menu does not get the terminal's PATH.
         path.extend([
