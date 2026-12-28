@@ -432,13 +432,16 @@ mod tests {
     use yozma_cloud::SummaryPoint;
     use yozma_store::{MeetingSide, MeetingTurn, TextKey};
 
-    struct Kept(Store, std::path::PathBuf);
+    /// The database closes before its files go: fields are dropped in this order.
+    struct Kept(Store, #[allow(dead_code, reason = "held for its drop")] Files);
+
+    struct Files(std::path::PathBuf);
 
     impl Kept {
         fn new(name: &str) -> Self {
             let path = std::env::temp_dir().join(format!("yozma-recall-{name}-{}.db", std::process::id()));
             let _ = std::fs::remove_file(&path);
-            Self(Store::open(&path, Some(TextKey::from_bytes([7; 32]))).unwrap(), path)
+            Self(Store::open(&path, Some(TextKey::from_bytes([7; 32]))).unwrap(), Files(path))
         }
 
         /// Its uid. What is said is five seconds apart.
@@ -460,10 +463,10 @@ mod tests {
         }
     }
 
-    impl Drop for Kept {
+    impl Drop for Files {
         fn drop(&mut self) {
             for suffix in ["", "-wal", "-shm"] {
-                let _ = std::fs::remove_file(format!("{}{suffix}", self.1.display()));
+                let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
             }
         }
     }
