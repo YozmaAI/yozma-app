@@ -177,7 +177,7 @@ function Answer({ item, mark, seen, onJump }: { item: MeetingAnswer; mark: strin
 }
 
 /** A written message is there to be sent. */
-function CopyAnswer({ text }: { text: string }) {
+export function CopyAnswer({ text }: { text: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   const copy = () =>

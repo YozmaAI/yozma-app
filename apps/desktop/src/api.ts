@@ -692,6 +692,27 @@ export const meetingName = (id: number) => invoke<void>("meeting_name", { id });
 export const meetingRate = (id: number, useful: boolean) => invoke<void>("meeting_rate", { id, useful });
 /** Also while the meeting goes on. A command takes the question's place; without either: what was missed. Fails as `meetingSummarize` does. */
 export const meetingAsk = (id: number, question: string, command: MeetingCommand | null = null) => invoke<void>("meeting_ask", { id, question, command });
+/** Where an answer about all the meetings comes from; `startMs` when it rests on something said. */
+export interface RecallSource {
+  meeting: number;
+  title: string;
+  startedAt: number;
+  startMs: number | null;
+}
+
+/** Something asked about all the meetings. */
+export interface Recall {
+  id: number;
+  question: string;
+  answer: string;
+  sources: RecallSource[];
+}
+
+/** The oldest first. */
+export const recalls = () => invoke<Recall[]>("recalls");
+/** The answer is among `recalls` by the time it is over. */
+export const recallAsk = (question: string) => invoke<void>("recall_ask", { question, utcOffsetMinutes: new Date().getTimezoneOffset() });
+export const recallsClear = () => invoke<void>("recalls_clear");
 export const meetingDelete = (id: number) => invoke<void>("meeting_delete", { id });
 
 /** A calendar connected by its secret link. The link itself never comes back from the app. */

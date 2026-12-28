@@ -177,6 +177,12 @@ const ASK_PROBLEMS: Record<string, MessageKey> = {
   signed_out: "kotib.askSignedOut",
   not_ready: "kotib.askNoText",
 };
+const RECALL_PROBLEMS: Record<string, MessageKey> = {
+  ...ASK_PROBLEMS,
+  plan: "kotib.allPlan",
+  quota: "kotib.allQuota",
+  none: "kotib.allNone",
+};
 const NAME_PROBLEMS: Record<string, MessageKey> = {
   plan: "kotib.namePlan",
   limit: "kotib.askLimit",
@@ -186,6 +192,7 @@ const NAME_PROBLEMS: Record<string, MessageKey> = {
 };
 export const nameProblem = (code: unknown): MessageKey => NAME_PROBLEMS[String(code)] ?? "kotib.nameFailed";
 export const askProblem = (code: unknown): MessageKey => ASK_PROBLEMS[String(code)] ?? "kotib.askFailed";
+export const recallProblem = (code: unknown): MessageKey => RECALL_PROBLEMS[String(code)] ?? "kotib.askFailed";
 export const summaryProblem = (code: unknown): MessageKey => SUMMARY_PROBLEMS[String(code)] ?? "kotib.summaryFailed";
 
 /** The whole meeting as text, for pasting somewhere. The person's own notes go first. */

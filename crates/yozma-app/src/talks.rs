@@ -7,13 +7,13 @@ use yozma_cloud::{CloudError, MeetingAnswer, MeetingSummary, MeetingWords, Summa
 use yozma_core::Locale;
 use yozma_core::ports::SessionStore;
 use yozma_store::{Meeting, MeetingFix, Store, StoreError};
-use yozma_text::{ApostropheStyle, legacy_to_new_latin, mend_mixed_words, new_to_legacy_latin, normalize_apostrophes};
+use yozma_text::{ApostropheStyle, legacy_to_new_latin, mend_mixed_cyrillic, mend_mixed_words, new_to_legacy_latin, normalize_apostrophes};
 
 /// As many earlier questions as the backend takes.
-const EARLIER: usize = 10;
-const MAX_QUESTION_CHARS: usize = 1_000;
+pub(crate) const EARLIER: usize = 10;
+pub(crate) const MAX_QUESTION_CHARS: usize = 1_000;
 /// The backend refuses a whole meeting for a higher number or a longer name.
-const MAX_PEOPLE: u32 = 50;
+pub(crate) const MAX_PEOPLE: u32 = 50;
 const MAX_NAME_CHARS: usize = 60;
 /// Less than this said is not worth a summary nobody asked for. Anarlog's limits.
 const MIN_WORDS: usize = 5;
@@ -22,12 +22,12 @@ const MIN_CHARS: usize = 160;
 const NAME_FROM_START: usize = 8_000;
 const NAME_FROM_END: usize = 4_000;
 
-fn unkept(error: StoreError) -> &'static str {
+pub(crate) fn unkept(error: StoreError) -> &'static str {
     log::error!("meeting: {error}");
     "failed"
 }
 
-fn refused(error: CloudError) -> &'static str {
+pub(crate) fn refused(error: CloudError) -> &'static str {
     log::warn!("meeting: {error}");
     match error.kind {
         ErrorKind::PlanRequired | ErrorKind::AccessRestricted => "plan",
@@ -41,25 +41,33 @@ fn refused(error: CloudError) -> &'static str {
 
 /// As it goes to the model: Uzbek in the 1995 spelling. In the letters of the 2026 alphabet the model
 /// took `ön million`, ten million, for one million.
-fn sent(text: &str) -> String {
+pub(crate) fn sent(text: &str) -> String {
     new_to_legacy_latin(text, ApostropheStyle::Official)
 }
 
-/// A name gets longer in the older spelling. The backend counts as JavaScript does, in UTF-16.
-fn sent_name(name: &str) -> String {
-    let mut room = MAX_NAME_CHARS;
+/// As `sent`, no longer than the backend takes: a text gets longer in the older spelling, and the
+/// backend counts as JavaScript does, in UTF-16.
+pub(crate) fn sent_within(text: &str, mut room: usize) -> String {
     let fits = |letter: &char| {
         let left = room.checked_sub(letter.len_utf16());
         room = left.unwrap_or(0);
         left.is_some()
     };
-    sent(name).trim().chars().take_while(fits).collect::<String>().trim_end().into()
+    sent(text).trim().chars().take_while(fits).collect::<String>().trim_end().into()
+}
+
+pub(crate) fn sent_name(name: &str) -> String {
+    sent_within(name, MAX_NAME_CHARS)
 }
 
 /// As it is shown: in the alphabet the person writes in. Cyrillic, Russian and English come as they
 /// should be read.
-fn shown(text: &str, locale: Locale, style: ApostropheStyle) -> String {
-    if locale == Locale::UzLatin { normalize_apostrophes(&mend_mixed_words(text), style) } else { text.into() }
+pub(crate) fn shown(text: &str, locale: Locale, style: ApostropheStyle) -> String {
+    match locale {
+        Locale::UzLatin => normalize_apostrophes(&mend_mixed_words(text), style),
+        Locale::UzCyrillic => mend_mixed_cyrillic(text),
+        _ => text.into(),
+    }
 }
 
 fn shown_summary(mut summary: MeetingSummary, locale: Locale, style: ApostropheStyle) -> MeetingSummary {
@@ -154,13 +162,13 @@ fn keep_name(store: &Store, id: i64, title: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Asks for a name and keeps it.
 /// Fails as `summarize` does, and with "failed" when the backend has no summary to rate.
 pub async fn rate(store: &Store, link: &CloudLink, id: i64, useful: bool) -> Result<(), &'static str> {
     let meeting = with_words(store, id)?;
     link.rate_summary(meeting.uid, useful).await.map_err(refused)
 }
 
+/// Asks for a name and keeps it.
 pub async fn name(store: &Store, link: &CloudLink, id: i64, locale: Locale) -> Result<(), &'static str> {
     let meeting = with_words(store, id)?;
     let ended = meeting.ended_at_ms.ok_or("not_ready")?;
@@ -269,6 +277,7 @@ mod tests {
         let answer = "Oʻn million so'm kecha ajratildi, Dilshod aytdi: «Хорошо».";
         assert_eq!(shown(answer, Locale::UzLatin, ApostropheStyle::New), "Ön million söm keça ajratildi, Dilşod aytdi: «Хорошо».");
         assert_eq!(shown("Javob keча keldi", Locale::UzLatin, ApostropheStyle::Official), "Javob kecha keldi");
+        assert_eq!(shown("Аziz Telegramга ёзди, Zoom", Locale::UzCyrillic, ApostropheStyle::New), "Азиз Telegramга ёзди, Zoom");
         assert_eq!(shown("API-интеграция, oʻn", Locale::Russian, ApostropheStyle::New), "API-интеграция, oʻn");
     }
 

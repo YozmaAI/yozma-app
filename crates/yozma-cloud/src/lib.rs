@@ -29,7 +29,10 @@ pub use donate::{Donor, SizeLimit, Wanted};
 pub use files::{FilePart, FilePartRequest, FileUsage};
 pub use library::{LibrarySync, SyncReport, sync_library};
 pub use login::{LoginProblem, Provider};
-pub use meetings::{MeetingAnswer, MeetingSummary, MeetingWords, SummaryCorrection, SummaryPoint, SummaryStep, SummaryTopic, SummaryTurn};
+pub use meetings::{
+    AnswerAcross, FoundLine, FoundMeeting, LookFor, MeetingAnswer, MeetingSummary, MeetingWords, QuestionAcross, SourceAcross,
+    SummaryCorrection, SummaryPoint, SummaryStep, SummaryTopic, SummaryTurn,
+};
 pub use news::{News, NewsAction, NewsButton, NewsEvent, NewsKind, NewsLook, NewsOption};
 pub use rewrite::CloudRewriter;
 pub use routes::{BackendSpeech, backend_speech as backend_routes};

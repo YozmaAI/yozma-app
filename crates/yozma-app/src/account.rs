@@ -524,6 +524,22 @@ impl CloudLink {
             .expect("the question panicked")
     }
 
+    /// What to look for in the meetings, for a question about all of them.
+    pub async fn look_for(&self, asked: yozma_cloud::QuestionAcross) -> Result<yozma_cloud::LookFor, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.look_for(&asked).await }).await.expect("the question panicked")
+    }
+
+    /// The answer to it, from what was found in them.
+    pub async fn answer_across(
+        &self,
+        asked: yozma_cloud::QuestionAcross,
+        found: Vec<yozma_cloud::FoundMeeting>,
+    ) -> Result<yozma_cloud::AnswerAcross, yozma_cloud::CloudError> {
+        let cloud = self.cloud.clone();
+        self.runtime.spawn(async move { cloud.answer_across(&asked, &found).await }).await.expect("the question panicked")
+    }
+
     /// One audio file or voice message to text, a part at a time. Blocks while the parts go: call
     /// it from a thread of its own, never from the runtime.
     pub fn transcribe_file(

@@ -26,6 +26,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 use updates::Updates;
+use yozma_app::recall::Recalled;
 use yozma_app::{
     Account, App, AppConfig, AudioChoice, CalendarNews, CalendarProblem, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError,
     FileInput, FileProgress, FileReadError, FoundIn, HistorySync, HistorySyncError, LoginCheck, MeetingError, MeetingFound, MeetingNews,
@@ -913,6 +914,59 @@ async fn meeting_ask(
     app.ask_meeting(id, &question, command, locale).await?;
     let _ = handle.emit(MEETINGS_CHANGED, ());
     Ok(())
+}
+
+/// Where an answer about all the meetings comes from.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecallSourceDto {
+    meeting: i64,
+    title: String,
+    started_at: u64,
+    start_ms: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct RecallDto {
+    id: i64,
+    question: String,
+    answer: String,
+    sources: Vec<RecallSourceDto>,
+}
+
+/// What was asked about all the meetings, the oldest first.
+#[tauri::command(async)]
+fn recalls(app: State<'_, App>) -> Result<Vec<RecallDto>, String> {
+    let store = app.store();
+    let mut asked = Vec::new();
+    for one in store.recalls().map_err(describe)? {
+        let Ok(said) = serde_json::from_str::<Recalled>(&one.said) else { continue };
+        let mut sources = Vec::new();
+        for from in said.sources {
+            if let Some(mark) = store.meeting_mark(&from.uid).map_err(describe)? {
+                sources.push(RecallSourceDto {
+                    meeting: mark.id,
+                    title: mark.title,
+                    started_at: mark.started_at_ms,
+                    start_ms: from.start_ms,
+                });
+            }
+        }
+        asked.push(RecallDto { id: one.id, question: said.question, answer: said.answer, sources });
+    }
+    Ok(asked)
+}
+
+/// `utc_offset_minutes` as in `stats`: "last week" is the person's own.
+#[tauri::command]
+async fn recall_ask(app: State<'_, App>, question: String, utc_offset_minutes: i32) -> Result<(), &'static str> {
+    let locale = app.store().settings().locale;
+    app.ask_meetings(&question, locale, -utc_offset_minutes).await
+}
+
+#[tauri::command(async)]
+fn recalls_clear(app: State<'_, App>) -> Result<(), String> {
+    app.store().delete_recalls().map_err(describe)
 }
 
 /// One being recorded is stopped first.
@@ -2295,6 +2349,9 @@ fn main() {
             meeting_name,
             meeting_rate,
             meeting_ask,
+            recalls,
+            recall_ask,
+            recalls_clear,
             meeting_delete,
             call_card::call_card,
             call_card::call_card_accept,

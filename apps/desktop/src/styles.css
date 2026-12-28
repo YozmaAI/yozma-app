@@ -5306,6 +5306,48 @@ button.meeting-who:hover {
   font-size: 11.5px;
 }
 
+/* The same below the list of meetings, for all of them. */
+.with-dock {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  box-sizing: border-box;
+  padding-bottom: 0;
+}
+
+.with-dock > * {
+  flex: none;
+}
+
+.ask-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.answer-sources {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.answer-source {
+  gap: 7px;
+  max-width: 100%;
+  font-size: 12px;
+}
+
+.answer-source span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.answer-source small {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
 /* ---- What has only just come -------------------------------------------------------------------- */
 
 /* A word clears up out of a blur. Nothing moves, so lines do not jump while they are read. */

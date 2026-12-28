@@ -12,6 +12,7 @@ pub mod flags;
 mod learn;
 mod logger;
 mod meetings;
+pub mod recall;
 mod setup;
 mod support;
 pub mod talks;
@@ -742,6 +743,14 @@ impl App {
         locale: yozma_core::Locale,
     ) -> Result<(), &'static str> {
         talks::ask(&self.store, self.signed_in()?, id, question, command, locale).await
+    }
+
+    /// Asks about all the meetings and keeps the answer. Fails as `ask_meeting` does, and with "none" when
+    /// there was no meeting on the days it is about.
+    pub async fn ask_meetings(&self, question: &str, locale: yozma_core::Locale, utc_offset_minutes: i32) -> Result<(), &'static str> {
+        recall::ask(&self.store, self.signed_in()?, question, locale, utc_offset_minutes).await?;
+        self.store.count_use("kotib.ask_all");
+        Ok(())
     }
 
     fn signed_in(&self) -> Result<&CloudLink, &'static str> {
