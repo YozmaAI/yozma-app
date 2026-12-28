@@ -14,6 +14,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::str::FromStr;
 
+/// How far this computer's clock is ahead of UTC at this moment: 300 in Tashkent.
+pub fn utc_offset_minutes(at_ms: u64) -> i32 {
+    let at = DateTime::from_timestamp_millis(i64::try_from(at_ms).unwrap_or(LAST_MS).min(LAST_MS));
+    at.map_or(0, |at| Local.offset_from_utc_datetime(&at.naive_utc()).local_minus_utc() / 60)
+}
+
 /// So many times of one rule are looked at: a daily one of two centuries.
 const MOST_TIMES: usize = 100_000;
 /// No calendar goes on after this: the end of the year 9999.

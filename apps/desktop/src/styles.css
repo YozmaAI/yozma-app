@@ -4741,6 +4741,32 @@ button.meeting-who:hover {
   text-decoration: underline;
 }
 
+.assistants ul {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.assistants li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 0 12px;
+}
+
+.assistants li small {
+  grid-row: 2;
+  color: var(--ink-soft);
+}
+
+.assistants li .btn {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+}
+
 .summary-tools {
   display: flex;
   align-items: center;

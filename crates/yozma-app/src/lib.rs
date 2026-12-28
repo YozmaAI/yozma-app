@@ -2,6 +2,7 @@
 //! runner both start this, so everything here can be exercised without a WebView.
 
 mod account;
+pub mod assistants;
 mod calendar;
 mod calls;
 mod deeplink;
@@ -582,6 +583,7 @@ impl App {
         let thread =
             std::thread::Builder::new().name("yozma-engine".into()).spawn(move || engine.run()).expect("spawning the engine thread");
 
+        assistants::listen(runtime.handle(), store.clone());
         log::info!("started");
         let calendars = Calendars::new(store.clone(), runtime.handle().clone());
         let meetings = Meetings::new(device, store.clone(), mic_choice.clone(), calendars.clone(), Some(sign));
