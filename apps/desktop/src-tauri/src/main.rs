@@ -30,10 +30,11 @@ use yozma_app::assistants::connect::{self, Assistant, Places};
 use yozma_app::assistants::{self, MCP_SETTING};
 use yozma_app::recall::Recalled;
 use yozma_app::{
-    Account, App, AppConfig, AudioChoice, CalendarNews, CalendarProblem, CloudLink, DictationKey, ErrorKind, ExcerptPart, FileError,
-    FileInput, FileProgress, FileReadError, FoundIn, HistorySync, HistorySyncError, LENGTH_SETTING, LoginCheck, MeetingError, MeetingFound,
-    MeetingNews, MeetingRow, MeetingTurn, MicPermission, OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError,
-    SttChoice, SyncDetails, TITLE_SETTING, TurnedOn, WISHES_SETTING, find, forward_deep_link, mic_permission, opened_files, page_in_link,
+    ASSISTANT_KEY_SETTING, ASSISTANT_VOICE_SETTING, Account, App, AppConfig, AudioChoice, CalendarNews, CalendarProblem, CloudLink,
+    DEFAULT_ASSISTANT_KEY, DictationKey, ErrorKind, ExcerptPart, FileError, FileInput, FileProgress, FileReadError, FoundIn, HistorySync,
+    HistorySyncError, LENGTH_SETTING, LoginCheck, MeetingError, MeetingFound, MeetingNews, MeetingRow, MeetingTurn, MicPermission,
+    OPEN_HUB_LINK, Provider, REMIND_SETTING, Referral, SUMMARY_SETTING, StartError, SttChoice, SyncDetails, TITLE_SETTING, TurnedOn,
+    WISHES_SETTING, find, forward_deep_link, mic_permission, opened_files, page_in_link,
 };
 use yozma_core::Locale;
 use yozma_core::library::NoteMeta;
@@ -109,6 +110,9 @@ struct SettingsDto {
     theme: String,
     mic_device: String,
     hotkey: String,
+    /// Whether another key talks to the coding assistant that is open, and which key that is.
+    assistant_voice: String,
+    assistant_key: String,
     launch_at_login: String,
     new_alphabet_keyboard: String,
     style_personal: &'static str,
@@ -1768,6 +1772,8 @@ fn settings(app: State<'_, App>) -> SettingsDto {
         kotib_remind: hub_setting_or(&app, REMIND_SETTING, "on"),
         mic_device: hub_setting_or(&app, "mic_device", ""),
         hotkey: hub_setting_or(&app, "hotkey", yozma_win::hook::DEFAULT_HOTKEY),
+        assistant_voice: hub_setting_or(&app, ASSISTANT_VOICE_SETTING, "off"),
+        assistant_key: hub_setting_or(&app, ASSISTANT_KEY_SETTING, DEFAULT_ASSISTANT_KEY),
         launch_at_login: hub_setting_or(&app, "launch_at_login", "off"),
         new_alphabet_keyboard: hub_setting_or(&app, yozma_win::alphabet::SETTING, "off"),
         style_personal: settings.style_personal.as_str(),
@@ -1922,7 +1928,8 @@ fn is_valid_setting(key: &str, value: &str) -> bool {
         "theme" => matches!(value, "system" | "light" | "dark"),
         // Any name: which microphones exist changes, and an unknown one falls back to the default.
         "mic_device" => value.len() <= MAX_MIC_NAME,
-        "hotkey" => DictationKey::parse(value).is_some(),
+        "hotkey" | ASSISTANT_KEY_SETTING => DictationKey::parse(value).is_some(),
+        ASSISTANT_VOICE_SETTING => matches!(value, "on" | "off"),
         "launch_at_login" => matches!(value, "on" | "off"),
         yozma_win::alphabet::SETTING => matches!(value, "on" | "off"),
         "onboarded" => value == "1",
@@ -1979,6 +1986,8 @@ fn set_setting(app: State<'_, App>, tray: State<'_, TrayMenu>, key: String, valu
                 app.hook().set_hotkey(hotkey);
             }
         }
+        #[cfg(windows)]
+        ASSISTANT_VOICE_SETTING | ASSISTANT_KEY_SETTING => app.assistant_key_changed(),
         yozma_win::alphabet::SETTING => app.hook().set_new_alphabet(value == "on"),
         _ => {}
     }
@@ -2337,6 +2346,11 @@ fn main() {
     // An assistant started it to ask about the meetings. No window, and nothing but answers on the output.
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         return yozma_app::assistants::run_bridge();
+    }
+    // Yozma itself started it, to write to a terminal: see `talk`.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(yozma_app::talk::ARGUMENT) {
+        return yozma_app::talk::run_errand();
     }
     let _ = BORN.set(std::time::Instant::now());
     #[cfg(target_os = "linux")]
@@ -2852,6 +2866,10 @@ mod tests {
         assert!(!is_valid_setting("new_alphabet_keyboard", "yes"));
         #[cfg(windows)]
         assert!(is_valid_setting("hotkey", "mouse:x2"));
+        #[cfg(windows)]
+        assert!(is_valid_setting(ASSISTANT_KEY_SETTING, DEFAULT_ASSISTANT_KEY));
+        assert!(!is_valid_setting(ASSISTANT_KEY_SETTING, "vk:65"), "a letter is needed for typing");
+        assert!(is_valid_setting(ASSISTANT_VOICE_SETTING, "on") && !is_valid_setting(ASSISTANT_VOICE_SETTING, "yes"));
         assert!(!is_valid_setting("hotkey", "vk:13"), "Enter is needed for typing");
         assert!(is_valid_setting("launch_at_login", "on"));
         assert!(!is_valid_setting("launch_at_login", "yes"));

@@ -2,7 +2,7 @@ import { Mouse, Pencil, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { type SettingKey, type Settings, fnKeyFree, openKeyboardSettings, shortcutCaptureStart, shortcutCaptureStop, shortcutCaptureTake } from "./api";
 import { useT } from "./i18n";
-import { DEFAULT_HOTKEY, ESCAPE_CODE, HAS_MOUSE_KEYS, IS_MAC, hotkeyFromHook, isUsableKey, shortcutLabel, virtualKey } from "./shortcut";
+import { DEFAULT_HOTKEY, ESCAPE_CODE, HAS_MOUSE_KEYS, IS_MAC, assistantKeyFor, hotkeyFromHook, isUsableKey, shortcutLabel, virtualKey } from "./shortcut";
 
 const FN_HOTKEY = "vk:63";
 /** Right Option, on which macOS does nothing of its own. */
@@ -52,23 +52,30 @@ function FnHint({ hotkey }: { hotkey: string }) {
 }
 
 interface ShortcutDialogProps {
+  /** Which key is being chosen: the one that dictates, or the one that talks to a coding assistant. */
+  setting?: "hotkey" | "assistant_key";
   current: Settings;
   onChoose: (key: SettingKey, value: string) => void;
   onClose: () => void;
 }
 
-export function ShortcutDialog({ current, onChoose, onClose }: ShortcutDialogProps) {
+export function ShortcutDialog({ setting = "hotkey", current, onChoose, onClose }: ShortcutDialogProps) {
   const t = useT();
   const [listening, setListening] = useState(false);
-  const [refused, setRefused] = useState(false);
-  const label = shortcutLabel(current.hotkey);
+  const [refused, setRefused] = useState<"reserved" | "taken" | null>(null);
+  const forAssistant = setting === "assistant_key";
+  const chosen = current[setting];
+  const usual = forAssistant ? assistantKeyFor(current.hotkey, "vk:163") : DEFAULT_HOTKEY;
+  const taken = forAssistant ? current.hotkey : current.assistant_voice === "on" ? current.assistant_key : null;
+  const label = shortcutLabel(chosen);
 
   useEffect(() => {
     if (!listening) return;
     const choose = (hotkey: string) => {
-      setRefused(false);
       setListening(false);
-      onChoose("hotkey", hotkey);
+      if (hotkey === taken) return setRefused("taken");
+      setRefused(null);
+      onChoose(setting, hotkey);
     };
     // The app's own keyboard hook hears keys a page never gets: Fn, and the key that dictates now.
     let live = true;
@@ -80,7 +87,7 @@ export function ShortcutDialog({ current, onChoose, onClose }: ShortcutDialogPro
           if (code === ESCAPE_CODE) return setListening(false);
           const hotkey = hotkeyFromHook(code);
           if (hotkey) return choose(hotkey);
-          setRefused(true);
+          setRefused("reserved");
           // One press per capture: listen for the next try.
           void shortcutCaptureStart().catch(() => undefined);
         })
@@ -95,7 +102,7 @@ export function ShortcutDialog({ current, onChoose, onClose }: ShortcutDialogPro
       }
       const code = virtualKey(event.code);
       if (code === null || !isUsableKey(code)) {
-        setRefused(true);
+        setRefused("reserved");
         return;
       }
       choose(`vk:${code}`);
@@ -114,19 +121,19 @@ export function ShortcutDialog({ current, onChoose, onClose }: ShortcutDialogPro
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("mouseup", onMouse, true);
     };
-  }, [listening, onChoose]);
+  }, [listening, onChoose, setting, taken]);
 
   return (
-    <div className="scrim" role="dialog" aria-modal="true" aria-label={t("shortcut.title")} onClick={(event) => event.target === event.currentTarget && onClose()}>
+    <div className="scrim" role="dialog" aria-modal="true" aria-label={t(forAssistant ? "talk.title" : "shortcut.title")} onClick={(event) => event.target === event.currentTarget && onClose()}>
       <div className="dialog wide shortcut-dialog">
         <button type="button" className="icon-btn dialog-close" aria-label={t("window.close")} onClick={onClose}>
           <X size={15} strokeWidth={1.6} />
         </button>
-        <h2>{t("shortcut.title")}</h2>
-        <p className="muted">{t("shortcut.body")}</p>
+        <h2>{t(forAssistant ? "talk.title" : "shortcut.title")}</h2>
+        <p className="muted">{t(forAssistant ? "talk.body" : "shortcut.body")}</p>
         <div className="shortcut-row">
           <div>
-            <h3>{t("shortcut.pushTitle")}</h3>
+            <h3>{t(forAssistant ? "talk.pushTitle" : "shortcut.pushTitle")}</h3>
             <p>{t("shortcut.pushBody")}</p>
           </div>
           <div className="shortcut-value">
@@ -136,19 +143,21 @@ export function ShortcutDialog({ current, onChoose, onClose }: ShortcutDialogPro
             </button>
           </div>
         </div>
-        <div className="shortcut-row">
-          <div>
-            <h3>{t("shortcut.handsTitle")}</h3>
-            <p>{t("shortcut.handsBody")}</p>
+        {!forAssistant && (
+          <div className="shortcut-row">
+            <div>
+              <h3>{t("shortcut.handsTitle")}</h3>
+              <p>{t("shortcut.handsBody")}</p>
+            </div>
+            <div className="shortcut-value">
+              <small className="muted">{t("shortcut.doubleTap")}</small>
+              <kbd>{label}</kbd>
+            </div>
           </div>
-          <div className="shortcut-value">
-            <small className="muted">{t("shortcut.doubleTap")}</small>
-            <kbd>{label}</kbd>
-          </div>
-        </div>
+        )}
         {refused && (
           <p className="inline-problem" role="alert">
-            {t(IS_MAC ? "shortcut.reservedMac" : "shortcut.reserved")}
+            {t(refused === "taken" ? "shortcut.taken" : IS_MAC ? "shortcut.reservedMac" : "shortcut.reserved")}
           </p>
         )}
         <FnHint hotkey={current.hotkey} />
@@ -159,7 +168,7 @@ export function ShortcutDialog({ current, onChoose, onClose }: ShortcutDialogPro
           </p>
         )}
         <div className="dialog-actions spread">
-          <button type="button" className="btn" disabled={current.hotkey === DEFAULT_HOTKEY} onClick={() => onChoose("hotkey", DEFAULT_HOTKEY)}>
+          <button type="button" className="btn" disabled={chosen === usual || usual === taken} onClick={() => onChoose(setting, usual)}>
             {t("shortcut.reset")}
           </button>
           <button type="button" className="btn solid" onClick={onClose}>

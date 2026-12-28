@@ -52,6 +52,14 @@ pub enum ErrorCode {
     InsertFailed,
     ClipboardBusy,
     HotkeyConflict,
+    /// The coding assistant that was meant is not open.
+    AssistantGone,
+    /// It has asked something, such as whether it may run a command: words written now could be taken for a yes.
+    AssistantAsks,
+    /// Something the person has not sent yet stands where the words would go.
+    AssistantBusy,
+    /// Not certain enough that the words would arrive as words.
+    AssistantUnsure,
 }
 
 /// What the bar offers next to the message.
@@ -78,7 +86,7 @@ pub struct Message {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 21] = [
+    pub const ALL: [ErrorCode; 25] = [
         ErrorCode::MicDeniedGlobal,
         ErrorCode::MicDeniedDesktop,
         ErrorCode::MicNotFound,
@@ -100,6 +108,10 @@ impl ErrorCode {
         ErrorCode::InsertFailed,
         ErrorCode::ClipboardBusy,
         ErrorCode::HotkeyConflict,
+        ErrorCode::AssistantGone,
+        ErrorCode::AssistantAsks,
+        ErrorCode::AssistantBusy,
+        ErrorCode::AssistantUnsure,
     ];
 
     /// Stable identifier, stored in the database and sent to the UI.
@@ -126,6 +138,10 @@ impl ErrorCode {
             ErrorCode::InsertFailed => "INSERT_FAILED",
             ErrorCode::ClipboardBusy => "CLIPBOARD_BUSY",
             ErrorCode::HotkeyConflict => "HOTKEY_CONFLICT",
+            ErrorCode::AssistantGone => "ASSISTANT_GONE",
+            ErrorCode::AssistantAsks => "ASSISTANT_ASKS",
+            ErrorCode::AssistantBusy => "ASSISTANT_BUSY",
+            ErrorCode::AssistantUnsure => "ASSISTANT_UNSURE",
         }
     }
 
@@ -141,7 +157,11 @@ impl ErrorCode {
             | ErrorCode::TargetFocusChanged
             | ErrorCode::TargetUncertain
             | ErrorCode::InsertFailed
-            | ErrorCode::ClipboardBusy => Recovery::Copy,
+            | ErrorCode::ClipboardBusy
+            | ErrorCode::AssistantGone
+            | ErrorCode::AssistantAsks
+            | ErrorCode::AssistantBusy
+            | ErrorCode::AssistantUnsure => Recovery::Copy,
             ErrorCode::AuthExpired => Recovery::SignIn,
             ErrorCode::QuotaExceeded => Recovery::ShowPlans,
             ErrorCode::MicBusy | ErrorCode::AccessRestricted | ErrorCode::SttEmpty | ErrorCode::HotkeyConflict => Recovery::None,
@@ -193,6 +213,10 @@ impl ErrorCode {
             ErrorCode::InsertFailed => ("Kiritib bölmadi, matn tayyor", "Nusxalaş"),
             ErrorCode::ClipboardBusy => ("Clipboard band, matn tayyor", "Nusxalaş"),
             ErrorCode::HotkeyConflict => ("Tugmani boşqa dastur egallagan", ""),
+            ErrorCode::AssistantGone => ("Oçiq yordamçi topilmadi, matn tayyor", "Nusxalaş"),
+            ErrorCode::AssistantAsks => ("Yordamçi javobingizni kutyapti, yozilmadi", "Nusxalaş"),
+            ErrorCode::AssistantBusy => ("Yordamçida yuborilmagan matn turibdi", "Nusxalaş"),
+            ErrorCode::AssistantUnsure => ("Yordamçiga yozib bölmadi, matn tayyor", "Nusxalaş"),
         }
     }
 
@@ -219,6 +243,10 @@ impl ErrorCode {
             ErrorCode::InsertFailed => ("Киритиб бўлмади, матн тайёр", "Нусхалаш"),
             ErrorCode::ClipboardBusy => ("Clipboard банд, матн тайёр", "Нусхалаш"),
             ErrorCode::HotkeyConflict => ("Тугмани бошқа дастур эгаллаган", ""),
+            ErrorCode::AssistantGone => ("Очиқ ёрдамчи топилмади, матн тайёр", "Нусхалаш"),
+            ErrorCode::AssistantAsks => ("Ёрдамчи жавобингизни кутяпти, ёзилмади", "Нусхалаш"),
+            ErrorCode::AssistantBusy => ("Ёрдамчида юборилмаган матн турибди", "Нусхалаш"),
+            ErrorCode::AssistantUnsure => ("Ёрдамчига ёзиб бўлмади, матн тайёр", "Нусхалаш"),
         }
     }
 
@@ -245,6 +273,10 @@ impl ErrorCode {
             ErrorCode::InsertFailed => ("Не удалось вставить, текст готов", "Копировать"),
             ErrorCode::ClipboardBusy => ("Буфер обмена занят, текст готов", "Копировать"),
             ErrorCode::HotkeyConflict => ("Клавишу заняла другая программа", ""),
+            ErrorCode::AssistantGone => ("Открытый помощник не найден, текст готов", "Копировать"),
+            ErrorCode::AssistantAsks => ("Помощник ждёт вашего ответа, не отправлено", "Копировать"),
+            ErrorCode::AssistantBusy => ("У помощника уже есть неотправленный текст", "Копировать"),
+            ErrorCode::AssistantUnsure => ("Не удалось написать помощнику, текст готов", "Копировать"),
         }
     }
 
@@ -271,6 +303,10 @@ impl ErrorCode {
             ErrorCode::InsertFailed => ("Could not insert, text is ready", "Copy"),
             ErrorCode::ClipboardBusy => ("Clipboard is busy, text is ready", "Copy"),
             ErrorCode::HotkeyConflict => ("Another app took this key", ""),
+            ErrorCode::AssistantGone => ("No open assistant found, text is ready", "Copy"),
+            ErrorCode::AssistantAsks => ("The assistant is waiting for your answer, not sent", "Copy"),
+            ErrorCode::AssistantBusy => ("The assistant already has unsent text", "Copy"),
+            ErrorCode::AssistantUnsure => ("Could not write to the assistant, text is ready", "Copy"),
         }
     }
 }

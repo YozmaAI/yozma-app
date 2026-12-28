@@ -11,6 +11,8 @@ mod remembered;
 mod tones;
 
 #[cfg(windows)]
+pub mod assistants;
+#[cfg(windows)]
 pub mod clipboard;
 #[cfg(windows)]
 pub mod credentials;

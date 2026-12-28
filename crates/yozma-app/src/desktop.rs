@@ -33,6 +33,8 @@ pub struct WinDesktop {
     learner: crate::learn::Learner,
     /// The setup's first sentence is being tried: its page shows the text by itself.
     first_try: Arc<AtomicBool>,
+    #[cfg(windows)]
+    talk: crate::talk::Talk,
 }
 
 impl WinDesktop {
@@ -43,7 +45,16 @@ impl WinDesktop {
         learner: crate::learn::Learner,
         first_try: Arc<AtomicBool>,
     ) -> Self {
-        Self { inspector: FocusInspector::default(), control, open_hub, wants_plans, learner, first_try }
+        Self {
+            inspector: FocusInspector::default(),
+            control,
+            open_hub,
+            wants_plans,
+            learner,
+            first_try,
+            #[cfg(windows)]
+            talk: crate::talk::Talk::default(),
+        }
     }
 
     fn open_hub(&self) {
@@ -268,6 +279,16 @@ impl Desktop for WinDesktop {
     fn live_over(&mut self) {
         typing::revising_over();
         self.control.watch_clicks(false);
+    }
+
+    #[cfg(windows)]
+    fn find_assistants(&mut self, found: Box<dyn FnOnce(Vec<yozma_core::Assistant>) + Send>) {
+        self.talk.find(found);
+    }
+
+    #[cfg(windows)]
+    fn tell(&mut self, to: yozma_core::Assistant, text: &str) -> Result<(), ErrorCode> {
+        self.talk.tell(to, text)
     }
 
     fn play_cue(&self, cue: Cue) {

@@ -59,6 +59,9 @@ export interface Settings {
   mic_device: string;
   /** `vk:<code>`, `mouse:x1` or `mouse:x2`. */
   hotkey: string;
+  /** Another key talks to the coding assistant that is open. On Windows, where speech is heard on the computer. */
+  assistant_voice: "on" | "off";
+  assistant_key: string;
   launch_at_login: "on" | "off";
   /** The keys after P and L write ö ğ ş ç in every app. */
   new_alphabet_keyboard: "on" | "off";

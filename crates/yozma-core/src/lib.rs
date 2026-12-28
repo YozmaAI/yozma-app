@@ -5,6 +5,7 @@
 //! so a whole dictation can run in a test with no sound card, network or desktop.
 
 pub mod adpcm;
+pub mod assistant;
 pub mod audio;
 pub mod calls;
 pub mod engine;
@@ -24,5 +25,6 @@ pub mod settings;
 pub mod strings;
 pub mod transforms;
 
+pub use assistant::Assistant;
 pub use errors::{ErrorCode, Locale, Message, Recovery};
 pub use session::{Phase, Trigger};

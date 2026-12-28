@@ -240,6 +240,16 @@ pub fn content_for(view: BarView, locale: Locale) -> Content {
         }
         BarView::Listening { hands_free, warning: None } => Content::Level { hands_free },
         BarView::Processing => Content::Dots,
+        BarView::Telling { to, text, asks } => {
+            let keep = ButtonSpec { action: BarAction::CancelDictation, label: Label::Keep.text(locale), primary: false };
+            let send = ButtonSpec { action: BarAction::Tell, label: Label::Send.text(locale), primary: true };
+            Content::Message {
+                text: format!("{}: {}", to.name(), text.as_str()).into(),
+                tone: Tone::Normal,
+                buttons: if asks { vec![keep, send] } else { vec![keep] },
+                closable: false,
+            }
+        }
         BarView::Inserted { can_restore_original } => {
             let mut buttons = vec![ButtonSpec { action: BarAction::UndoInsert, label: Label::Undo.text(locale), primary: true }];
             if can_restore_original {
@@ -433,6 +443,25 @@ mod tests {
             Content::Message { text, tone, buttons, closable } => (&**text, *tone, buttons, *closable),
             other => panic!("expected a message, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn what_an_assistant_is_about_to_get_can_be_kept_from_it() {
+        use yozma_core::Assistant;
+        use yozma_core::ports::ShortText;
+        let view = |asks| BarView::Telling { to: Assistant::Claude, text: ShortText::new("testlarni yurit"), asks };
+        let shown = content_for(view(false), Locale::UzLatin);
+        let (text, tone, buttons, closable) = message(&shown);
+        assert_eq!((text, tone, closable), ("Claude Code: testlarni yurit", Tone::Normal, false));
+        assert_eq!(buttons.iter().map(|button| button.action).collect::<Vec<_>>(), [BarAction::CancelDictation]);
+        let asked = content_for(view(true), Locale::UzLatin);
+        assert_eq!(message(&asked).2.iter().map(|button| button.action).collect::<Vec<_>>(), [BarAction::CancelDictation, BarAction::Tell]);
+        let long = content_for(
+            BarView::Telling { to: Assistant::Claude, text: ShortText::new(&"testlarni yurit ".repeat(20)), asks: true },
+            Locale::UzLatin,
+        );
+        let laid = lay_out_message(&long, (TEXT_MAX_WIDTH, 90.0), &[80.0, 60.0]).unwrap();
+        assert!(laid.capsule_height <= CANVAS_HEIGHT, "five lines still fit");
     }
 
     #[test]

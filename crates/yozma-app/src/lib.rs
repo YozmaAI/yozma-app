@@ -16,6 +16,8 @@ mod meetings;
 pub mod recall;
 mod setup;
 mod support;
+#[cfg(windows)]
+pub mod talk;
 pub mod talks;
 mod uses;
 #[cfg(feature = "local-stt")]
@@ -70,6 +72,13 @@ pub use yozma_files::decode::EXTENSIONS as FILE_EXTENSIONS;
 pub use yozma_files::opened as opened_files;
 pub use yozma_files::{FileError, Progress as FileProgress, ReadError as FileReadError};
 pub use yozma_store::{FileTranscriptRow, HistoryRow, Insights, LatencySummary, SnippetRow};
+
+/// Whether what is said on another key goes to the coding assistant that is open. Only on Windows so far.
+pub const ASSISTANT_VOICE_SETTING: &str = "assistant_voice";
+/// That key, kept as the dictation key is.
+pub const ASSISTANT_KEY_SETTING: &str = "assistant_key";
+/// Right Ctrl.
+pub const DEFAULT_ASSISTANT_KEY: &str = "vk:163";
 
 /// The same as dictation sends.
 const FILE_VOCABULARY: usize = 100;
@@ -205,6 +214,14 @@ fn hotkey_for(event: HookEvent) -> Option<Hotkey> {
         // The key was part of a shortcut: whatever push-to-talk began is dropped.
         HookEvent::Gesture(GestureAction::AbandonPushToTalk) => Hotkey::Discard,
         HookEvent::Gesture(GestureAction::Combo) => return None,
+        #[cfg(windows)]
+        HookEvent::Assistant(action) => match action {
+            GestureAction::StartPushToTalk => Hotkey::Start(Trigger::Assistant),
+            GestureAction::StopPushToTalk => Hotkey::Stop,
+            GestureAction::AbandonPushToTalk => Hotkey::Discard,
+            // That key has no hands-free.
+            _ => return None,
+        },
         // Held long enough that it may be push-to-talk: the microphone gets going, and what it
         // hears is wiped unless the dictation starts.
         HookEvent::Prime(true) => Hotkey::Prime,
@@ -221,6 +238,7 @@ struct Speech {
     primary: Arc<dyn SttProvider>,
     russian: Option<Arc<dyn SttProvider>>,
     fallback: Option<Arc<dyn SttProvider>>,
+    on_device: Option<[Arc<dyn SttProvider>; 2]>,
     backend: Option<(Arc<Cloud>, Arc<TokenPool>)>,
 }
 
@@ -235,8 +253,9 @@ fn backend_speech(
     let cloud_config = CloudConfig { base_url: url.to_string(), app_version: APP_VERSION.to_string() };
     let cloud = Cloud::new(cloud_config, account::credential_store(config.credentials))?;
     let routes = yozma_cloud::backend_routes(&cloud, limits, runtime);
+    let on_device = on_device_only(&cloud, device.as_ref());
     let (primary, russian) = on_device_first(&cloud, limits, device, routes.primary, routes.russian);
-    Ok(Speech { primary, russian: Some(russian), fallback: Some(routes.fallback), backend: Some((cloud, routes.tokens)) })
+    Ok(Speech { primary, russian: Some(russian), fallback: Some(routes.fallback), on_device, backend: Some((cloud, routes.tokens)) })
 }
 
 /// Speech to text on this computer, one for dictation and meetings alike: the model is large.
@@ -295,6 +314,20 @@ fn hear_with(device: Device, _language_hints: Vec<String>) -> meetings::Hear {
 
 /// Test builds only (`local-stt`): a signed-in account dictates on this computer (tinyasr), in
 /// both speech settings, with no word limit; the backend's routes are the backup. See yozma-local.
+/// The same model with no way out to the backend, for what is said to an assistant.
+#[cfg(feature = "local-stt")]
+fn on_device_only(cloud: &Arc<Cloud>, device: Option<&Device>) -> Option<[Arc<dyn SttProvider>; 2]> {
+    use yozma_local::{Gate, OnDevice, Voice};
+    let (local, signed_in) = (device?, cloud.clone());
+    let gate = Gate::new(move || signed_in.is_signed_in());
+    Some([Voice::Uzbek, Voice::Russian].map(|voice| Arc::new(OnDevice::new(local.clone(), voice, gate.clone())) as Arc<dyn SttProvider>))
+}
+
+#[cfg(not(feature = "local-stt"))]
+fn on_device_only(_cloud: &Arc<Cloud>, _device: Option<&Device>) -> Option<[Arc<dyn SttProvider>; 2]> {
+    None
+}
+
 #[cfg(feature = "local-stt")]
 fn on_device_first(
     cloud: &Arc<Cloud>,
@@ -334,16 +367,20 @@ fn no_speech(runtime: &tokio::runtime::Handle) -> Speech {
         primary: Arc::new(GeminiLive::new(LiveConfig::default(), tokens, runtime.clone())),
         russian: None,
         fallback: None,
+        on_device: None,
         backend: None,
     }
 }
 
 fn speech_providers(config: &AppConfig, limits: &Arc<PlanLimits>, device: Option<Device>, runtime: &tokio::runtime::Handle) -> Speech {
     match &config.stt {
-        SttChoice::Fake(text) => Speech { primary: Arc::new(FakeStt::text(text)), russian: None, fallback: None, backend: None },
+        SttChoice::Fake(text) => {
+            let fake: Arc<dyn SttProvider> = Arc::new(FakeStt::text(text));
+            Speech { primary: fake.clone(), russian: None, fallback: None, on_device: Some([fake.clone(), fake]), backend: None }
+        }
         SttChoice::FakeLive(text) => {
             limits.set_live_text(true);
-            Speech { primary: Arc::new(FakeStt::speaking(text)), russian: None, fallback: None, backend: None }
+            Speech { primary: Arc::new(FakeStt::speaking(text)), russian: None, fallback: None, on_device: None, backend: None }
         }
         SttChoice::Backend { url } => backend_speech(url, config, limits, device, runtime).unwrap_or_else(|error| {
             log::error!("the backend address is not usable: {error}");
@@ -362,6 +399,7 @@ fn speech_providers(config: &AppConfig, limits: &Arc<PlanLimits>, device: Option
                 primary: Arc::new(GeminiLive::new(LiveConfig::default(), tokens, runtime.clone())),
                 russian: None,
                 fallback: Some(Arc::new(fallback)),
+                on_device: None,
                 backend: None,
             }
         }
@@ -502,6 +540,8 @@ impl App {
             hook.control().set_hotkey(hotkey);
         }
         hook.control().set_transform_digits(transform_digits(&store));
+        #[cfg(windows)]
+        hook.control().set_assistant_key(talk::key(&store));
         let alphabet = store.hub_setting(yozma_win::alphabet::SETTING).ok().flatten();
         hook.control().set_new_alphabet(alphabet.as_deref() == Some("on"));
         let mic_choice = MicChoice::default();
@@ -568,6 +608,7 @@ impl App {
             stt: speech.primary,
             russian: speech.russian,
             fallback: speech.fallback,
+            on_device: speech.on_device,
             rewriter,
             desktop: Box::new(WinDesktop::new(
                 hook.control(),
@@ -924,6 +965,12 @@ impl App {
     pub fn transforms_changed(&self) {
         self.hook_control.set_transform_digits(transform_digits(&self.store));
         self.settings_changed();
+    }
+
+    /// The key for talking to an assistant was turned on or off, or is another one now.
+    #[cfg(windows)]
+    pub fn assistant_key_changed(&self) {
+        self.hook_control.set_assistant_key(talk::key(&self.store));
     }
 
     /// After clearing history or signing out, "insert the last text" has nothing left to insert.

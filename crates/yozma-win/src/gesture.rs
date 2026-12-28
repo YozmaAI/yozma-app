@@ -60,15 +60,22 @@ pub struct Gesture {
     state: State,
     /// Whether the microphone was last told to be primed, as `take_prime_change` reported it.
     primed_reported: bool,
+    /// Only holding means anything: a tap is given back at once, with no waiting for a second one.
+    only_held: bool,
 }
 
 impl Default for Gesture {
     fn default() -> Self {
-        Self { state: State::Idle, primed_reported: false }
+        Self { state: State::Idle, primed_reported: false, only_held: false }
     }
 }
 
 impl Gesture {
+    /// For a key with no hands-free of its own.
+    pub fn only_held() -> Self {
+        Self { only_held: true, ..Self::default() }
+    }
+
     /// Call on key-down. Auto-repeat must be filtered out by the caller.
     pub fn on_down(&mut self, now: u64) -> Option<GestureAction> {
         match self.state {
@@ -95,11 +102,12 @@ impl Gesture {
 
     pub fn on_up(&mut self, now: u64) -> Option<GestureAction> {
         match self.state {
-            State::Pressed { since, .. } if now.saturating_sub(since) < HOLD_MS => {
+            State::Pressed { since, .. } if now.saturating_sub(since) < HOLD_MS && !self.only_held => {
                 self.state = State::TapReleased { at: now };
                 None
             }
-            // A tick was missed: the press was long enough to be a hold that has already ended.
+            // A tick was missed: the press was long enough to be a hold that has already ended. Or it was short, and
+            // nothing else can come of it.
             State::Pressed { .. } => {
                 self.state = State::Idle;
                 Some(GestureAction::Tap)
@@ -180,6 +188,11 @@ impl Gesture {
         self.state == State::Combo
     }
 
+    /// Whether something is being said with it, or it is down and that may still begin.
+    pub fn is_in_use(&self) -> bool {
+        !matches!(self.state, State::Idle | State::TapReleased { .. })
+    }
+
     pub fn needs_tick(&self) -> bool {
         matches!(self.state, State::Pressed { .. } | State::TapReleased { .. })
     }
@@ -244,6 +257,18 @@ mod tests {
         assert_eq!(g.on_down(800), Some(Tap));
         assert_eq!(g.on_tick(1050), Some(StartPushToTalk));
         assert_eq!(g.on_up(1500), Some(StopPushToTalk));
+    }
+
+    #[test]
+    fn a_key_that_is_only_held_gives_a_tap_back_at_once() {
+        let mut g = Gesture::only_held();
+        g.on_down(0);
+        assert_eq!(g.on_up(80), Some(Tap));
+        assert_eq!(g.on_down(150), None, "no hands-free from a second tap");
+        assert_eq!(g.on_up(200), Some(Tap));
+        g.on_down(1_000);
+        assert_eq!(g.on_tick(1_250), Some(StartPushToTalk));
+        assert_eq!(g.on_up(3_000), Some(StopPushToTalk));
     }
 
     #[test]

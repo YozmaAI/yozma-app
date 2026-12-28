@@ -76,6 +76,8 @@ const state: Settings = {
   theme: (query.get("theme") as Settings["theme"] | null) ?? "system",
   mic_device: "",
   hotkey: query.has("linux") ? "vk:97" : "vk:20",
+  assistant_voice: query.get("talk") === "on" ? "on" : "off",
+  assistant_key: "vk:163",
   launch_at_login: "on",
   new_alphabet_keyboard: "off",
   style_personal: "casual",
