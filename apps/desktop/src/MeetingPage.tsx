@@ -23,12 +23,13 @@ import {
   meetingStop,
   meetingRate,
   meetingSummarize,
+  meetingTranslate,
 } from "./api";
 import { clock } from "./files";
 import { dayKey, formatDay, formatTimeOfDay } from "./format";
-import { LocaleContext, useT } from "./i18n";
-import { MeetingQuestions } from "./MeetingQuestions";
-import { TEMPLATE_NAMES, answerKey, blocksOf, freeGuests, givenName, meetingText, nameProblem, numbersOf, speakerNames, stepNote, summaryProblem, traceOf, withMerged, withName, withTurn } from "./meetings";
+import { LOCALES, LOCALE_NAMES, type Locale, LocaleContext, type Translate, translator, useT } from "./i18n";
+import { CopyAnswer, MeetingQuestions } from "./MeetingQuestions";
+import { TEMPLATE_NAMES, answerKey, blocksOf, freeGuests, givenName, meetingText, nameProblem, numbersOf, speakerNames, stepNote, summaryProblem, summaryText, traceOf, translateProblem, withMerged, withName, withTurn } from "./meetings";
 import { Tabs } from "./PageHead";
 import { Reveal, type Seen, Skeleton, Waves, pacer, useFresh } from "./Reveal";
 import { Select } from "./Select";
@@ -267,7 +268,8 @@ export function MeetingView({ id, at, state, onPlans, onBack }: { id: number; at
 }
 
 const turnKey = (turn: Pick<MeetingTurn, "side" | "startMs">) => `${turn.side}-${turn.startMs}`;
-const summaryKey = (summary: MeetingSummary) => `summary-${JSON.stringify(summary)}`;
+/** The same one, whatever it has been translated into since. */
+const summaryKey = ({ translations: _, ...summary }: MeetingSummary) => `summary-${JSON.stringify(summary)}`;
 
 /** All there is in a meeting as it is opened. */
 function keysOf(meeting: Meeting): string[] {
@@ -425,11 +427,49 @@ function Summary({ meeting, ready, writing, seen, onPlans, onMade, onJump }: { m
 
   const { summary } = meeting;
   const locked = problem === "kotib.summaryPlan" || problem === "kotib.summaryQuota";
+  const [language, setLanguage] = useState<Locale | null>(null);
+  const translation = useWork(`translate-${meeting.id}`);
+  const translating = translation.doing as Locale | null;
+  const other = language && summary?.translations?.[language];
+  const shown = other || summary;
+  // The headings are in the language of the text under them: it may be sent on.
+  const inWords = other ? translator(language) : t;
+  const read = (to: Locale | null) => {
+    setLanguage(to);
+    if (to === null || summary?.translations?.[to]) return;
+    void translation.run(to, async () => {
+      await meetingTranslate(meeting.id, to);
+      onMade();
+    });
+  };
+  const untold = translation.problem === null || translating ? null : translateProblem(translation.problem);
   return (
     <div className="meeting-summary">
+      {summary && shown && !summary.draft && !busy && (
+        <div className="summary-tools">
+          <SummaryLanguage summary={summary} current={translating ?? (other ? language : null)} disabled={translating !== null} onChoose={read} />
+          <CopyAnswer text={summaryText(shown, inWords)} />
+          {translating && (
+            <span className="summary-telling" role="status">
+              <Waves />
+              {t("kotib.translating")}
+            </span>
+          )}
+        </div>
+      )}
+      {untold && !busy && (
+        <p className="inline-problem summary-untold" role="alert">
+          {t(untold)}
+          {untold === "kotib.translatePlan" && (
+            <button type="button" className="btn soft" onClick={onPlans}>
+              {t("kotib.plans")}
+            </button>
+          )}
+        </p>
+      )}
       {busy && <Progress step={summary?.draft ? 2 : 1} again={summary !== null && !summary.draft} />}
       {summary?.draft && !busy && <p className="muted meeting-draft">{t("kotib.draftOnly")}</p>}
-      {summary ? <SummaryBody key={summaryKey(summary)} summary={summary} fading={busy} seen={seen} onJump={onJump} /> : busy && <Skeleton lines={[94, 78, 0, 36, 88, 82, 60]} />}
+      {shown ? <SummaryBody key={summaryKey(shown)} summary={shown} t={inWords} fading={busy || translating !== null} seen={seen} onJump={onJump} /> : busy && <Skeleton lines={[94, 78, 0, 36, 88, 82, 60]} />}
       {problem && (
         <p className="inline-problem" role="alert">
           {t(problem)}
@@ -456,6 +496,30 @@ function Summary({ meeting, ready, writing, seen, onPlans, onMade, onJump }: { m
         {!summary && !busy && <span className="muted">{t(ready ? "kotib.summaryNote" : "kotib.summaryNotReady")}</span>}
       </div>
     </div>
+  );
+}
+
+/** As it was written, or in one of the app's languages. */
+function SummaryLanguage({ summary, current, disabled, onChoose }: { summary: MeetingSummary; current: Locale | null; disabled: boolean; onChoose: (to: Locale | null) => void }) {
+  const t = useT();
+  return (
+    <Select
+      aria-label={t("kotib.summaryLanguage")}
+      title={t("kotib.summaryLanguage")}
+      value={current ?? summary.language ?? ""}
+      disabled={disabled}
+      onChange={(event) => {
+        const to = event.target.value as Locale | "";
+        onChoose(to === "" || to === summary.language ? null : to);
+      }}
+    >
+      {!summary.language && <option value="">{t("kotib.asWritten")}</option>}
+      {LOCALES.map((locale) => (
+        <option key={locale} value={locale}>
+          {LOCALE_NAMES[locale]}
+        </option>
+      ))}
+    </Select>
   );
 }
 
@@ -517,8 +581,7 @@ function Progress({ step, again }: { step: 1 | 2; again: boolean }) {
   );
 }
 
-function SummaryBody({ summary, fading, seen, onJump }: { summary: MeetingSummary; fading: boolean; seen: Seen; onJump: (startMs: number) => void }) {
-  const t = useT();
+function SummaryBody({ summary, t, fading, seen, onJump }: { summary: MeetingSummary; t: Translate; fading: boolean; seen: Seen; onJump: (startMs: number) => void }) {
   const fresh = useFresh(seen, summaryKey(summary));
   // In the order it is read, so that each part begins where the one above it ended.
   const { tldr, decisions, nextSteps, topics, openQuestions } = summary;

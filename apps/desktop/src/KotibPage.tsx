@@ -7,6 +7,7 @@ import {
   type MeetingFound,
   type MeetingRow,
   type MeetingState,
+  type SummaryLength,
   meetingStart,
   meetingState,
   meetings as readMeetings,
@@ -21,6 +22,8 @@ import { type MeetingTab, MeetingView, type Opening } from "./MeetingPage";
 import { MeetingRecall } from "./MeetingRecall";
 import { startProblem } from "./meetings";
 import { PageHead } from "./PageHead";
+import { usePlan } from "./AccountPanel";
+import { Select } from "./Select";
 import { ToggleRow } from "./SettingsPage";
 import { MEETING_KEYS } from "./shortcut";
 
@@ -32,6 +35,10 @@ export function KotibPage({
   onDetect,
   auto,
   onAuto,
+  length,
+  onLength,
+  wishes,
+  onWishes,
   naming,
   onNaming,
   remind,
@@ -47,6 +54,11 @@ export function KotibPage({
   /** Whether every meeting is summed up as it ends. */
   auto: boolean;
   onAuto: (on: boolean) => void;
+  /** How long summaries are, and what else is wanted of them. */
+  length: SummaryLength;
+  onLength: (length: SummaryLength) => void;
+  wishes: string;
+  onWishes: (wishes: string) => void;
   /** Whether a meeting without a name gets one as it ends. */
   naming: boolean;
   onNaming: (on: boolean) => void;
@@ -199,6 +211,7 @@ export function KotibPage({
           <ToggleRow label="kotib.detect" hint="kotib.detectHint" on={detect} onChange={onDetect} />
           <ToggleRow label="kotib.autoName" hint="kotib.autoNameHint" on={naming} onChange={onNaming} />
           <ToggleRow label="kotib.auto" hint="kotib.autoHint" on={auto} onChange={onAuto} />
+          <SummaryWishes length={length} onLength={onLength} wishes={wishes} onWishes={onWishes} onPlans={onPlans} />
           <div className="group-row">
             <div>
               <h3>{t("kotib.sync")}</h3>
@@ -233,6 +246,53 @@ export function KotibPage({
       {!found && rows && rows.length > 0 && <MeetingList rows={rows} naming={state?.naming ?? []} onOpen={(id) => setOpen({ id })} />}
       {askable && <MeetingRecall open={asking} onOpen={setAsking} seen={seen.current} meetings={rows.length} onPlans={onPlans} onMeeting={setOpen} />}
     </div>
+  );
+}
+
+const LENGTH_NAMES: Record<SummaryLength, MessageKey> = { short: "kotib.lengthShort", normal: "kotib.lengthNormal", detailed: "kotib.lengthDetailed" };
+const MAX_WISHES = 500;
+
+/** For every summary from now on. Without Pro they are written as everybody's are, so there it opens the plans. */
+function SummaryWishes({ length, onLength, wishes, onWishes, onPlans }: { length: SummaryLength; onLength: (length: SummaryLength) => void; wishes: string; onWishes: (wishes: string) => void; onPlans: () => void }) {
+  const t = useT();
+  const plan = usePlan();
+  const locked = plan !== null && plan !== "pro" && plan !== "custom";
+  const [written, setWritten] = useState(wishes);
+  useEffect(() => setWritten(wishes), [wishes]);
+  const save = () => {
+    if (written.trim() !== wishes) onWishes(written.trim());
+  };
+  return (
+    <>
+      <div className="group-row">
+        <div>
+          <h3>{t("kotib.length")}</h3>
+          <p>{t("kotib.lengthHint")}</p>
+        </div>
+        {locked ? (
+          <button type="button" className="btn wide" onClick={onPlans}>
+            {t("kotib.plans")}
+          </button>
+        ) : (
+          <Select className="wide" aria-label={t("kotib.length")} value={length} onChange={(event) => onLength(event.target.value as SummaryLength)}>
+            {(Object.keys(LENGTH_NAMES) as SummaryLength[]).map((one) => (
+              <option key={one} value={one}>
+                {t(LENGTH_NAMES[one])}
+              </option>
+            ))}
+          </Select>
+        )}
+      </div>
+      {!locked && (
+        <div className="group-row stacked">
+          <div>
+            <h3>{t("kotib.wishes")}</h3>
+            <p>{t("kotib.wishesHint")}</p>
+          </div>
+          <textarea className="field tall" rows={2} maxLength={MAX_WISHES} aria-label={t("kotib.wishes")} placeholder={t("kotib.wishesExample")} value={written} onChange={(event) => setWritten(event.target.value)} onBlur={save} />
+        </div>
+      )}
+    </>
   );
 }
 

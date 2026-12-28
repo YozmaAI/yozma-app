@@ -90,6 +90,8 @@ const state: Settings = {
   live_text: "on",
   kotib_detect: "on",
   kotib_summary: "off",
+  kotib_length: "normal",
+  kotib_wishes: "",
   kotib_title: "on",
   kotib_remind: "on",
   speech_engine: "device",
@@ -862,6 +864,7 @@ mockIPC((command, args) => {
         nextSteps: [{ action: "Sinov natijasini yuboriş", owner: "Siz", due: "juma kuni", startMs: 19_000 }],
         openQuestions: [{ text: "Yangi versiya aynan qaysi kuni çiqadi?", startMs: 2000 }],
         template,
+        language: "uz-Latn" as const,
       };
       const had = meetingItems.find((item) => item.id === id)?.summary;
       const keep = (kept: Meeting["summary"]) => {
@@ -877,6 +880,30 @@ mockIPC((command, args) => {
         meetingSumming = [];
         keep(summary);
       })();
+    }
+    case "meeting_translate": {
+      // `?translate=plan` (or offline, failed) fails that way.
+      const { id, locale } = args as { id: number; locale: "ru" };
+      return new Promise((done, failed) =>
+        setTimeout(() => {
+          if (query.has("translate")) return failed(query.get("translate"));
+          meetingItems = meetingItems.map((item) => {
+            if (item.id !== id || !item.summary) return item;
+            const { translations, ...original } = item.summary;
+            const told: Meeting["summary"] = {
+              ...original,
+              language: locale,
+              tldr: "Новая версия выйдет после пятничных результатов проверки. Дизайн готов.",
+              topics: [{ title: "Новая версия", points: [{ text: "Дизайн готов, осталась только проверка.", startMs: 9000 }] }],
+              decisions: [{ text: "На проверку даётся два дня.", startMs: 19_000 }],
+              nextSteps: [{ action: "Отправить результат проверки", owner: "Вы", due: "в пятницу", startMs: 19_000 }],
+              openQuestions: [{ text: "В какой день выйдет новая версия?", startMs: 2000 }],
+            };
+            return { ...item, summary: { ...item.summary, translations: { ...translations, [locale]: told } } };
+          });
+          done(undefined);
+        }, 1800),
+      );
     }
     case "meeting_ask": {
       if (query.has("ask")) throw query.get("ask");

@@ -8,8 +8,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use yozma_cloud::{
     ActivityOutbox, Cloud, CloudConfig, CredentialStore, DayCounts, ErrorKind, Fault, FaultKind, LoginCheck, LoginProblem, MeetingAnswer,
-    MeetingWords, MemoryCredentials, NewsEvent, Provider, SummaryTurn, SupportSide, SyncReport, UnsentEvent, UsageOutbox, flush_activity,
-    flush_usage, sync_library,
+    MeetingWords, MemoryCredentials, NewsEvent, Provider, SummaryStyle, SummaryTurn, SupportSide, SyncReport, UnsentEvent, UsageOutbox,
+    flush_activity, flush_usage, sync_library,
 };
 use yozma_core::library::{LibraryCursor, LibraryData, LibraryItem, LibraryKind, LibraryStore, RemoteStat, StatKind, StatRow};
 use yozma_core::ports::{SttFailure, SttRequest};
@@ -765,13 +765,29 @@ async fn a_question_goes_with_the_meeting_and_what_was_asked_before() {
     assert!(body.get("id").is_none());
 }
 
+fn style(template: &str) -> SummaryStyle {
+    SummaryStyle { template: template.into(), length: "short".into(), wishes: "Raqamlar birinchi".into() }
+}
+
+#[tokio::test]
+async fn only_the_lines_of_a_summary_go_to_be_translated() {
+    let refresh = pair("a", "r2");
+    let (url, seen, _) = backend(vec![(200, &refresh), (200, r#"{"texts":["Цена","Вы"]}"#)]).await;
+    let (cloud, _) = client(&url, Some("r1"));
+    let back = cloud.translate_summary("uid-1", yozma_core::Locale::Russian, &["Narx".into(), "Siz".into()]).await.unwrap();
+    assert_eq!(back, ["Цена", "Вы"]);
+    let requests = seen.lock().unwrap();
+    assert!(requests[1].line.starts_with("POST /v1/kotib/meetings/uid-1/translate "), "{}", requests[1].line);
+    assert_eq!(requests[1].json(), serde_json::json!({ "locale": "ru", "texts": ["Narx", "Siz"] }));
+}
+
 #[tokio::test]
 async fn a_meeting_goes_as_text_and_its_summary_comes_back() {
     const SUMMARY: &str = r#"{"summary":{"title":"Sinov","tldr":"Juma kuni.","topics":[{"title":"Reja","points":[{"text":"Sinov","startMs":2000}]}],"decisions":[],"nextSteps":[{"action":"Yuborish","owner":null,"due":"juma","startMs":9000}],"openQuestions":[],"corrections":[{"turn":1,"wrong":"juna","right":"juma"}]},"usage":{}}"#;
     let refresh = pair("a", "r2");
     let (url, seen, _) = backend(vec![(200, &refresh), (200, SUMMARY)]).await;
     let (cloud, _) = client(&url, Some("r1"));
-    let summary = cloud.summarize_meeting(&words(), "sales", false).await.unwrap();
+    let summary = cloud.summarize_meeting(&words(), &style("sales"), false).await.unwrap();
     assert_eq!(summary.next_steps[0].due.as_deref(), Some("juma"));
     assert_eq!(summary.corrections[0].right, "juma");
     // The corrections go into the transcript, not beside the summary.
@@ -783,6 +799,8 @@ async fn a_meeting_goes_as_text_and_its_summary_comes_back() {
     let body = requests[1].json();
     assert_eq!((&body["seconds"], &body["locale"], &body["notes"]), (&60.into(), &"uz-Latn".into(), &"eslatma".into()));
     assert_eq!((&body["template"], &body["draft"]), (&"sales".into(), &false.into()));
+    assert_eq!((&body["length"], &body["wishes"]), (&"short".into(), &"Raqamlar birinchi".into()));
+    assert_eq!(summary.language.as_deref(), Some("uz-Latn"));
     assert_eq!(body["turns"], serde_json::json!([{ "side": "them", "startMs": 2000, "text": "Qachon?" }]));
 }
 
@@ -791,7 +809,7 @@ async fn a_summary_the_plan_does_not_include_says_so() {
     let refresh = pair("a", "r2");
     let (url, _, _) = backend(vec![(200, &refresh), (403, r#"{"error":{"code":"PLAN_REQUIRED"}}"#)]).await;
     let (cloud, _) = client(&url, Some("r1"));
-    let error = cloud.summarize_meeting(&words(), "general", true).await.unwrap_err();
+    let error = cloud.summarize_meeting(&words(), &style("general"), true).await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::PlanRequired);
 }
 

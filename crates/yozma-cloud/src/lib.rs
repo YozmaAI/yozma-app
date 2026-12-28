@@ -31,7 +31,7 @@ pub use library::{LibrarySync, SyncReport, sync_library};
 pub use login::{LoginProblem, Provider};
 pub use meetings::{
     AnswerAcross, FoundLine, FoundMeeting, LookFor, MeetingAnswer, MeetingSummary, MeetingWords, QuestionAcross, SourceAcross,
-    SummaryCorrection, SummaryPoint, SummaryStep, SummaryTopic, SummaryTurn,
+    SummaryCorrection, SummaryPoint, SummaryStep, SummaryStyle, SummaryTopic, SummaryTurn,
 };
 pub use news::{News, NewsAction, NewsButton, NewsEvent, NewsKind, NewsLook, NewsOption};
 pub use rewrite::CloudRewriter;
