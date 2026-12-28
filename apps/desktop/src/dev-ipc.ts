@@ -17,6 +17,7 @@
 //   http://localhost:1420/?page=dictionary&words   with some of one's own words
 //   http://localhost:1420/?page=dictionary&words&dictfull&waiting   full, with learned words waiting for room
 //   http://localhost:1420/?page=kotib&people=3&meeting=1   a meeting with the others told apart by voice
+//   http://localhost:1420/?page=kotib&meetings=9   that many more, so that all of them can be asked about (&recall=plan to fail)
 //   http://localhost:1420/?page=kotib&calendar=2   two calendars with their meetings (=5 for as many as can be)
 //   http://localhost:1420/?card=call&soon   the card before a meeting (&nolink without a link; &title for a call that has a name)
 //   http://localhost:1420/?card=gift&said=1200&name=   a gift (&nokotib for a plan alone, &fail for one that does not open)
@@ -28,7 +29,7 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { devNews } from "./dev-news";
 import { withMerged, withName } from "./meetings";
-import type { HelpMessage, Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Referral, Session, Settings, Snippet, Stats, SystemAccess, Transform } from "./api";
+import type { HelpMessage, Account, AuthState, CalendarEvent, CalendarLink, DictionaryWord, FileHistoryItem, LearnedWord, Insights, Meeting, MeetingAnswer, MeetingCommand, MeetingTemplate, VoiceProfile, KeyState, LoginCheck, MicDevice, MicLevel, Note, NoteMeta, Recall, Referral, Session, Settings, Snippet, Stats, SystemAccess, Transform } from "./api";
 
 const query = new URLSearchParams(location.search);
 /** `?help=talk` begins with a conversation, `offline` and `fails` with what can go wrong. */
@@ -257,6 +258,8 @@ let fileItems: FileHistoryItem[] =
         { id: 1, name: "majlis 12-dekabr.m4a", seconds: 1860, createdAt: Date.now() - 2 * 86_400_000, text: "Bugungi majlisda uç masala körildi: narxlar, reklama va yangi versiya." },
       ];
 // Kotib: `?page=kotib` lists one meeting, `?meetings=none` none.
+let recallItems: Recall[] = [];
+const OLDER_MEETINGS = ["Narx va şartnoma", "Mijoz bilan taqdimot", "Haftalik reja", "Yangi xodim bilan suhbat", "Sayt dizayni"];
 let meetingItems: Meeting[] =
   query.get("meetings") === "none"
     ? []
@@ -276,6 +279,22 @@ let meetingItems: Meeting[] =
           people: [], guests: [], summary: null, answers: [],
         },
       ];
+for (let index = 0; index < Number(query.get("meetings") || 0); index++) {
+  const startedAt = now - (2 + index * 3) * 86_400_000;
+  const said = ["Narxni ön ikki million söm deb kelişdik, yarmi oldindan.", "Mayli, şartnomani ertaga yuboraman."];
+  meetingItems.push({
+    id: 100 + index,
+    title: OLDER_MEETINGS[index % OLDER_MEETINGS.length] ?? "",
+    notes: "",
+    startedAt,
+    endedAt: startedAt + 1_200_000 + index * 95_000,
+    turns: said.map((text, at) => ({ side: at === 0 ? "them" : "you", startMs: 724_000 + at * 6_000, text })),
+    people: [],
+    guests: [],
+    summary: null,
+    answers: [],
+  });
+}
 // `?people=3` has that many others told apart, the first of them named; `&meeting=1` opens it.
 const others = Number(query.get("people"));
 if (others > 0) {
@@ -870,6 +889,24 @@ mockIPC((command, args) => {
       return new Promise((done) =>
         setTimeout(() => {
           meetingItems = meetingItems.map((item) => (item.id === id ? { ...item, answers: [...item.answers, answer] } : item));
+          done(undefined);
+        }, 2200),
+      );
+    }
+    case "recalls":
+      return recallItems;
+    case "recalls_clear":
+      recallItems = [];
+      return undefined;
+    case "recall_ask": {
+      // `?recall=plan` (or quota, none, offline, signed_out) fails that way.
+      const fail = query.get("recall");
+      const { question } = args as { question: string };
+      const places = meetingItems.slice(0, 2).map(({ id, title, startedAt, turns }, index) => ({ meeting: id, title, startedAt, startMs: index === 0 ? (turns.at(-1)?.startMs ?? null) : null }));
+      return new Promise((done, failed) =>
+        setTimeout(() => {
+          if (fail) return failed(fail);
+          recallItems = [...recallItems, { id: Date.now(), question, answer: "Oxirgi kelişuv: ön ikki million söm, yarmi oldindan. Uni 21-dekabrdagi uçraşuvda Aziz aytgan, undan oldin ön beş million haqida gapirilgan edi.", sources: places }];
           done(undefined);
         }, 2200),
       );

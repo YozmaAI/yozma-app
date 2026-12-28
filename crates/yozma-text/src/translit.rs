@@ -175,6 +175,49 @@ pub fn mend_mixed_words(text: &str) -> String {
     out
 }
 
+/// The same for a Cyrillic text, as `Аziz`. A Latin name with a Cyrillic ending, `Telegramга`, is as it should be.
+pub fn mend_mixed_cyrillic(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (run, is_word) in split_words(text) {
+        if is_word && run.starts_with(is_cyrillic) && crate::has_latin_letter(run) {
+            let mut rest = run;
+            while let Some(first) = rest.chars().next() {
+                let of_one = |ch: char| is_cyrillic(ch) == is_cyrillic(first);
+                let (part, after) = rest.split_at(rest.find(|ch| !of_one(ch)).unwrap_or(rest.len()));
+                out.push_str(&latin_to_cyrillic(part));
+                rest = after;
+            }
+        } else {
+            out.push_str(run);
+        }
+    }
+    out
+}
+
+/// Uzbek a model wrote in Latin, in Cyrillic. Words that are plainly not Uzbek stay as they are: `Mac` would
+/// come out as `Мас`.
+pub fn answer_to_cyrillic(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (run, is_word) in split_words(text) {
+        if is_word && is_foreign(run) {
+            out.push_str(run);
+        } else {
+            out.push_str(&latin_to_cyrillic(run));
+        }
+    }
+    out
+}
+
+/// A `w` or a `c` without its `h`, `iOS` and `PDF`.
+fn is_foreign(word: &str) -> bool {
+    let letters: Vec<char> = word.chars().collect();
+    let next = |at: usize| letters.get(at + 1).copied().unwrap_or(' ');
+    let inside_capital = letters.windows(2).any(|pair| pair[0].is_lowercase() && pair[1].is_uppercase());
+    let no_uzbek_letter =
+        |(at, letter): (usize, &char)| matches!(letter, 'w' | 'W') || (matches!(letter, 'c' | 'C') && !matches!(next(at), 'h' | 'H'));
+    word.is_ascii() && (inside_capital || (letters.len() > 1 && is_all_upper(&letters)) || letters.iter().enumerate().any(no_uzbek_letter))
+}
+
 /// Converts Latin Uzbek to Cyrillic by the official rules. Cyrillic text is untouched.
 pub fn latin_to_cyrillic(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -409,6 +452,16 @@ mod tests {
     fn other_scripts_are_untouched() {
         assert_eq!(cyrillic_to_latin("meeting deploy", ApostropheStyle::Official), "meeting deploy");
         assert_eq!(latin_to_cyrillic("Привет"), "Привет");
+    }
+
+    #[test]
+    fn an_answer_turned_into_cyrillic_keeps_the_names_that_are_not_uzbek() {
+        assert_eq!(
+            answer_to_cyrillic("Ilovaning iOS qismiga Mac kerak, PDF chiqdi, narx: sakkiz."),
+            "Илованинг iOS қисмига Mac керак, PDF чиқди, нарх: саккиз."
+        );
+        assert_eq!(answer_to_cyrillic("Aziz «Хорошо» dedi, Word emas"), "Азиз «Хорошо» деди, Word эмас");
+        assert_eq!(mend_mixed_cyrillic("Аziz Telegramга ёзди"), "Азиз Telegramга ёзди");
     }
 
     #[test]

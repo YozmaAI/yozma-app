@@ -24,7 +24,6 @@ pub(crate) const MIGRATION: &str = r#"
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
 /// The service's days are Tashkent's, wherever the computer is.
-const TASHKENT_MS: i64 = 5 * 60 * 60 * 1_000;
 const KEEP_DAYS: i64 = 30;
 /// The most the backend takes in one request.
 const DAYS_AT_ONCE: usize = 14;
@@ -38,18 +37,9 @@ pub struct ActivityDay {
     pub counts: BTreeMap<String, u64>,
 }
 
-/// YYYY-MM-DD in Tashkent. The civil-from-days algorithm of Howard Hinnant.
+/// YYYY-MM-DD in Tashkent.
 fn day_of(at_ms: i64) -> String {
-    let days = (at_ms + TASHKENT_MS).div_euclid(DAY_MS) + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days.rem_euclid(146_097);
-    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+    crate::day_at(u64::try_from(at_ms).unwrap_or(0), 300)
 }
 
 fn is_name(name: &str) -> bool {

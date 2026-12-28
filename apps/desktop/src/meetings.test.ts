@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeetingTurn } from "./api";
 import { translator } from "./i18n";
-import { blocksOf, connectProblem, eventWhen, freeGuests, goingOn, guestsShort, meetingText, speakerNames, summaryProblem, summaryText, withMerged, withName, withTurn, traceOf } from "./meetings";
+import { blocksOf, connectProblem, eventWhen, freeGuests, goingOn, guestsShort, meetingText, recallProblem, speakerNames, summaryProblem, summaryText, withMerged, withName, withTurn, traceOf } from "./meetings";
 
 const said = (side: MeetingTurn["side"], startMs: number, text: string, person?: number): MeetingTurn => ({ side, startMs, text, person });
 
@@ -153,6 +153,7 @@ describe("connectProblem", () => {
 describe("summaryProblem", () => {
   it("has words for what the app says, and for anything else", () => {
     expect(summaryProblem("quota")).toBe("kotib.summaryQuota");
+    expect([recallProblem("plan"), recallProblem("quota"), recallProblem("none"), recallProblem("offline"), recallProblem("?")]).toEqual(["kotib.allPlan", "kotib.allQuota", "kotib.allNone", "kotib.summaryOffline", "kotib.askFailed"]);
     expect(summaryProblem(new Error("x"))).toBe("kotib.summaryFailed");
   });
 });

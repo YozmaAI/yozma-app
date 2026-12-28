@@ -13,6 +13,7 @@ mod learning;
 mod library;
 mod meeting_sync;
 mod meetings;
+mod recalls;
 pub mod reminders;
 mod seal;
 
@@ -21,6 +22,7 @@ pub use calendars::CalendarLink;
 pub use file_history::FileTranscriptRow;
 pub use learning::{LEARNING_SETTING, LearnedWord, Observed};
 pub use meetings::{Meeting, MeetingFix, MeetingPerson, MeetingRow, MeetingSide, MeetingTurn};
+pub use recalls::{MeetingMark, Recall};
 pub use seal::TextKey;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -391,10 +393,28 @@ const MIGRATIONS: &[&str] = &[
     calendars::MIGRATION,
     activity::MIGRATION,
     meeting_sync::MIGRATION,
+    recalls::MIGRATION,
 ];
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// YYYY-MM-DD where the person is. `utc_offset_minutes` is what a browser's `getTimezoneOffset` says, with
+/// the sign turned round: 300 in Tashkent. The civil-from-days algorithm of Howard Hinnant.
+pub fn day_at(at_ms: u64, utc_offset_minutes: i32) -> String {
+    let days = (i64::try_from(at_ms).unwrap_or(0) + i64::from(utc_offset_minutes) * 60_000).div_euclid(86_400_000);
+    // Years begin in March here, so that the leap day is the last.
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let of_era = shifted.rem_euclid(146_097);
+    let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 fn migrate(connection: &mut Connection) -> rusqlite::Result<()> {

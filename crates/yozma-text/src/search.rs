@@ -100,6 +100,16 @@ impl Query {
         words(text).fold(0, |bits, (_, word)| bits | self.bits(word))
     }
 
+    /// How many words are looked for: the bits that `words_in` can have.
+    pub fn len(&self) -> usize {
+        self.words.len()
+    }
+
+    /// Never: a query has at least one word.
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
     /// Whether these bits, put together from anywhere, are all that was typed.
     pub fn is_all(&self, bits: u32) -> bool {
         bits == (1 << self.words.len()) - 1

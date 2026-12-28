@@ -1,5 +1,5 @@
 import { AudioLines, CalendarPlus, CircleHelp, Search, Settings2 } from "lucide-react";
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useAppEvent } from "./app-event";
 import {
   MEETINGS_CHANGED,
@@ -18,6 +18,7 @@ import { dayKey, formatDay, formatTimeOfDay } from "./format";
 import { LocaleContext, type MessageKey, useT } from "./i18n";
 import { KotibIntro, introSeen } from "./KotibIntro";
 import { type MeetingTab, MeetingView, type Opening } from "./MeetingPage";
+import { MeetingRecall } from "./MeetingRecall";
 import { startProblem } from "./meetings";
 import { PageHead } from "./PageHead";
 import { ToggleRow } from "./SettingsPage";
@@ -73,6 +74,8 @@ export function KotibPage({
   const [connecting, setConnecting] = useState(false);
   const [introducing, setIntroducing] = useState(() => !introSeen());
   const [problem, setProblem] = useState<MessageKey | null>(null);
+  const [asking, setAsking] = useState(false);
+  const seen = useRef(new Set<string>());
   const { calendar, read: readCalendar } = useCalendar();
 
   const read = useCallback(() => {
@@ -143,8 +146,10 @@ export function KotibPage({
       />
     );
   }
+  // With one meeting its own page is the place to ask.
+  const askable = rows !== null && rows.length > 1;
   return (
-    <div className="page-inner narrow">
+    <div className={`page-inner narrow${askable ? " with-dock" : ""}`}>
       <PageHead title={t("nav.kotib")} badge={t("kotib.badge")}>
         {rows &&
           rows.length > 0 &&
@@ -226,6 +231,7 @@ export function KotibPage({
       {found?.length === 0 && <p className="empty">{t("history.noMatch")}</p>}
       {found && found.length > 0 && <FoundList found={found} onOpen={setOpen} />}
       {!found && rows && rows.length > 0 && <MeetingList rows={rows} naming={state?.naming ?? []} onOpen={(id) => setOpen({ id })} />}
+      {askable && <MeetingRecall open={asking} onOpen={setAsking} seen={seen.current} meetings={rows.length} onPlans={onPlans} onMeeting={setOpen} />}
     </div>
   );
 }

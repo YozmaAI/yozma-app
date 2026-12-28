@@ -55,7 +55,7 @@ pub struct SummaryCorrection {
     pub right: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeetingSummary {
     pub title: String,
@@ -113,7 +113,95 @@ pub struct MeetingAnswer {
     pub moments: Vec<u64>,
 }
 
+/// A question about all the meetings, not about one.
+#[derive(Debug, Clone, Serialize)]
+pub struct QuestionAcross {
+    /// Its own uuid: its two steps are one question.
+    #[serde(skip)]
+    pub id: String,
+    pub question: String,
+    #[serde(serialize_with = "as_code")]
+    pub locale: Locale,
+    /// The person's own day, YYYY-MM-DD.
+    pub today: String,
+    /// Questions and answers before it, oldest first.
+    #[serde(serialize_with = "as_earlier")]
+    pub earlier: Vec<(String, String)>,
+}
+
+fn as_earlier<S: serde::Serializer>(earlier: &[(String, String)], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(earlier.iter().map(|(question, answer)| serde_json::json!({ "question": question, "answer": answer })))
+}
+
+/// What to look for in the meetings: beginnings of words, the most telling first, and the days it is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct LookFor {
+    pub words: Vec<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    /// So many of the last meetings, when they are what it is about.
+    pub latest: Option<u32>,
+}
+
+/// What was found in one meeting, as it goes to be answered from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FoundMeeting {
+    pub title: String,
+    /// YYYY-MM-DD, the person's own.
+    pub day: String,
+    pub notes: String,
+    pub summary: Vec<FoundLine>,
+    pub turns: Vec<SummaryTurn>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", serialize_with = "as_people")]
+    pub people: BTreeMap<u32, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundLine {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AnswerAcross {
+    pub answer: String,
+    pub sources: Vec<SourceAcross>,
+}
+
+/// Which of the meetings sent, and the moment in it, if it rests on something said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceAcross {
+    pub meeting: usize,
+    pub start_ms: Option<u64>,
+}
+
 impl Cloud {
+    /// What to look for in the meetings on this computer. Nothing of them is sent.
+    pub async fn look_for(&self, asked: &QuestionAcross) -> Result<LookFor, CloudError> {
+        let body = serde_json::to_string(asked).expect("a question is plain data");
+        crate::client::parse(&self.about_question(&asked.id, "find", body).await?)
+    }
+
+    /// Answers from what was found.
+    pub async fn answer_across(&self, asked: &QuestionAcross, meetings: &[FoundMeeting]) -> Result<AnswerAcross, CloudError> {
+        #[derive(Serialize)]
+        struct Asked<'a> {
+            #[serde(flatten)]
+            asked: &'a QuestionAcross,
+            meetings: &'a [FoundMeeting],
+        }
+        let body = serde_json::to_string(&Asked { asked, meetings }).expect("words are plain data");
+        crate::client::parse(&self.about_question(&asked.id, "answer", body).await?)
+    }
+
+    async fn about_question(&self, id: &str, step: &str, body: String) -> Result<Vec<u8>, CloudError> {
+        let url = self.url(&format!("/v1/kotib/questions/{id}/{step}"));
+        self.authorized(|http| http.post(&url).header("content-type", "application/json").body(body.clone()).timeout(ANSWER_TIMEOUT)).await
+    }
+
     /// `template` is the kind of meeting, which decides the headings. A `draft` is only how it ended,
     /// and comes sooner.
     pub async fn summarize_meeting(&self, words: &MeetingWords, template: &str, draft: bool) -> Result<MeetingSummary, CloudError> {
