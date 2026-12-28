@@ -1,12 +1,14 @@
 //! Windows of Yozma's own that come up by themselves: a gift, news, a question. See-through, so that
 //! the page draws its round corners, and never over what the person is busy with.
 
-use crate::open_hub;
+use crate::{kotib_shown, open_hub};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use yozma_app::App;
 
 const SIZE: (f64, f64) = (912.0, 592.0);
+/// Told to a Hub that already has the focus, which otherwise looks for a request when it gets it.
+const PAGE_ASKED: &str = "page-asked";
 
 /// The page of the Hub one of these windows asked for, until the Hub takes it.
 #[derive(Default)]
@@ -65,6 +67,17 @@ pub fn close(handle: &AppHandle, label: &'static str, page: Option<String>) {
         if hub {
             open_hub(&for_main);
         }
+    });
+}
+
+/// Brings the Hub on a page. One it does not know, or that is not open to this account, is just the Hub.
+pub fn go_to(handle: &AppHandle, page: String) {
+    let page = if page == "kotib" && !kotib_shown(handle) { String::new() } else { page };
+    *handle.state::<PageRequest>().0.lock().unwrap() = Some(page);
+    let for_main = handle.clone();
+    let _ = handle.run_on_main_thread(move || {
+        open_hub(&for_main);
+        let _ = for_main.emit(PAGE_ASKED, ());
     });
 }
 

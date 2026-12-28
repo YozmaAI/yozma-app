@@ -961,13 +961,13 @@ fn an_announcement_waits_for_the_dictation_and_for_the_notice_after_it() {
     setup.audio = FakeAudio::speech(1);
     let rig = setup.start();
     press_and_speak(&rig);
-    rig.send(EngineEvent::Announce(Notice::Updated));
+    rig.send(EngineEvent::Announce(Notice::Answered));
     std::thread::sleep(Duration::from_millis(50));
-    assert!(!rig.views().contains(&BarView::Notice(Notice::Updated)));
+    assert!(!rig.views().contains(&BarView::Notice(Notice::Answered)));
     rig.release();
     rig.wait_for_view(BarView::Notice(Notice::TooShort));
-    assert!(!rig.views().contains(&BarView::Notice(Notice::Updated)));
-    rig.wait_for_view(BarView::Notice(Notice::Updated));
+    assert!(!rig.views().contains(&BarView::Notice(Notice::Answered)));
+    rig.wait_for_view(BarView::Notice(Notice::Answered));
 }
 
 #[test]

@@ -4,7 +4,10 @@
 //
 // 1. The installer comes over 5 and a half minutes. Copies up to 0.5.4 gave up after 5.
 // 2. Yozma is stopped before it is installed, and started again: nothing is downloaded twice.
-// 3. A version no longer wanted is replaced after a short break, with nobody asking.
+// 3. A version no longer wanted is replaced after a short break, with nobody asking and nothing to see.
+//
+// On a Mac the update takes seconds, and what matters is that the app replaces itself where it lies:
+//     node update.mjs /Applications/Yozma.app   (a debug bundle, signed with a certificate)
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
@@ -16,17 +19,25 @@ import { DatabaseSync } from "node:sqlite";
 if (!process.env.CI) throw new Error("This installs Yozma over whatever is there. It is for a test machine.");
 
 const PORT = 8799;
-const DOWNLOAD_SECONDS = 330;
+const MAC = process.platform === "darwin";
+const DOWNLOAD_SECONDS = MAC ? 8 : 330;
 const STEP_MS = 250;
-const built = join(import.meta.dirname, "../../../target/debug/yozma-desktop.exe");
-const installed = join(process.env.LOCALAPPDATA, "Yozma", "Yozma.exe");
+const bundle = process.argv[2];
+const built = MAC ? join(bundle, "Contents/MacOS/Yozma") : join(import.meta.dirname, "../../../target/debug/yozma-desktop.exe");
+const installed = MAC ? bundle : join(process.env.LOCALAPPDATA, "Yozma", "Yozma.exe");
 const data = join(mkdtempSync(join(tmpdir(), "yozma-update-")), "data");
 const kept = join(data, "update", "package");
 mkdirSync(data, { recursive: true });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const version = (exe) => spawnSync("powershell", ["-NoProfile", "-Command", `(Get-Item '${exe}').VersionInfo.ProductVersion`], { encoding: "utf8" }).stdout.trim();
+const told = (...command) => spawnSync(command[0], command.slice(1), { encoding: "utf8" }).stdout.trim();
+const version = (app) =>
+  MAC ? told("defaults", "read", join(app, "Contents/Info.plist"), "CFBundleShortVersionString") : told("powershell", "-NoProfile", "-Command", `(Get-Item '${app}').VersionInfo.ProductVersion`);
+const isLive = () => existsSync(installed) && version(installed).startsWith(live.version);
+/** What stands on the screen with a title: Yozma's own window is closed and its bar is always there, so anything else is the installer's. */
+const windows = () =>
+  MAC ? "" : told("powershell", "-NoProfile", "-Command", "(Get-Process | Where-Object { $_.MainWindowTitle -match 'Yozma' -and $_.MainWindowTitle -ne 'Yozma Bar' }).MainWindowTitle -join '; '");
 async function until(what, seconds, done) {
   const from = Date.now();
   while (!done()) {
@@ -43,7 +54,7 @@ const must = (what, ok) => {
 };
 
 const live = await (await fetch("https://yozma.app/updates/latest.json")).json();
-const { url, signature } = live.platforms["windows-x86_64"];
+const { url, signature } = live.platforms[MAC ? "darwin-aarch64" : "windows-x86_64"];
 const installer = Buffer.from(await (await fetch(url)).arrayBuffer());
 console.log(`the live version is ${live.version}, ${Math.round(installer.length / 1e6)} MB`);
 
@@ -51,7 +62,7 @@ const downloads = [];
 const server = createServer(async (request, response) => {
   if (request.url === "/latest.json") {
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify({ ...live, platforms: { "windows-x86_64": { signature, url: `http://127.0.0.1:${PORT}/setup.exe` } } }));
+    response.end(JSON.stringify({ ...live, platforms: { [MAC ? "darwin-aarch64" : "windows-x86_64"]: { signature, url: `http://127.0.0.1:${PORT}/setup.exe` } } }));
     return;
   }
   const from = Date.now();
@@ -96,13 +107,16 @@ try {
 
   start();
   await until("the slow download is whole and kept", DOWNLOAD_SECONDS + 120, () => existsSync(kept));
-  must("it took longer than the 300 s it used to be given", downloads[0].seconds > 300);
+  if (!MAC) must("it took longer than the 300 s it used to be given", downloads[0].seconds > 300);
   must("what was kept is the installer itself", sha(readFileSync(kept)) === sha(installer));
-  must("it is not installed before a break", !existsSync(installed));
+  must("it is not installed before a break", !isLive());
   await stop();
 
   start();
-  await until("the live version is installed by itself", 240, () => existsSync(installed) && version(installed).startsWith(live.version));
+  const seen = new Set();
+  await until("the live version is installed by itself", 240, () => (seen.add(windows()), isLive()));
+  seen.delete("");
+  must(`and no window came up for it${seen.size ? `: ${[...seen].join(", ")}` : ""}`, seen.size === 0);
   await until("the old one is gone", 30, () => app.exitCode !== null);
   must("and it was downloaded once", downloads.length === 1);
 } catch (error) {

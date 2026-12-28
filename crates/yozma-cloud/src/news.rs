@@ -169,8 +169,12 @@ fn picture_type(bytes: &[u8]) -> Option<&'static str> {
 impl Cloud {
     /// As a `data:` address, the only kind the page may draw from.
     pub async fn news_picture(&self, id: &str) -> Result<String, CloudError> {
+        self.picture_at(&format!("/v1/news/{id}/picture")).await
+    }
+
+    pub(crate) async fn picture_at(&self, path: &str) -> Result<String, CloudError> {
         use base64::Engine as _;
-        let url = self.url(&format!("/v1/news/{id}/picture"));
+        let url = self.url(path);
         let bytes = self.authorized(|http| http.get(&url).timeout(REQUEST_TIMEOUT)).await?;
         let kind = picture_type(&bytes).filter(|_| bytes.len() <= MAX_PICTURE_BYTES);
         let kind = kind.ok_or_else(|| CloudError::new(ErrorKind::Server, "not a picture the app can show"))?;

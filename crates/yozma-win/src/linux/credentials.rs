@@ -5,6 +5,7 @@
 
 use super::session::{PlatformError, failed};
 use super::system::data_home;
+use crate::remembered::{Found, Remembered};
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -18,6 +19,10 @@ const SERVICE_PATH: &str = "/org/freedesktop/secrets";
 const DEFAULT_COLLECTION: &str = "/org/freedesktop/secrets/aliases/default";
 /// The person may have to type the keyring's password, or find it first.
 const UNLOCK_PATIENCE: Duration = Duration::from_secs(90);
+const STAYED_LOCKED: &str = "it stayed locked";
+
+/// An unlocked keyring stays so, but one the person would not unlock asks again at every look.
+static KNOWN: Remembered = Remembered::new();
 
 /// The session it was handed over in, how it is sealed (it is not, on this person's own bus), the
 /// secret and what it is.
@@ -73,8 +78,11 @@ impl Keyring {
         let asked = Instant::now();
         loop {
             let (open, _) = search()?;
-            if !open.is_empty() || asked.elapsed() > UNLOCK_PATIENCE {
+            if !open.is_empty() {
                 return Ok(open);
+            }
+            if asked.elapsed() > UNLOCK_PATIENCE {
+                return Err(zbus::Error::Failure(STAYED_LOCKED.to_string()));
             }
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -137,16 +145,37 @@ impl Credential {
     }
 
     pub fn read(&self) -> Option<String> {
-        let kept = Keyring::open().and_then(|keyring| keyring.read(&self.name));
-        match kept {
-            Ok(Some(secret)) => return Some(secret),
+        KNOWN.look(&self.name, || self.ask()).secret()
+    }
+
+    /// Whether it is there and was not given. Whoever would make a new one must not then.
+    pub fn refused(&self) -> bool {
+        KNOWN.look(&self.name, || self.ask()) == Found::Refused
+    }
+
+    fn ask(&self) -> Found {
+        let mut nothing = Found::Absent;
+        match Keyring::open().and_then(|keyring| keyring.read(&self.name)) {
+            Ok(Some(secret)) => return Found::Secret(secret),
             Ok(None) => {}
-            Err(error) => log::warn!("the keyring does not answer: {error}"),
+            Err(error) => {
+                log::warn!("the keyring does not answer: {error}");
+                if matches!(&error, zbus::Error::Failure(why) if why == STAYED_LOCKED) {
+                    nothing = Found::Refused;
+                }
+            }
         }
-        std::fs::read_to_string(self.file()).ok()
+        std::fs::read_to_string(self.file()).map_or(nothing, Found::Secret)
     }
 
     pub fn write(&self, secret: &str) -> Result<(), PlatformError> {
+        let mut known = KNOWN.lock();
+        self.keep(secret)?;
+        known.insert(self.name.clone(), Found::Secret(secret.to_string()));
+        Ok(())
+    }
+
+    fn keep(&self, secret: &str) -> Result<(), PlatformError> {
         match Keyring::open().and_then(|keyring| keyring.write(&self.name, secret)) {
             Ok(()) => {
                 let _ = std::fs::remove_file(self.file());
@@ -174,6 +203,8 @@ impl Credential {
 
     /// Gone afterwards, whether or not it was there before.
     pub fn delete(&self) {
+        let mut known = KNOWN.lock();
+        known.insert(self.name.clone(), Found::Absent);
         let _ = std::fs::remove_file(self.file());
         if let Err(error) = Keyring::open().and_then(|keyring| keyring.delete(&self.name)) {
             log::warn!("the keyring does not answer: {error}");
@@ -208,8 +239,11 @@ mod tests {
         assert_eq!(credential.read(), None);
         credential.write("birinchi").unwrap();
         credential.write("ikkinchi, ўзбекча").unwrap();
+        // As the next start would: nothing is remembered from this one.
+        KNOWN.lock().clear();
         assert_eq!(credential.read().as_deref(), Some("ikkinchi, ўзбекча"), "writing again replaces it");
         credential.delete();
+        KNOWN.lock().clear();
         assert_eq!(credential.read(), None);
     }
 }

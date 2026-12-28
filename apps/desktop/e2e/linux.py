@@ -241,6 +241,33 @@ def the_bar_takes_clicks() -> None:
         check("the bar starts and ends a dictation by itself", field().strip() != "" and WRITTEN.startswith(field().strip()), field())
 
 
+def hub() -> tuple[str, int, int]:
+    """The Hub's window and its size, or no window."""
+    found = run("xdotool", "search", "--name", "^Yozma$").splitlines()
+    if not found:
+        return "", 0, 0
+    told = dict(line.split("=") for line in run("xdotool", "getwindowgeometry", "--shell", found[-1]).splitlines() if "=" in line)
+    return found[-1], int(told.get("WIDTH", 0)), int(told.get("HEIGHT", 0))
+
+
+def the_hub_opens_large_and_keeps_a_chosen_size() -> None:
+    window, width, height = hub()
+    check("the Hub takes most of the screen", abs(width - 1126) < 12 and abs(height - 736) < 12, (width, height))
+    run("xdotool", "windowsize", "--sync", window, "900", "600")
+    time.sleep(0.5)
+    # As a person closes a window: openbox asks it to close, and Yozma sees that.
+    run("xdotool", "windowactivate", "--sync", window)
+    tap(key.KEY_LEFTALT, key.KEY_F4)
+    check("it closes", wait_for(lambda: hub()[0] == ""), hub())
+    global app
+    app.terminate()
+    app.wait(10)
+    # Whoever has dictated is not shown the window at a start, unless it is asked for.
+    app = subprocess.Popen([APP, "--hub"], env=ENV, stdout=log, stderr=subprocess.STDOUT)
+    check("it comes back as it was left", wait_for(lambda: hub()[1:] == (900, 600), 30), hub())
+    picture("hub-again")
+
+
 if AS_ON_WAYLAND:
     # What the rule Yozma asks for does, for a person who sits at the screen.
     subprocess.run("sudo chmod a+rw /dev/input/event*", shell=True, check=True)
@@ -255,20 +282,17 @@ else:
         not_into_a_password,
         clipboard_is_kept,
         the_bar_takes_clicks,
+        the_hub_opens_large_and_keeps_a_chosen_size,
     )
 
 log = open(OUT / "app.log", "w", encoding="utf-8")
-app = subprocess.Popen(
-    [APP],
-    env={
-        **os.environ,
-        "YOZMA_DATA_DIR": str(OUT / "data"),
-        "YOZMA_STT": f"live:{SAID}",
-        **({"XDG_SESSION_TYPE": "wayland"} if AS_ON_WAYLAND else {}),
-    },
-    stdout=log,
-    stderr=subprocess.STDOUT,
-)
+ENV = {
+    **os.environ,
+    "YOZMA_DATA_DIR": str(OUT / "data"),
+    "YOZMA_STT": f"live:{SAID}",
+    **({"XDG_SESSION_TYPE": "wayland"} if AS_ON_WAYLAND else {}),
+}
+app = subprocess.Popen([APP], env=ENV, stdout=log, stderr=subprocess.STDOUT)
 try:
     check("the bar is on the screen", wait_for(lambda: run("xdotool", "search", "--name", "Yozma Bar"), 30), "no window")
     check("the Hub comes up for the first steps", wait_for(lambda: run("xdotool", "search", "--name", "^Yozma$"), 30), "no window")

@@ -1,16 +1,18 @@
-//! Updates come from the site and arrive quietly: downloaded in the background, kept on the disk,
-//! then installed when the person asks in the Hub, or once nobody has touched a key for a while.
+//! Updates come from the site and nobody has to notice: downloaded in the background, kept on the disk,
+//! then installed without a window once nobody has touched a key or the mouse for a while. Yozma is back
+//! in seconds and says nothing about it. The person is told only when it cannot be done without them.
 //! A version the backend no longer wants in use waits for a much shorter break. Never mid-dictation.
 
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
-use yozma_app::{Account, App, AppConfig};
+use yozma_app::{Account, App, AppConfig, FaultKind, flags};
 use yozma_core::ports::Notice;
 
 const FIRST_CHECK: Duration = Duration::from_secs(30);
@@ -62,7 +64,14 @@ pub struct Updates {
     progress: Mutex<Option<u8>>,
     /// The backend no longer wants this version in use.
     required: AtomicBool,
+    /// The owner holds new versions back from this account: one turned out bad, or goes to a few first.
+    held: AtomicBool,
+    /// How many times in a row it did not work.
+    failures: AtomicU32,
 }
+
+/// After this many failures in a row the person is told, and shown where to get it by hand.
+const STUCK_AFTER: u32 = 3;
 
 impl Updates {
     /// The version waiting to be installed.
@@ -74,6 +83,11 @@ impl Updates {
         *self.progress.lock().unwrap()
     }
 
+    /// Whether the person has to do something about updates themselves.
+    pub fn needs_the_person(&self) -> bool {
+        !may_install_unasked() || self.failures.load(Ordering::SeqCst) >= STUCK_AFTER
+    }
+
     /// Whether this is a new number, worth telling the page.
     fn note_progress(&self, percent: Option<u8>) -> bool {
         std::mem::replace(&mut *self.progress.lock().unwrap(), percent) != percent
@@ -82,7 +96,10 @@ impl Updates {
 
 /// On the network's threads, each time the backend describes the account.
 pub fn tell(handle: &AppHandle, account: &Account) {
-    handle.state::<Updates>().required.store(account.update_required, Ordering::SeqCst);
+    let updates = handle.state::<Updates>();
+    updates.required.store(account.update_required, Ordering::SeqCst);
+    // A version that must not stay in use is let go whatever the switch says.
+    updates.held.store(account.flags.get(flags::UPDATE) == Some(&false) && !account.update_required, Ordering::SeqCst);
 }
 
 /// A release built for measuring can be pointed at a test server. Ordinary releases never can.
@@ -209,7 +226,9 @@ async fn get_ready(handle: &AppHandle) -> Result<Option<String>, String> {
         }
     };
     *updates.ready.lock().unwrap() = Some(Ready { update, package });
-    handle.state::<App>().announce(Notice::UpdateReady);
+    if !may_install_unasked() {
+        handle.state::<App>().announce(Notice::UpdateReady);
+    }
     Ok(Some(version))
 }
 
@@ -218,7 +237,7 @@ pub async fn check_now(handle: AppHandle) -> Result<Option<String>, String> {
     if let Some(version) = handle.state::<Updates>().ready_version() {
         return Ok(Some(version));
     }
-    if !crate::this_copy_is_installed() && test_address().is_none() {
+    if !crate::this_copy_is_installed() && test_address().is_none() || handle.state::<Updates>().held.load(Ordering::SeqCst) {
         return Ok(None);
     }
     get_ready(&handle).await
@@ -234,30 +253,45 @@ pub fn install(handle: &AppHandle) -> Result<(), String> {
     };
     log::info!("installing update {}", ready.update.version);
     yozma_win::clipboard::wait_for_pending_restore();
-    handle.state::<App>().store().flush();
-    ready.update.install(bytes).map_err(|error| error.to_string())?;
+    let hub_open = handle.get_webview_window(crate::HUB_LABEL).is_some();
+    let app = handle.state::<App>();
+    let _ = app.store().set_setting(CAME_BACK, if hub_open { "hub" } else { "quiet" });
+    app.store().flush();
+    // To the keychain the next version is another program, and it would ask for the person's password.
+    #[cfg(target_os = "macos")]
+    yozma_win::credentials::hand_over();
+    let installed = ready.update.install(bytes).map_err(|error| error.to_string());
     // The Windows installer starts the new version by itself, and this is not reached there.
-    if yozma_win::system::open_again_after_quit(false) {
+    if installed.is_ok() && yozma_win::system::open_again_after_quit(hub_open) {
         handle.exit(0);
+        return Ok(());
     }
-    Ok(())
+    #[cfg(target_os = "macos")]
+    yozma_win::credentials::take_back();
+    let _ = app.store().set_setting(CAME_BACK, "");
+    installed
 }
 
-/// A Linux package is installed by the system, which asks for the password: never unasked.
+/// A Linux package is installed by the system, which asks for the password, and so does a Mac where the
+/// app lies in a folder this person may not write to: never unasked.
 fn may_install_unasked() -> bool {
     #[cfg(target_os = "linux")]
     return yozma_win::system::app_image().is_some();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return yozma_win::system::may_replace_itself();
+    #[cfg(windows)]
     true
 }
 
-/// How long nobody has touched a key before Yozma starts again unasked. Someone with the Hub open
-/// may be in the middle of something, keys or not, but a Hub forgotten open must not stop updates.
+/// How long nobody has touched a key or the mouse before Yozma starts again unasked. It is gone for
+/// seconds and nothing shows, so a short break will do. Someone with the Hub open would see it go, but
+/// a Hub forgotten open must not stop updates.
 fn quiet_before_install(required: bool, hub_open: bool) -> Duration {
     let minutes = match (required, hub_open) {
         (true, false) => 1,
-        (true, true) | (false, false) => 10,
-        (false, true) => 60,
+        (false, false) => 3,
+        (true, true) => 10,
+        (false, true) => 30,
     };
     Duration::from_secs(minutes * 60)
 }
@@ -265,6 +299,50 @@ fn quiet_before_install(required: bool, hub_open: bool) -> Duration {
 /// A line that breaks half way through every time must not cost the person gigabytes a day.
 fn try_again_after(failures: u32) -> Duration {
     TRY_AGAIN.saturating_mul(1 << failures.saturating_sub(1).min(10)).min(CHECK_EVERY)
+}
+
+/// The last version somebody's computer was given unasked, kept across the restart it takes. If it is
+/// still not the one running, it did not work, and the next try waits longer each time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Tried {
+    version: String,
+    times: u32,
+    /// Seconds since 1970.
+    at: u64,
+    /// That it did not work has been counted: a restart does not make it another failure.
+    #[serde(default)]
+    told: bool,
+}
+
+const TRIED: &str = "update_tried";
+
+impl Tried {
+    fn kept(store: &yozma_store::Store) -> Option<Self> {
+        let kept = store.hub_setting(TRIED).ok().flatten()?;
+        serde_json::from_str(&kept).ok()
+    }
+
+    fn keep(&self, store: &yozma_store::Store) {
+        if let Err(error) = store.set_setting(TRIED, &serde_json::json!(self).to_string()) {
+            log::warn!("could not keep that an update was tried: {error}");
+        }
+    }
+
+    /// One more time, or the first time of another version.
+    fn again(before: Option<&Self>, version: &str, now: u64) -> Self {
+        let times = before.filter(|before| before.version == version).map_or(0, |before| before.times);
+        Self { version: version.to_string(), times: times + 1, at: now, told: false }
+    }
+
+    /// A clock that was put back must not hold an update up for ever.
+    fn may_be_tried(before: Option<&Self>, version: &str, now: u64) -> bool {
+        before
+            .is_none_or(|before| before.version != version || now < before.at || now - before.at >= try_again_after(before.times).as_secs())
+    }
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
 /// Only the installed copy updates itself: a build run from a folder has nothing to replace.
@@ -282,7 +360,20 @@ pub fn start(handle: AppHandle, installed: bool) {
         let mut stamp = handle.state::<App>().hook().input_stamp();
         let mut quiet_since = Instant::now();
         let (mut was_required, mut was_ready) = (false, false);
-        let mut failures = 0;
+        let mut tried = Tried::kept(handle.state::<App>().store());
+        if let Some(before) = &mut tried {
+            if before.version == yozma_app::APP_VERSION {
+                let _ = handle.state::<App>().store().set_setting(TRIED, "");
+                tried = None;
+            } else {
+                log::warn!("update {} did not take, {} times so far", before.version, before.times);
+                if !std::mem::replace(&mut before.told, true) {
+                    failed(&handle, "install");
+                    before.keep(handle.state::<App>().store());
+                }
+                handle.state::<Updates>().failures.store(before.times, Ordering::SeqCst);
+            }
+        }
         loop {
             let app = handle.state::<App>();
             let now_stamp = app.hook().input_stamp();
@@ -301,22 +392,27 @@ pub fn start(handle: AppHandle, installed: bool) {
             let mut ready = updates.ready_version().is_some();
             if was_ready && !ready {
                 // It was taken to be installed, and yet this version is still the one running.
-                failures += 1;
-                next_check = Instant::now() + try_again_after(failures);
+                next_check = Instant::now() + try_again_after(failed(&handle, "install"));
+                if let Some(tried) = &mut tried {
+                    tried.told = true;
+                    tried.keep(app.store());
+                }
             }
-            if !ready && Instant::now() >= next_check {
+            let held = updates.held.load(Ordering::SeqCst);
+            if !ready && !held && Instant::now() >= next_check {
                 let found = tauri::async_runtime::block_on(get_ready(&handle));
                 match found {
                     Ok(version) => {
                         ready = version.is_some();
                         next_check = Instant::now() + CHECK_EVERY;
                         // One that is here may still fail to install, and that counts on.
-                        failures = if ready { failures } else { 0 };
+                        if !ready {
+                            updates.failures.store(0, Ordering::SeqCst);
+                        }
                     }
                     Err(error) => {
                         log::warn!("could not get an update: {error}");
-                        failures += 1;
-                        next_check = Instant::now() + try_again_after(failures);
+                        next_check = Instant::now() + try_again_after(failed(&handle, "get"));
                     }
                 }
                 // Getting it may have taken an hour, and what was typed meanwhile was not seen here.
@@ -325,13 +421,20 @@ pub fn start(handle: AppHandle, installed: bool) {
             (was_required, was_ready) = (required, ready);
             let hub_open = handle.get_webview_window(crate::HUB_LABEL).is_some();
             if ready
+                && !held
                 && !speaking
                 && quiet_since.elapsed() >= quiet_before_install(required, hub_open)
-                && !writing_a_meeting(&handle)
+                && !in_the_middle_of_something(&handle)
                 && may_install_unasked()
-                && let Err(error) = install(&handle)
+                && let Some(version) = updates.ready_version()
+                && Tried::may_be_tried(tried.as_ref(), &version, now_seconds())
             {
-                log::warn!("could not install the update: {error}");
+                let now = Tried::again(tried.as_ref(), &version, now_seconds());
+                now.keep(app.store());
+                tried = Some(now);
+                if let Err(error) = install(&handle) {
+                    log::warn!("could not install the update: {error}");
+                }
             }
             std::thread::sleep(TICK);
         }
@@ -341,10 +444,33 @@ pub fn start(handle: AppHandle, installed: bool) {
     }
 }
 
-/// An update starts Yozma again, and a call cannot be recorded twice.
-fn writing_a_meeting(handle: &AppHandle) -> bool {
+/// Tells us, and answers how many times in a row that makes.
+fn failed(handle: &AppHandle, step: &'static str) -> u32 {
+    let app = handle.state::<App>();
+    app.note_fault(FaultKind::Update, step);
+    app.store().count_use(format!("update.fail.{step}"));
+    handle.state::<Updates>().failures.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// An update starts Yozma again: a call cannot be recorded twice, a long file would begin anew, and a
+/// gift or a question on the screen would be gone.
+fn in_the_middle_of_something(handle: &AppHandle) -> bool {
     let state = handle.state::<App>().meetings().state();
-    state.recording.is_some() || state.finishing.is_some()
+    state.recording.is_some()
+        || state.finishing.is_some()
+        || crate::is_transcribing(handle)
+        || [crate::gift::LABEL, crate::news::LABEL].iter().any(|label| handle.get_webview_window(label).is_some())
+}
+
+/// How Yozma was when it was replaced, for the version that comes in its place: it comes back the same,
+/// whatever this one was started with.
+const CAME_BACK: &str = "update_return";
+
+/// Once, at the start: `Some(whether the Hub was open)` if an update just put this version here.
+pub fn came_back(store: &yozma_store::Store) -> Option<bool> {
+    let was = store.hub_setting(CAME_BACK).ok().flatten().filter(|was| !was.is_empty())?;
+    let _ = store.set_setting(CAME_BACK, "");
+    Some(was == "hub")
 }
 
 #[cfg(test)]
@@ -423,6 +549,23 @@ mod tests {
         let hours: Vec<f64> = (1..=6).map(|failures| try_again_after(failures).as_secs_f64() / 3600.0).collect();
         assert_eq!(hours, [0.5, 1.0, 2.0, 4.0, 6.0, 6.0]);
         assert_eq!(try_again_after(u32::MAX), CHECK_EVERY);
+    }
+
+    #[test]
+    fn an_update_that_did_not_take_waits_longer_each_time() {
+        const HOUR: u64 = 3600;
+        assert!(Tried::may_be_tried(None, "0.6.1", 0));
+        let once = Tried::again(None, "0.6.1", 10 * HOUR);
+        assert!(!Tried::may_be_tried(Some(&once), "0.6.1", 10 * HOUR + 60), "not again at the next short break");
+        assert!(Tried::may_be_tried(Some(&once), "0.6.1", 10 * HOUR + HOUR / 2));
+        let twice = Tried::again(Some(&once), "0.6.1", 11 * HOUR);
+        assert_eq!(twice.times, 2);
+        assert!(!Tried::may_be_tried(Some(&twice), "0.6.1", 11 * HOUR + HOUR / 2));
+        assert!(Tried::may_be_tried(Some(&twice), "0.6.2", 11 * HOUR), "another version may well work");
+        assert_eq!(Tried::again(Some(&twice), "0.6.2", 0).times, 1);
+        assert!(Tried::may_be_tried(Some(&twice), "0.6.1", 0), "a clock put back holds nothing up");
+        let kept: Tried = serde_json::from_str(&serde_json::json!(twice).to_string()).unwrap();
+        assert_eq!(kept, twice);
     }
 
     #[test]

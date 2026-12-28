@@ -97,6 +97,44 @@ jobs:
         shell: bash
         run: |
           if grep -l 'Sinov Akkaunti' apps/desktop/dist/assets/*.js; then echo "dev data reached the build"; exit 1; fi
+      # An update comes with no window: whatever happens to it, Yozma has to be running afterwards.
+      - name: An unseen update puts Yozma back, also when it cannot be installed
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $setup = (Get-ChildItem target/release/bundle/nsis/*.exe)[0].FullName
+          $exe = "$env:LOCALAPPDATA\Yozma\Yozma.exe"
+          function Running { [bool](Get-Process Yozma -ErrorAction SilentlyContinue) }
+          function Stop-Yozma { Get-Process Yozma -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2 }
+          # Not -Wait: that also waits for the Yozma which the installer starts.
+          function Install([string[]]$with) {
+            $installer = Start-Process $setup -ArgumentList $with -PassThru
+            $null = $installer.Handle
+            if (-not $installer.WaitForExit(120000)) { throw "the installer did not end: $with" }
+            $installer.ExitCode
+          }
+          $code = Install '/S'
+          if ($code -ne 0) { throw "the first installation ended with $code" }
+          if (-not (Test-Path $exe)) { throw "it was not installed" }
+          Stop-Yozma
+          $from = Get-Date
+          $code = Install '/S', '/UPDATE', '/R', '/ARGS'
+          $took = (Get-Date) - $from
+          if ($code -ne 0) { throw "the update ended with $code" }
+          Start-Sleep 4
+          if (-not (Running)) { throw "Yozma did not come back after the update" }
+          "ok  back after an update of $([int]$took.TotalSeconds) s"
+          Stop-Yozma
+          $was = (Get-Item $exe).LastWriteTimeUtc
+          $hold = [IO.File]::Open($exe, 'Open', 'Read', 'Read')
+          $code = Install '/S', '/UPDATE', '/R', '/ARGS'
+          Start-Sleep 4
+          if (-not (Running)) { throw "a file somebody holds left the person without Yozma" }
+          if ($code -ne 1) { throw "it should say that it was not installed, not $code" }
+          if ((Get-Item $exe).LastWriteTimeUtc -ne $was) { throw "the program was changed after all" }
+          "ok  the version that was there runs on when the update cannot be put in place"
+          $hold.Close()
+          Stop-Yozma
       # In a real Notepad: nobody sits at this machine.
       - name: Words written and put right as they are said
         run: cargo run -p yozma-win --example revise_probe
@@ -166,6 +204,37 @@ jobs:
           codesign -d --entitlements - --xml target/release/bundle/macos/Yozma.app > entitlements.xml
           grep -q com.apple.security.device.audio-input entitlements.xml
           codesign -dv target/release/bundle/macos/Yozma.app
+      # To macOS every build is another program: the person must not be asked for the last one's secrets.
+      - name: One build's secrets in the hands of the next
+        run: |
+          cargo build -p yozma-win --example keychain_probe
+          bash apps/desktop/e2e/mac-keychain.sh target/debug/examples/keychain_probe "$RUNNER_TEMP/keychain-seen"
+      # And must not have to allow typing again. The certificate is made here and goes with the machine.
+      - name: A permission outlives an update
+        run: |
+          cd "$RUNNER_TEMP"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout key.pem -out cert.pem -subj "/CN=Yozma try" \
+            -addext "basicConstraints=critical,CA:false" -addext "subjectKeyIdentifier=hash" \
+            -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+          openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -out try.p12 -passout pass:try -name "Yozma try"
+          chain="$RUNNER_TEMP/try.keychain-db"
+          security create-keychain -p x "$chain"
+          security set-keychain-settings "$chain"
+          security unlock-keychain -p x "$chain"
+          security import try.p12 -k "$chain" -P try -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k x "$chain" > /dev/null
+          security list-keychains -d user -s "$chain" $(security list-keychains -d user | tr -d ' "')
+          cd "$GITHUB_WORKSPACE"
+          cargo build -p yozma-win --example permission_probe
+          export CERTIFICATE=$(security find-identity -p codesigning "$chain" | awk '/^ *1\)/ { print $2; exit }')
+          bash apps/desktop/e2e/mac-permission.sh target/debug/examples/permission_probe
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: keychain-seen
+          path: ${{ runner.temp }}/keychain-seen
+          if-no-files-found: ignore
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: yozma-plus-mac

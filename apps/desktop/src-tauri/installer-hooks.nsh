@@ -20,6 +20,33 @@
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.${EXT}\shell\Yozma"
 !macroend
 
+; An update comes with no window, so nobody would see it fail. Yozma has just closed itself for it: if
+; something still holds on to its file after a while (a virus scanner, a backup), the version that is
+; there is started again, and it tries later.
+!macro NSIS_HOOK_PREINSTALL
+  ${If} ${Silent}
+  ${AndIf} $UpdateMode = 1
+  ${AndIf} ${FileExists} "$INSTDIR\Yozma.exe"
+    StrCpy $R8 0
+    ${Do}
+      ClearErrors
+      FileOpen $R9 "$INSTDIR\Yozma.exe" a
+      ${IfNot} ${Errors}
+        FileClose $R9
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R8 $R8 + 1
+      ${If} $R8 > 60
+        nsis_tauri_utils::RunAsUser "$INSTDIR\Yozma.exe" "--quiet"
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+    ClearErrors
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   ; The menu line in the installer's language: 1049 is Russian, 1033 English, anything else Uzbek.
   StrCpy $R9 "Yozma bilan matnga aylantirish"

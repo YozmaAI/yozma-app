@@ -4,8 +4,8 @@ use crate::access::Typing;
 use std::path::Path;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW,
-    RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegDeleteKeyValueW, RegGetValueW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -56,6 +56,34 @@ pub fn open_uri(uri: &str) {
     unsafe {
         ShellExecuteW(None, w!("open"), &HSTRING::from(uri), None, None, SW_SHOWNORMAL);
     }
+}
+
+/// "Windows 11 25H2 (26200)", for a message to us.
+pub fn name_and_version() -> String {
+    let build = read_machine_value("CurrentBuildNumber").unwrap_or_default();
+    // Windows 11 still calls itself 10 there.
+    let name = if build.parse::<u32>().is_ok_and(|build| build >= 22_000) { "Windows 11" } else { "Windows 10" };
+    format!("{name} {} ({build})", read_machine_value("DisplayVersion").unwrap_or_default())
+}
+
+fn read_machine_value(name: &str) -> Option<String> {
+    let mut text = [0u16; 128];
+    let mut size = size_of_val(&text) as u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+            &HSTRING::from(name),
+            RRF_RT_REG_SZ,
+            None,
+            Some(text.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+        .ok()
+        .ok()?;
+    }
+    let text = &text[..(size as usize / 2).min(text.len())];
+    Some(String::from_utf16_lossy(text).trim_end_matches('\0').to_string())
 }
 
 fn set_registry_value(subkey: &str, name: Option<&str>, value: &str) -> windows::core::Result<()> {

@@ -17,7 +17,7 @@ export const canSend = (chosen: string | null, text: string) => chosen !== null 
 export type HubPlace =
   | { page: "dictation" | "insights" | "dictionary" | "snippets" | "notes" | "files" | "kotib" | "transforms" }
   | { sheet: "general" | "speech" | "style" | "account" | "privacy" }
-  | { dialog: "plans" | "invite" };
+  | { dialog: "plans" | "invite" | "help" };
 
 const PLACES: Record<string, HubPlace> = {
   dictation: { page: "dictation" },
@@ -35,6 +35,7 @@ const PLACES: Record<string, HubPlace> = {
   privacy: { sheet: "privacy" },
   plans: { dialog: "plans" },
   invite: { dialog: "invite" },
+  help: { dialog: "help" },
 };
 
 export const HUB_PLACES = Object.keys(PLACES);

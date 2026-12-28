@@ -20,6 +20,13 @@ pub fn typing() -> Typing {
     if !is_wayland() || devices::are_allowed() { Typing::All } else { Typing::No }
 }
 
+/// "Ubuntu 24.04.1 LTS, x11", for a message to us.
+pub fn name_and_version() -> String {
+    let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let name = release.lines().find_map(|line| line.strip_prefix("PRETTY_NAME=")).unwrap_or("Linux").trim_matches('"').to_string();
+    format!("{name}, {}", if is_wayland() { "wayland" } else { "x11" })
+}
+
 /// Only a Mac, and a new one, allows it app by app.
 pub fn gives_typing_app_by_app() -> bool {
     false

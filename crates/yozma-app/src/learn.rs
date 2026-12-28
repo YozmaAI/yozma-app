@@ -44,18 +44,26 @@ pub struct Learner {
     /// Hears every fix too, for a donated voice. Only acts when donating is on.
     donor: Option<yozma_cloud::Donor>,
     listener: LearnedListener,
+    flags: Arc<crate::flags::Flags>,
 }
 
 impl Learner {
-    pub(crate) fn new(store: Store, engine: Sender<EngineEvent>, donor: Option<yozma_cloud::Donor>, listener: LearnedListener) -> Self {
-        Self { store, engine, latest: Arc::new(AtomicU64::new(0)), donor, listener }
+    pub(crate) fn new(
+        store: Store,
+        engine: Sender<EngineEvent>,
+        donor: Option<yozma_cloud::Donor>,
+        listener: LearnedListener,
+        flags: Arc<crate::flags::Flags>,
+    ) -> Self {
+        Self { store, engine, latest: Arc::new(AtomicU64::new(0)), donor, listener, flags }
     }
 
     pub(crate) fn inserted(&self, text: &str) {
         // Any insertion ends the watch before it, learning on or off.
         let ticket = self.latest.fetch_add(1, Ordering::SeqCst) + 1;
         let text = text.trim().to_string();
-        if !self.store.learning_on() || text.is_empty() || text.chars().count() > LONGEST {
+        let on = self.store.learning_on() && self.flags.allows(crate::flags::LEARNING);
+        if !on || text.is_empty() || text.chars().count() > LONGEST {
             return;
         }
         let learner = self.clone();

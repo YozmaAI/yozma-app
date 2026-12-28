@@ -16,6 +16,7 @@ mod news;
 mod rewrite;
 mod routes;
 mod speech;
+mod support;
 mod usage;
 
 pub use activity::{ActivityOutbox, DayCounts, flush_activity, report_activity_forever};
@@ -33,4 +34,5 @@ pub use news::{News, NewsAction, NewsButton, NewsEvent, NewsKind, NewsLook, News
 pub use rewrite::CloudRewriter;
 pub use routes::{BackendSpeech, backend_speech as backend_routes};
 pub use speech::{CloudChunk, CloudFile, CloudSocket, CloudTokens};
+pub use support::{Fault, FaultKind, SupportMessage, SupportPicture, SupportSide, SupportState};
 pub use usage::{UnsentEvent, UsageOutbox, flush_usage, report_usage_forever};

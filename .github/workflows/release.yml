@@ -5,9 +5,9 @@
 # Two stages, so the signing keys are never near the build:
 #   1. windows, mac, linux, android: build from the code, with no secrets at all, and keep the unsigned files
 #      for three days.
-#   2. sign: runs only on main, only in the `release-signing` environment, and waits until the owner
-#      approves it on GitHub. Only this job can read the signing keys. It signs the files and puts them
-#      in a draft release of this repository. Nothing becomes public here: the private Yozma repository
+#   2. sign-mac and sign: run only on main, only in the `release-signing` environment, and each waits until
+#      the owner approves it on GitHub. Only these two can read the signing keys. The last one puts the
+#      signed files in a draft release of this repository. Nothing becomes public here: the private Yozma repository
 #      takes the draft, writes the site's download links and update manifests, and publishes it.
 #
 # Started only by hand (Actions, Release, Run workflow). There is no pull_request or
@@ -115,15 +115,12 @@ jobs:
           rm apps/desktop/src-tauri/tauri.conf.json.bak
           grep -n '"version"' apps/desktop/src-tauri/tauri.conf.json
       # No key here: the update signature is made by the sign job, from the finished installer.
-      # The crash-report address is a public value (it ships inside the app), kept as a repository variable.
       - name: Build the installer
         working-directory: apps/desktop
         shell: bash
         env:
           YOZMA_VERSION: ${{ needs.version.outputs.desktop }}
-          YOZMA_SENTRY_DSN: ${{ vars.YOZMA_SENTRY_DSN }}
         run: |
-          [ -n "$YOZMA_SENTRY_DSN" ] || unset YOZMA_SENTRY_DSN
           pnpm exec tauri build --features local-stt --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: No dev data in the build
         shell: bash
@@ -185,9 +182,7 @@ jobs:
         working-directory: apps/desktop
         env:
           YOZMA_VERSION: ${{ needs.version.outputs.desktop }}
-          YOZMA_SENTRY_DSN: ${{ vars.YOZMA_SENTRY_DSN }}
         run: |
-          [ -n "$YOZMA_SENTRY_DSN" ] || unset YOZMA_SENTRY_DSN
           pnpm exec tauri build --features local-stt --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: No dev data in the build
         run: |
@@ -265,9 +260,7 @@ jobs:
         shell: bash
         env:
           YOZMA_VERSION: ${{ needs.version.outputs.desktop }}
-          YOZMA_SENTRY_DSN: ${{ vars.YOZMA_SENTRY_DSN }}
         run: |
-          [ -n "$YOZMA_SENTRY_DSN" ] || unset YOZMA_SENTRY_DSN
           pnpm exec tauri build --features local-stt --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: No dev data in the build
         run: |
@@ -343,14 +336,43 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # The only job that can read a key. The `release-signing` environment holds the keys, lets only main
+  # The finished Mac app gets Yozma's own certificate, always the same one, so that macOS keeps what a
+  # person allowed when the next version comes. Only `codesign` runs beside the key: nothing is built here.
+  # Without the certificate among the environment's secrets the app goes on as it was built.
+  sign-mac:
+    needs: [version, mac]
+    if: inputs.sign && github.repository == 'YozmaAI/yozma-app' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 20
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unsigned-mac
+          path: ${{ runner.temp }}/mac
+      - name: Sign the Mac app
+        env:
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          # Yozma's own certificate: an app signed with anything else is refused, as with the APK below.
+          MAC_CERT_SHA1: "80C59A798605045C83984425C622020278F726DD"
+        run: bash apps/desktop/mac/sign.sh "$RUNNER_TEMP/mac"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed-mac
+          path: ${{ runner.temp }}/mac
+          if-no-files-found: error
+          retention-days: 3
+
+  # The jobs that can read a key are the one above and this one. The `release-signing` environment holds the keys, lets only main
   # in and waits for the owner's approval. Every action here is pinned to a full commit, and no key is
   # written anywhere but the runner's temporary folder, which is gone when the job ends.
   sign:
-    needs: [version, windows, mac, linux, android]
+    needs: [version, windows, sign-mac, linux, android]
     if: >-
       always() && inputs.sign && github.repository == 'YozmaAI/yozma-app' && github.ref == 'refs/heads/main' &&
-      needs.windows.result == 'success' && needs.mac.result == 'success' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success' && needs.sign-mac.result == 'success' && needs.linux.result == 'success' &&
       (needs.android.result == 'success' || needs.android.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -383,10 +405,12 @@ jobs:
           npm install --no-save --ignore-scripts --prefix "$RUNNER_TEMP/tauri" "@tauri-apps/cli@$TAURI_CLI" > /dev/null
           tauri="$RUNNER_TEMP/tauri/node_modules/.bin/tauri"
           "$tauri" signer sign "$exe"
-          "$tauri" signer sign unsigned-mac/macos/Yozma.app.tar.gz
+          # What was signed takes the place of what was built.
+          rm -rf unsigned-mac
+          "$tauri" signer sign signed-mac/macos/Yozma.app.tar.gz
           "$tauri" signer sign "unsigned-linux/deb/Yozma_${VERSION}_amd64.deb"
           "$tauri" signer sign "unsigned-linux/appimage/Yozma_${VERSION}_amd64.AppImage"
-          ls -la unsigned-windows unsigned-mac/* unsigned-linux/*
+          ls -la unsigned-windows signed-mac/* unsigned-linux/*
       - name: Sign the APK
         if: needs.version.outputs.android != ''
         env:
