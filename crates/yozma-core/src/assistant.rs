@@ -19,6 +19,16 @@ impl Assistant {
     }
 }
 
+/// How what was asked of an assistant goes on, once it needs the person again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Turn {
+    Finished,
+    /// It has asked something, or wants to be allowed something.
+    Asks,
+    /// It could not go on, as when its limit is used up.
+    Failed,
+}
+
 /// How the two names come out of the recogniser, in Latin letters. Tried with spoken examples in all three
 /// languages: a Russian sentence has `кладу` for Claude, the Uzbek model `Cloud` or `Klod`.
 const NAMES: [(&str, Assistant); 17] = [

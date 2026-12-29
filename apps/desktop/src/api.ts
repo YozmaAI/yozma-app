@@ -721,6 +721,10 @@ export const assistants = () => invoke<Assistants>("assistants");
 /** Tells the assistant about Yozma, or takes that out again. */
 export const assistantConnect = (id: AssistantId, on: boolean) => invoke<void>("assistant_connect", { id, on });
 
+/** Whether Claude Code tells when it is done. `null` where there is no Claude Code. */
+export const assistantSignals = () => invoke<boolean | null>("assistant_signals");
+export const assistantSignalsSet = (on: boolean) => invoke<void>("assistant_signals_set", { on });
+
 /** Where an answer about all the meetings comes from; `startMs` when it rests on something said. */
 export interface RecallSource {
   meeting: number;

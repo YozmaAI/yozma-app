@@ -9,7 +9,7 @@
 //! inserting > copied (could not insert, the text is ready)
 //! ```
 
-use crate::assistant::Assistant;
+use crate::assistant::{Assistant, Turn};
 use crate::errors::ErrorCode;
 use crate::ports::{BarAction, BarView, Cue, Notice, ShortText, SttFailure};
 
@@ -34,6 +34,8 @@ pub const CANCEL_WINDOW_MS: u64 = 10_000;
 pub const RETRY_WINDOW_MS: u64 = 5 * 60 * 1_000;
 pub const TEXT_READY_MS: u64 = 12_000;
 pub const NOTICE_MS: u64 = 2_500;
+/// An assistant that is done: the person is at something else and has to look up first.
+pub const TURNED_MS: u64 = 7_000;
 /// How long what was said to an assistant is shown before it goes.
 pub const CONFIRM_MS: u64 = 1_500;
 /// How long it waits for a yes when it does not go by itself.
@@ -625,7 +627,12 @@ impl Machine {
 
     /// A brief message that hands the bar back to the current view afterwards.
     fn notice(&mut self, notice: Notice, out: &mut Vec<Effect>) {
-        out.extend([Effect::Show(BarView::Notice(notice)), Effect::SetTimer(Timer::Notice, NOTICE_MS)]);
+        let shown_for = match notice {
+            Notice::Turned(_, Turn::Finished) => TURNED_MS,
+            Notice::Turned(_, Turn::Asks | Turn::Failed) => TEXT_READY_MS,
+            _ => NOTICE_MS,
+        };
+        out.extend([Effect::Show(BarView::Notice(notice)), Effect::SetTimer(Timer::Notice, shown_for)]);
     }
 }
 

@@ -3,7 +3,8 @@
 //!     yozma-headless [--wav a.wav,b.wav] [--fake "text"] [--data-dir dir] [--seconds n] [--control-file f]
 //!                    [--api url --fake-login person]
 //!     yozma-headless --report [--data-dir dir] [--show-text] [--last n]
-//!     yozma-headless --say claude|codex "words"      to one that is open in a terminal, with no speech
+//!     yozma-headless --say claude|codex "words" [n]  to one that is open in a terminal, with no speech, and
+//!                                                    what the bar would say in the n seconds after
 //!
 //! With `--wav` the clips play in turn instead of the microphone, so nobody has to speak.
 //! Press Caps Lock (or run the `caps_press` example) to dictate. Writing a word such as `undo`
@@ -86,11 +87,15 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(yozma_app::talk::ARGUMENT) {
         return yozma_app::talk::run_errand();
     }
+    if std::env::args().nth(1).as_deref() == Some(yozma_app::assistants::signals::ARGUMENT) {
+        return yozma_app::assistants::signals::pass_on();
+    }
     #[cfg(windows)]
-    if let [_, flag, name, words] = std::env::args().collect::<Vec<_>>().as_slice()
+    if let [_, flag, name, words, seconds @ ..] = std::env::args().collect::<Vec<_>>().as_slice()
         && flag == "--say"
     {
-        return println!("{}", yozma_app::talk::try_out(name, words));
+        let seconds = seconds.first().and_then(|seconds| seconds.parse().ok()).unwrap_or(0);
+        return println!("{}", yozma_app::talk::try_out(name, words, seconds));
     }
     #[cfg(windows)]
     yozma_app::talk::only_terminals();

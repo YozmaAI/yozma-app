@@ -9,7 +9,7 @@
 #[cfg(windows)]
 fn views() -> Vec<(&'static str, yozma_core::ports::BarView)> {
     use yozma_core::ports::{BarView, Notice, ShortText};
-    use yozma_core::{Assistant, ErrorCode};
+    use yozma_core::{Assistant, ErrorCode, Turn};
     let telling = |text: &str, asks| BarView::Telling { to: Assistant::Claude, text: ShortText::new(text), asks };
     let long = "Testlarni yurit, yiqilganlarini birma-bir tuzat, keyin nima özgarganini menga qisqa qilib yozib ber va kommit qil";
     vec![
@@ -28,6 +28,9 @@ fn views() -> Vec<(&'static str, yozma_core::ports::BarView)> {
         ("telling long", telling(long, false)),
         ("telling asks", telling("Ha", true)),
         ("told", BarView::Notice(Notice::Told(Assistant::Claude))),
+        ("finished", BarView::Notice(Notice::Turned(Assistant::Claude, Turn::Finished))),
+        ("waits", BarView::Notice(Notice::Turned(Assistant::Claude, Turn::Asks))),
+        ("failed", BarView::Notice(Notice::Turned(Assistant::Codex, Turn::Failed))),
         ("no assistant", BarView::Notice(Notice::NoAssistant)),
         ("assistant asks", BarView::TextReady { code: ErrorCode::AssistantAsks }),
         ("idle again", BarView::Idle),

@@ -164,6 +164,20 @@ fn bring_forward(window: HWND) -> bool {
     false
 }
 
+/// Whether the person is looking at it now.
+pub fn is_looked_at(window: isize) -> bool {
+    is_in_front(HWND(window as *mut _))
+}
+
+/// Brings an assistant's window to the front, whichever kind it is.
+pub fn show(window: isize) {
+    let window = HWND(window as *mut _);
+    if unsafe { IsIconic(window) }.as_bool() {
+        let _ = unsafe { ShowWindow(window, SW_RESTORE) };
+    }
+    bring_forward(window);
+}
+
 /// Has the app begin to describe itself, so that it is ready once the person has finished speaking. Says
 /// whether it shows Claude Code now: a chat is not to be written to. `None` if it does not tell, as when its
 /// window is all covered by others; it is asked again once it is in front.

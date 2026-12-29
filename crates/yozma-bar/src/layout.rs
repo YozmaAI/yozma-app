@@ -2,7 +2,7 @@
 //! which keeps this testable without a window or a graphics device.
 
 use std::borrow::Cow;
-use yozma_core::ports::{BarAction, BarView};
+use yozma_core::ports::{BarAction, BarView, Notice};
 use yozma_core::settings::{BAR_X_MAX, BAR_X_MIDDLE, BarPosition};
 use yozma_core::strings::{Label, notice_text};
 use yozma_core::{ErrorCode, Locale, Recovery};
@@ -275,6 +275,13 @@ pub fn content_for(view: BarView, locale: Locale) -> Content {
             buttons: recovery_button(code, can_retry, locale).into_iter().collect(),
             closable: true,
         },
+        // Whoever it is for is at something else: one press takes them there.
+        BarView::Notice(notice @ Notice::Turned(..)) => Content::Message {
+            text: notice_text(notice, locale),
+            tone: Tone::Normal,
+            buttons: vec![ButtonSpec { action: BarAction::OpenAssistant, label: Label::Open.text(locale), primary: true }],
+            closable: true,
+        },
         BarView::Notice(notice) => {
             Content::Message { text: notice_text(notice, locale), tone: Tone::Normal, buttons: Vec::new(), closable: false }
         }
@@ -481,6 +488,17 @@ mod tests {
             assert!(!content_for(view, Locale::UzLatin).is_interactive(), "{view:?}");
         }
         assert!(!content_for(BarView::Notice(Notice::Busy), Locale::UzLatin).is_interactive());
+    }
+
+    #[test]
+    fn an_assistant_that_is_done_or_waits_can_be_opened() {
+        use yozma_core::{Assistant, Turn};
+        for turn in [Turn::Finished, Turn::Asks, Turn::Failed] {
+            let content = content_for(BarView::Notice(Notice::Turned(Assistant::Claude, turn)), Locale::UzLatin);
+            let (text, _, buttons, closable) = message(&content);
+            assert!(text.starts_with("Claude Code ") && closable, "{text}");
+            assert_eq!(buttons.iter().map(|button| button.action).collect::<Vec<_>>(), [BarAction::OpenAssistant]);
+        }
     }
 
     #[test]

@@ -57,6 +57,13 @@ impl WinDesktop {
         }
     }
 
+    /// The same that the bar's button and Claude Code's signals reach.
+    #[cfg(windows)]
+    pub(crate) fn talks_through(mut self, talk: crate::talk::Talk) -> Self {
+        self.talk = talk;
+        self
+    }
+
     fn open_hub(&self) {
         if let Some(open) = self.open_hub.lock().unwrap().as_ref() {
             open();

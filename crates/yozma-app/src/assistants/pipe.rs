@@ -1,5 +1,6 @@
 //! From the process an assistant started to the running app: one line of JSON there, one line back.
 
+use super::signals::Signal;
 use super::{Asked, Told, answers};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::time::Duration;
@@ -39,8 +40,19 @@ pub(super) fn ask_app(asked: &Asked) -> Told {
     Told::refusal(CLOSED)
 }
 
-/// Takes one question from `stream` and answers it.
-async fn serve_one(stream: impl AsyncRead + AsyncWrite + Unpin, store: Store) {
+/// Lets the running app know something. Without one there is nobody to tell.
+pub(super) fn notify(asked: &Asked) {
+    for _ in 0..3 {
+        if let Ok(stream) = open() {
+            let _ = exchange(stream, asked);
+            return;
+        }
+        std::thread::sleep(PAUSE);
+    }
+}
+
+/// Takes one question from `stream` and answers it. A signal is passed on.
+async fn serve_one(stream: impl AsyncRead + AsyncWrite + Unpin, store: Store, on_signal: impl Fn(Signal)) {
     let (read, mut write) = tokio::io::split(stream);
     let mut read = tokio::io::BufReader::new(read.take(MAX_ASKED_BYTES));
     let mut line = String::new();
@@ -49,9 +61,14 @@ async fn serve_one(stream: impl AsyncRead + AsyncWrite + Unpin, store: Store) {
         log::warn!("an unreadable question from an assistant");
         return;
     };
-    // Meetings are opened for it: not where the app's other work waits its turn.
-    let told = tokio::task::spawn_blocking(move || answers::answer(&store, &asked, yozma_calendar::utc_offset_minutes)).await;
-    let told = told.unwrap_or_else(|_| Told::refusal("Yozma could not read the meetings."));
+    let told = if let Some(signal) = Signal::from_asked(&asked) {
+        on_signal(signal);
+        Told { text: String::new(), refused: false }
+    } else {
+        // Meetings are opened for it: not where the app's other work waits its turn.
+        let told = tokio::task::spawn_blocking(move || answers::answer(&store, &asked, yozma_calendar::utc_offset_minutes)).await;
+        told.unwrap_or_else(|_| Told::refusal("Yozma could not read the meetings."))
+    };
     let mut line = serde_json::to_string(&told).expect("an answer is plain data");
     line.push('\n');
     if write.write_all(line.as_bytes()).await.is_ok() && write.flush().await.is_ok() {
@@ -76,7 +93,7 @@ fn open() -> std::io::Result<std::fs::File> {
 
 /// Answers the assistants for as long as the app runs.
 #[cfg(windows)]
-pub fn listen(runtime: &Handle, store: Store) {
+pub fn listen(runtime: &Handle, store: Store, on_signal: impl Fn(Signal) + Clone + Send + Sync + 'static) {
     use tokio::net::windows::named_pipe::ServerOptions;
     let handle = runtime.clone();
     runtime.spawn(async move {
@@ -101,7 +118,7 @@ pub fn listen(runtime: &Handle, store: Store) {
                     return;
                 }
             };
-            handle.spawn(serve_one(connected, store.clone()));
+            handle.spawn(serve_one(connected, store.clone(), on_signal.clone()));
         }
     });
 }
@@ -123,7 +140,7 @@ fn open() -> std::io::Result<std::os::unix::net::UnixStream> {
 }
 
 #[cfg(unix)]
-pub fn listen(runtime: &Handle, store: Store) {
+pub fn listen(runtime: &Handle, store: Store, on_signal: impl Fn(Signal) + Clone + Send + Sync + 'static) {
     let handle = runtime.clone();
     runtime.spawn(async move {
         let path = path();
@@ -137,7 +154,7 @@ pub fn listen(runtime: &Handle, store: Store) {
         };
         loop {
             match listener.accept().await {
-                Ok((connected, _)) => drop(handle.spawn(serve_one(connected, store.clone()))),
+                Ok((connected, _)) => drop(handle.spawn(serve_one(connected, store.clone(), on_signal.clone()))),
                 Err(_) => tokio::time::sleep(PAUSE).await,
             }
         }
@@ -157,9 +174,14 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let store = Store::open(&path, Some(TextKey::from_bytes([7; 32]))).unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        listen(runtime.handle(), store.clone());
+        let signals = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = signals.clone();
+        listen(runtime.handle(), store.clone(), move |signal| heard.lock().unwrap().push(signal));
         assert!(ask_app(&asked("list_meetings")).refused, "until the person turns it on");
         store.set_setting(super::super::MCP_SETTING, "on").unwrap();
+        let done = Signal { event: super::super::signals::Event::Finished, turn: "p1".into() };
+        notify(&Asked { client: String::new(), tool: "signal".into(), args: serde_json::to_value(&done).unwrap() });
+        assert_eq!(*signals.lock().unwrap(), [done]);
         // Several at once, as assistants do ask.
         let told: Vec<_> = std::thread::scope(|scope| {
             let asking: Vec<_> = (0..6).map(|_| scope.spawn(|| ask_app(&asked("list_meetings")))).collect();

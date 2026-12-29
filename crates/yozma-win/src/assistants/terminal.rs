@@ -2,15 +2,16 @@
 //! one console at a time, and Ctrl+C there ends everyone attached to it, so all of this belongs in a
 //! process of its own that ends right after: `Yozma --tell`.
 
-use super::{Kind, Refusal};
+use super::{Kind, Refusal, Turn};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
 use windows::Win32::System::Console::{
     AttachConsole, CONSOLE_SCREEN_BUFFER_INFO, COORD, FreeConsole, GetConsoleScreenBufferInfo, GetConsoleTitleW, INPUT_RECORD,
     INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, ReadConsoleOutputCharacterW, SetConsoleCtrlHandler,
     WriteConsoleInputW,
 };
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::core::{PCWSTR, w};
 
 /// How long the words may take to show up on its line, and Enter to clear them away.
@@ -19,6 +20,11 @@ const SENT_WITHIN: Duration = Duration::from_millis(2_000);
 /// Both take quick keys for pasted text, and an Enter among them for a new line.
 const BEFORE_ENTER: Duration = Duration::from_millis(250);
 const LOOK_EVERY: Duration = Duration::from_millis(30);
+const FOLLOW_EVERY: Duration = Duration::from_millis(500);
+/// Its line is free for a moment between two steps as well.
+const RESTED_FOR: Duration = Duration::from_millis(2_000);
+/// Someone who sits before it answers sooner than this. Claude Code itself waits as long to call for them.
+const ASKED_FOR: Duration = Duration::from_millis(6_000);
 /// Lines read above and below the cursor: a question with its choices is within.
 const ROWS_ABOVE: i16 = 30;
 const ROWS_BELOW: i16 = 15;
@@ -88,6 +94,77 @@ fn line(kind: Kind, screen: &Screen) -> Line {
         Some(_) if column == 2 => Line::Empty,
         Some(_) => Line::Draft,
         None => Line::Unseen,
+    }
+}
+
+/// What an assistant is doing, by its screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Doing {
+    Works,
+    Asks,
+    Rests,
+    /// A menu, or another program.
+    Unclear,
+}
+
+/// Said by both for as long as they work: under Claude Code's line, and over Codex's.
+const WORKING: &str = "esc to interrupt";
+/// Claude Code's moving sign, before what it calls its work: `✽ Moonwalking… (2s · ↓ 106 tokens)`. Where the
+/// words above do not fit, this is still there. Once it is done there are no dots: `✻ Crunched for 3s`.
+const SPINNER: [char; 7] = ['✻', '✽', '✶', '✳', '✢', '·', '*'];
+/// How far over the line either may stand: a list of what is to be done can be between.
+const STATUS_ABOVE: usize = 12;
+
+fn doing(kind: Kind, screen: &Screen) -> Doing {
+    let seen = line(kind, screen);
+    if seen == Line::Asks {
+        return Doing::Asks;
+    }
+    let at = screen.cursor.1.min(screen.rows.len());
+    let (above, below) = screen.rows.split_at(at);
+    let near = &above[above.len().saturating_sub(STATUS_ABOVE)..];
+    // What is said in the conversation may have these words too, but not after such a sign.
+    let moves = |row: &String| match kind {
+        Kind::Claude => row.starts_with(SPINNER) && row.contains("… ("),
+        Kind::Codex => row.starts_with(['•', '◦']) && row.contains(WORKING),
+    };
+    if near.iter().any(moves) || below.iter().skip(1).any(|row| row.contains(WORKING)) {
+        return Doing::Works;
+    }
+    match seen {
+        Line::Empty | Line::Draft => Doing::Rests,
+        _ => Doing::Unclear,
+    }
+}
+
+/// Follows one thing asked of an assistant until it is over.
+#[derive(Debug, Default)]
+struct Course {
+    since: Option<(Doing, Duration)>,
+    is_told: bool,
+}
+
+impl Course {
+    /// What there is to say, each only once. `now` is how long it has been followed.
+    fn goes_on(&mut self, doing: Doing, now: Duration) -> Option<Turn> {
+        let since = match self.since {
+            Some((before, since)) if before == doing => since,
+            _ => {
+                self.is_told = false;
+                self.since = Some((doing, now));
+                now
+            }
+        };
+        let (turn, after) = match doing {
+            Doing::Rests => (Turn::Finished, RESTED_FOR),
+            Doing::Asks => (Turn::Asks, ASKED_FOR),
+            Doing::Works | Doing::Unclear => return None,
+        };
+        if self.is_told || now - since < after {
+            return None;
+        }
+        self.is_told = true;
+        Some(turn)
     }
 }
 
@@ -243,6 +320,26 @@ pub fn tell(process: u32, kind: Kind, text: &str) -> Result<(), Refusal> {
     if console.wait(SENT_WITHIN, |screen| !has(kind, screen, text)) { Ok(()) } else { Err(Refusal::Busy) }
 }
 
+/// Says how what was just sent goes on, until it is over, the assistant is closed or nobody listens.
+pub fn follow(process: u32, kind: Kind, mut say: impl FnMut(Turn) -> bool) {
+    // Held for as long as this looks: its number then stays its own.
+    let Ok(assistant) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, process) }) else { return };
+    let runs = || unsafe { WaitForSingleObject(assistant, 0) } == WAIT_TIMEOUT;
+    if let Ok(console) = Console::of(process) {
+        let (began, mut course) = (Instant::now(), Course::default());
+        while runs() {
+            std::thread::sleep(FOLLOW_EVERY);
+            let Ok(screen) = console.screen() else { break };
+            if let Some(turn) = course.goes_on(doing(kind, &screen), began.elapsed())
+                && (!say(turn) || turn == Turn::Finished)
+            {
+                break;
+            }
+        }
+    }
+    let _ = unsafe { CloseHandle(assistant) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,6 +440,56 @@ mod tests {
         assert_eq!(line(Kind::Claude, &screen(&["▮", "", ""])), Line::Blank);
         let shell_mode = screen(&[RULE, "! ▮", RULE, "  ! for shell mode"]);
         assert_eq!(line(Kind::Claude, &shell_mode), Line::Unseen, "what is written there would be run");
+    }
+
+    /// As Claude Code 2.1.358 drew it, and as Codex is known to.
+    #[test]
+    fn whether_it_works_or_is_done_is_on_its_screen() {
+        let claude = |rows: &[&str]| doing(Kind::Claude, &screen(rows));
+        let footer = "  ⏸ manual mode on · esc to interrupt · ← for agents";
+        assert_eq!(claude(&["❯ Salom", "", RULE, "❯ ▮", RULE, footer]), Doing::Works, "before it has said anything");
+        let narrow = ["✽ Moonwalking… (2s · ↓ 106 tokens)", "", RULE, "❯ ▮", RULE, "  ⏸ manual mode on"];
+        assert_eq!(claude(&narrow), Doing::Works, "where the footer has no room for it");
+        let done =
+            ["● Fayl yaratildi.", "", "✻ Crunched for 3s · done 10:22 AM", "", RULE, "❯ ▮", RULE, "  ⏸ manual mode on · ? for shortcuts"];
+        assert_eq!(claude(&done), Doing::Rests);
+        let quoted = ["● Pastda “esc to interrupt” turadi", "", "✻ Baked for 1s", "", RULE, "❯ ▮", RULE, "  ? for shortcuts"];
+        assert_eq!(claude(&quoted), Doing::Rests, "its answer may speak of it");
+        assert_eq!(claude(&[RULE, " Do you want to create salom.txt?", " ▮❯ 1. Yes", "   2. No", " esc to cancel"]), Doing::Asks);
+        assert_eq!(claude(&["PS D:\\Yozma> ▮"]), Doing::Unclear);
+        let codex = |status: &str| doing(Kind::Codex, &screen(&[status, "", "› ▮Ask Codex to do anything", "", "  ? for shortcuts"]));
+        assert_eq!(codex("• Working (5s • esc to interrupt)"), Doing::Works);
+        assert_eq!(codex("• Ran the tests: all passed."), Doing::Rests);
+    }
+
+    #[test]
+    fn each_turn_is_told_once_and_only_when_it_has_lasted() {
+        let mut course = Course::default();
+        let mut told = Vec::new();
+        let steps = [
+            // Sent, but not begun yet.
+            (0, Doing::Rests),
+            (500, Doing::Works),
+            (3_000, Doing::Rests),
+            (3_500, Doing::Works),
+            // Answered at once by someone who sits there.
+            (4_000, Doing::Asks),
+            (8_000, Doing::Works),
+            (9_000, Doing::Asks),
+            (14_500, Doing::Asks),
+            (15_000, Doing::Asks),
+            (20_000, Doing::Asks),
+            (21_000, Doing::Works),
+            (30_000, Doing::Asks),
+            (36_000, Doing::Asks),
+            (37_000, Doing::Rests),
+            (38_500, Doing::Rests),
+            (39_000, Doing::Rests),
+        ];
+        for (at, doing) in steps {
+            told.extend(course.goes_on(doing, Duration::from_millis(at)).map(|turn| (at, turn)));
+        }
+        assert_eq!(told, [(15_000, Turn::Asks), (36_000, Turn::Asks), (39_000, Turn::Finished)]);
     }
 
     #[test]
