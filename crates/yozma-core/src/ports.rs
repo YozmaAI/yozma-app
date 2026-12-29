@@ -1,7 +1,7 @@
 //! The engine's view of the outside world. Each trait has a real implementation in its own
 //! crate and a fake in `crate::fake`.
 
-use crate::assistant::Assistant;
+use crate::assistant::{Assistant, Turn};
 use crate::errors::ErrorCode;
 use crate::record::{InsertMethod, SessionRecord};
 use crate::settings::{BarPosition, Settings, SttMode};
@@ -237,6 +237,8 @@ pub enum Notice {
     NoAssistant,
     /// What was said has gone to the assistant.
     Told(Assistant),
+    /// What was asked of the assistant by voice is over, or it needs the person.
+    Turned(Assistant, Turn),
 }
 
 /// A few words that can ride in a `Copy` view, such as the words a fix taught. Cut to fit, with
@@ -328,6 +330,8 @@ pub enum BarAction {
     CancelDictation,
     /// Yes, let the assistant have it.
     Tell,
+    /// Shows the assistant that has finished or waits. Not about dictating.
+    OpenAssistant,
     /// A click on the clock of the meeting being written down. Not about dictating.
     OpenMeeting,
 }

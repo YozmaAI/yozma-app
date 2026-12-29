@@ -8,6 +8,7 @@
 mod answers;
 pub mod connect;
 mod pipe;
+pub mod signals;
 
 pub use answers::{LAST_SETTING, MCP_SETTING};
 pub use pipe::listen;

@@ -1,6 +1,6 @@
 //! Bar wording other than errors, in all four interface languages.
 
-use crate::assistant::Assistant;
+use crate::assistant::{Assistant, Turn};
 use crate::errors::Locale;
 use crate::ports::Notice;
 use std::borrow::Cow;
@@ -21,10 +21,12 @@ pub enum Label {
     Send,
     /// Keeps it from the assistant.
     Keep,
+    /// Shows the assistant's window.
+    Open,
 }
 
 impl Label {
-    pub const ALL: [Label; 9] = [
+    pub const ALL: [Label; 10] = [
         Label::Hint,
         Label::Meeting,
         Label::Undo,
@@ -34,6 +36,7 @@ impl Label {
         Label::Close,
         Label::Send,
         Label::Keep,
+        Label::Open,
     ];
 
     pub fn text(self, locale: Locale) -> &'static str {
@@ -74,6 +77,10 @@ impl Label {
             (Label::Keep, Locale::UzCyrillic) => "Юбормаслик",
             (Label::Keep, Locale::Russian) => "Не отправлять",
             (Label::Keep, Locale::English) => "Do not send",
+            (Label::Open, Locale::UzLatin) => "Oçiş",
+            (Label::Open, Locale::UzCyrillic) => "Очиш",
+            (Label::Open, Locale::Russian) => "Открыть",
+            (Label::Open, Locale::English) => "Open",
         }
     }
 }
@@ -82,6 +89,7 @@ pub fn notice_text(notice: Notice, locale: Locale) -> Cow<'static, str> {
     match notice {
         Notice::Learned(words) => Cow::Owned(format!("{}: {}", learned(locale), words.as_str())),
         Notice::Told(to) => Cow::Owned(told(to, locale)),
+        Notice::Turned(who, turn) => Cow::Owned(turned(who, turn, locale)),
         notice => Cow::Borrowed(fixed_text(notice, locale)),
     }
 }
@@ -93,6 +101,24 @@ fn told(to: Assistant, locale: Locale) -> String {
         Locale::UzCyrillic => format!("{name}'га юборилди"),
         Locale::Russian => format!("Отправлено в {name}"),
         Locale::English => format!("Sent to {name}"),
+    }
+}
+
+fn turned(who: Assistant, turn: Turn, locale: Locale) -> String {
+    let name = who.name();
+    match (turn, locale) {
+        (Turn::Finished, Locale::UzLatin) => format!("{name} tugatdi"),
+        (Turn::Finished, Locale::UzCyrillic) => format!("{name} тугатди"),
+        (Turn::Finished, Locale::Russian) => format!("{name}: готово"),
+        (Turn::Finished, Locale::English) => format!("{name} is done"),
+        (Turn::Asks, Locale::UzLatin) => format!("{name} javobingizni kutyapti"),
+        (Turn::Asks, Locale::UzCyrillic) => format!("{name} жавобингизни кутяпти"),
+        (Turn::Asks, Locale::Russian) => format!("{name} ждёт вашего ответа"),
+        (Turn::Asks, Locale::English) => format!("{name} is waiting for you"),
+        (Turn::Failed, Locale::UzLatin) => format!("{name} töxtab qoldi"),
+        (Turn::Failed, Locale::UzCyrillic) => format!("{name} тўхтаб қолди"),
+        (Turn::Failed, Locale::Russian) => format!("{name}: работа прервалась"),
+        (Turn::Failed, Locale::English) => format!("{name} has stopped"),
     }
 }
 
@@ -119,8 +145,8 @@ fn learned(locale: Locale) -> &'static str {
 fn fixed_text(notice: Notice, locale: Locale) -> &'static str {
     match (notice, locale) {
         (Notice::Learned(_), locale) => learned(locale),
-        // Names who: `told`.
-        (Notice::Told(_), _) => "",
+        // They name who: `told` and `turned`.
+        (Notice::Told(_) | Notice::Turned(..), _) => "",
         (Notice::NoAssistant, Locale::UzLatin) => "Oçiq yordamçi topilmadi",
         (Notice::NoAssistant, Locale::UzCyrillic) => "Очиқ ёрдамчи топилмади",
         (Notice::NoAssistant, Locale::Russian) => "Открытый помощник не найден",
@@ -208,7 +234,7 @@ fn fixed_text(notice: Notice, locale: Locale) -> &'static str {
 mod tests {
     use super::*;
 
-    fn notices() -> [Notice; 17] {
+    fn notices() -> [Notice; 20] {
         [
             Notice::Busy,
             Notice::Copied,
@@ -227,6 +253,9 @@ mod tests {
             Notice::NoAssistant,
             Notice::Told(Assistant::Claude),
             Notice::Told(Assistant::Codex),
+            Notice::Turned(Assistant::Claude, Turn::Finished),
+            Notice::Turned(Assistant::Codex, Turn::Asks),
+            Notice::Turned(Assistant::Claude, Turn::Failed),
         ]
     }
 

@@ -8,7 +8,7 @@ import { Select } from "./Select";
 import { MicDialog } from "./MicDialog";
 import { ShortcutDialog } from "./ShortcutDialog";
 import { TypingDialog, askLabel, useSystemAccess } from "./SystemAccess";
-import { type MicDevice, type SettingKey, type Settings, account, clearHistory, deleteVoices, micDevices, setVoiceDonation, updateInstall } from "./api";
+import { type MicDevice, type SettingKey, type Settings, account, assistantSignals, assistantSignalsSet, clearHistory, deleteVoices, micDevices, setVoiceDonation, updateInstall } from "./api";
 import { VOICE_CONSENT_VERSION } from "../../../packages/shared/src/plans";
 import { LOCALES, LOCALE_NAMES, type MessageKey, useT } from "./i18n";
 import { writingSample } from "./setup-flow";
@@ -62,6 +62,33 @@ export function ToggleRow({ label, hint, on, onChange, disabled }: { label: Mess
   );
 }
 
+/** Has Claude Code itself tell when it is done: in its own app there is no other way to know. */
+function SignalsRow() {
+  const t = useT();
+  const [on, setOn] = useState<boolean | null>(null);
+  const [failed, setFailed] = useState(false);
+  const read = () => assistantSignals().then(setOn, () => setOn(null));
+  useEffect(() => void read(), []);
+  if (on === null) return null;
+  const change = (wanted: boolean) => {
+    setOn(wanted);
+    assistantSignalsSet(wanted)
+      .then(() => setFailed(false))
+      .catch(() => setFailed(true))
+      .finally(() => void read());
+  };
+  return (
+    <>
+      <ToggleRow label="talk.signals" hint="talk.signalsHint" on={on} onChange={change} />
+      {failed && (
+        <p className="inline-problem" role="alert">
+          {t("talk.signalsFailed")}
+        </p>
+      )}
+    </>
+  );
+}
+
 function General({ current, onChoose }: Shared) {
   const t = useT();
   const shared = { current, onChoose };
@@ -107,6 +134,7 @@ function General({ current, onChoose }: Shared) {
             </button>
           </div>
         )}
+        {CAN_TALK && current.on_device && current.assistant_voice === "on" && <SignalsRow />}
         <div className="group-row">
           <div>
             <h3>{t("settings.microphone")}</h3>

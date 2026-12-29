@@ -520,13 +520,23 @@ impl App {
         let from_bar = sender.clone();
         let bar_place = store.clone();
         let clicked = meeting_sign.clone();
+        #[cfg(windows)]
+        let talk = talk::Talk::new(sender.clone());
+        #[cfg(windows)]
+        let spoken_of = talk.clone();
         let bar = Bar::start(
-            move |action| {
-                if action != BarAction::OpenMeeting {
-                    let _ = from_bar.send(EngineEvent::Bar(action));
-                } else if let Some(clicked) = clicked.lock().unwrap().as_ref() {
-                    clicked();
+            move |action| match action {
+                BarAction::OpenMeeting => {
+                    if let Some(clicked) = clicked.lock().unwrap().as_ref() {
+                        clicked();
+                    }
                 }
+                BarAction::OpenAssistant => {
+                    #[cfg(windows)]
+                    spoken_of.show();
+                    let _ = from_bar.send(EngineEvent::Bar(BarAction::Dismiss));
+                }
+                action => drop(from_bar.send(EngineEvent::Bar(action))),
             },
             move |x| {
                 if let Err(error) = bar_place.set_setting("bar_x", &x.to_string()) {
@@ -602,6 +612,15 @@ impl App {
         let mic_test = MicTest::new(mic_choice.clone());
         let donor = cloud.as_ref().map(CloudLink::donor);
         let sign = bar.meeting_sign();
+        let desktop = WinDesktop::new(
+            hook.control(),
+            open_hub.clone(),
+            wants_plans.clone(),
+            learn::Learner::new(store.clone(), sender.clone(), donor.clone(), word_learned.clone(), flags.clone()),
+            first_try.clone(),
+        );
+        #[cfg(windows)]
+        let desktop = desktop.talks_through(talk.clone());
         let deps = Deps {
             limits,
             audio,
@@ -610,13 +629,7 @@ impl App {
             fallback: speech.fallback,
             on_device: speech.on_device,
             rewriter,
-            desktop: Box::new(WinDesktop::new(
-                hook.control(),
-                open_hub.clone(),
-                wants_plans.clone(),
-                learn::Learner::new(store.clone(), sender.clone(), donor.clone(), word_learned.clone(), flags.clone()),
-                first_try.clone(),
-            )),
+            desktop: Box::new(desktop),
             bar: Box::new(mic_test.metered(bar)),
             store: Box::new(AnnouncingStore { store: store.clone(), engine: sender.clone(), donor, uses: Mutex::default() }),
         };
@@ -624,7 +637,10 @@ impl App {
         let thread =
             std::thread::Builder::new().name("yozma-engine".into()).spawn(move || engine.run()).expect("spawning the engine thread");
 
-        assistants::listen(runtime.handle(), store.clone());
+        #[cfg(windows)]
+        assistants::listen(runtime.handle(), store.clone(), move |signal| talk.hears(&signal));
+        #[cfg(not(windows))]
+        assistants::listen(runtime.handle(), store.clone(), |_| {});
         log::info!("started");
         let calendars = Calendars::new(store.clone(), runtime.handle().clone());
         let meetings = Meetings::new(device, store.clone(), mic_choice.clone(), calendars.clone(), Some(sign));

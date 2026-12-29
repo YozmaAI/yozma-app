@@ -24,6 +24,14 @@ pub enum Kind {
     Codex,
 }
 
+/// How what was asked of it goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    Finished,
+    /// It has asked something and waits for the answer.
+    Asks,
+}
+
 /// Why nothing was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -41,7 +49,7 @@ pub enum Refusal {
 pub enum Place {
     /// Processes of the assistant in one terminal window, the last begun first: a window can have tabs.
     /// `title` is the window's, which is that of the tab in front.
-    Terminal { processes: Vec<u32>, title: String },
+    Terminal { processes: Vec<u32>, window: isize, title: String },
     /// The window of the Claude app.
     App { window: isize },
 }
@@ -112,7 +120,10 @@ fn assistants(processes: &HashMap<u32, Process>, windows: &[Window], born: impl 
         if let Some((_, Open { place: Place::Terminal { processes, .. }, .. })) = known {
             processes.push(id);
         } else {
-            found.push((order, Open { kind, place: Place::Terminal { processes: vec![id], title: window.title.clone() } }));
+            found.push((
+                order,
+                Open { kind, place: Place::Terminal { processes: vec![id], window: window.handle, title: window.title.clone() } },
+            ));
         }
     }
     found.sort_by_key(|(order, _)| *order);
@@ -211,7 +222,7 @@ mod tests {
     }
 
     fn terminal(kind: Kind, processes: &[u32], title: &str) -> Open {
-        Open { kind, place: Place::Terminal { processes: processes.to_vec(), title: title.into() } }
+        Open { kind, place: Place::Terminal { processes: processes.to_vec(), window: 5, title: title.into() } }
     }
 
     /// Later numbers were started later.

@@ -70,6 +70,15 @@
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
+; Claude Code and the others have Yozma in their settings, if the person has put it there. Without the file
+; they would complain at every step, so it is taken out while the file can still do it itself.
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode <> 1
+    nsExec::Exec '"$INSTDIR\Yozma.exe" --forget'
+    Pop $0
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Yozma"

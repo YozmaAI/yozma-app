@@ -2,6 +2,7 @@
 //! command, Codex and the Claude app in their settings file. Only when the person presses the button, and
 //! what is taken out again is only what was put in.
 
+use super::signals;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,6 +39,8 @@ impl Assistant {
 /// Where the assistants keep what they need, for this person.
 pub struct Places {
     home: PathBuf,
+    /// Claude Code's own folder.
+    claude: PathBuf,
     /// Where apps keep their settings: `%APPDATA%`, `Application Support` or `~/.config`, and the same as a
     /// Windows app from the store sees it.
     apps: Vec<PathBuf>,
@@ -72,7 +75,8 @@ impl Places {
             "/usr/local/bin".into(),
         ]);
         path.extend(var("APPDATA").map(|apps| apps.join("npm")));
-        Some(Self { home, apps, path })
+        let claude = var("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
+        Some(Self { home, claude, apps, path })
     }
 
     fn command(&self, name: &str) -> Option<PathBuf> {
@@ -176,6 +180,38 @@ impl Places {
         }
     }
 
+    /// Where Claude Code keeps its hooks, for its app as well, once it has been used.
+    fn hooks(&self) -> Option<PathBuf> {
+        self.claude.is_dir().then(|| self.claude.join("settings.json"))
+    }
+
+    /// Whether Claude Code lets this very program know how a turn goes on. `None` where there is no Claude Code.
+    pub fn signals(&self, exe: &Path) -> Option<bool> {
+        let settings = read_json(&self.hooks()?).unwrap_or_default();
+        let exe = exe.to_string_lossy();
+        let has = |event: &str| {
+            groups(&settings["hooks"][event]).any(|group| groups(&group["hooks"]).any(|hook| hook["command"] == *exe && is_ours(hook)))
+        };
+        Some(SIGNALS.iter().all(|(event, _)| has(event)))
+    }
+
+    /// Asks Claude Code for that, or takes it out again. Fails with `not_found`, or `failed`.
+    pub fn set_signals(&self, exe: &Path, on: bool) -> Result<(), &'static str> {
+        let file = self.hooks().ok_or("not_found")?;
+        if !on && !file.is_file() {
+            return Ok(());
+        }
+        change(&file, |settings| with_signals(settings, on.then_some(exe)))
+    }
+
+    /// Yozma is being removed: whoever starts it would find nothing there. Everyone is told, as far as it goes.
+    pub fn forget(&self) {
+        let _ = self.set_signals(Path::new(""), false);
+        for assistant in Assistant::ALL {
+            let _ = self.disconnect(assistant);
+        }
+    }
+
     /// Whether it did what was asked. What it says is not kept: it names folders of the person's.
     fn run_claude(&self, args: &[&str]) -> bool {
         let Some(claude) = self.command("claude") else { return false };
@@ -257,6 +293,53 @@ fn with_servers(settings: &str, how: impl Fn(&mut Map<String, Value>)) -> Result
     Ok(serde_json::to_string_pretty(&all).expect("plain data"))
 }
 
+/// What Claude Code is asked to tell of, and which of it.
+const SIGNALS: [(&str, bool); 4] = [("UserPromptSubmit", false), ("Stop", false), ("StopFailure", false), ("Notification", true)];
+
+fn groups(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+fn is_ours(hook: &Value) -> bool {
+    hook["args"] == json!([signals::ARGUMENT])
+}
+
+/// Everybody else's hooks stay as they are, and in their order.
+fn with_signals(settings: &str, exe: Option<&Path>) -> Result<String, &'static str> {
+    let text = settings.trim_start_matches('\u{feff}');
+    let mut all: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|_| "failed")? };
+    let before = all.clone();
+    let root = all.as_object_mut().ok_or("failed")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({})).as_object_mut().ok_or("failed")?;
+    for list in hooks.values_mut().filter_map(Value::as_array_mut) {
+        list.retain_mut(|group| {
+            let Some(inner) = group["hooks"].as_array_mut() else { return true };
+            let had = inner.len();
+            inner.retain(|hook| !is_ours(hook));
+            // A group that was empty before is not for us to tidy.
+            had == inner.len() || !inner.is_empty()
+        });
+    }
+    if let Some(exe) = exe {
+        for (event, of_kind) in SIGNALS {
+            // In the background: Claude does not wait for us.
+            let hook =
+                json!({ "type": "command", "command": exe.to_string_lossy(), "args": [signals::ARGUMENT], "async": true, "timeout": 10 });
+            let mut group = json!({ "hooks": [hook] });
+            if of_kind {
+                group = json!({ "matcher": signals::QUESTIONS.join("|"), "hooks": group["hooks"] });
+            }
+            hooks.entry(event).or_insert_with(|| json!([])).as_array_mut().ok_or("failed")?.push(group);
+        }
+    }
+    let emptied = |name: &String, list: &Value| list == &json!([]) && before["hooks"][name] != json!([]);
+    hooks.retain(|name, list| !emptied(name, list));
+    if hooks.is_empty() && before.get("hooks") != Some(&json!({})) {
+        root.retain(|name, _| name != "hooks");
+    }
+    if all == before { Ok(settings.into()) } else { Ok(serde_json::to_string_pretty(&all).expect("plain data")) }
+}
+
 /// A path as TOML takes it as it is written, unless it has a quote in it.
 fn toml_text(text: &str) -> String {
     if text.contains('\'') { Value::from(text).to_string() } else { format!("'{text}'") }
@@ -292,7 +375,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&home);
             std::fs::create_dir_all(home.join("apps").join("Claude")).unwrap();
             std::fs::create_dir_all(home.join(".codex")).unwrap();
-            Self(Places { home: home.clone(), apps: vec![home.join("apps")], path: Vec::new() }, home)
+            Self(Places { home: home.clone(), claude: home.join(".claude"), apps: vec![home.join("apps")], path: Vec::new() }, home)
         }
     }
 
@@ -345,6 +428,57 @@ mod tests {
         std::fs::write(&file, "{ \"theme\": ").unwrap();
         assert_eq!(home.0.connect(Assistant::Claude, exe), Err("failed"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"theme\": ");
+    }
+
+    #[test]
+    fn claude_code_is_asked_to_tell_and_keeps_its_own_hooks_as_they_were() {
+        let home = Home::new("signals");
+        let (exe, moved) = (Path::new(r"C:\Y\Yozma.exe"), Path::new(r"D:\Y\Yozma.exe"));
+        assert_eq!(home.0.signals(exe), None, "no Claude Code here");
+        assert_eq!(home.0.set_signals(exe, true), Err("not_found"));
+        let folder = home.1.join(".claude");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("settings.json");
+        assert_eq!((home.0.signals(exe), home.0.set_signals(exe, false)), (Some(false), Ok(())));
+        assert!(!file.exists(), "nothing to take out, nothing written");
+        let theirs = r#"{
+  "theme": "dark",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "say done"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": []
+  },
+  "env": {
+    "A": "1"
+  }
+}"#;
+        std::fs::write(&file, theirs).unwrap();
+        for exe in [exe, exe, moved] {
+            home.0.set_signals(exe, true).unwrap();
+            assert_eq!(home.0.signals(exe), Some(true));
+        }
+        assert_eq!(home.0.signals(exe), Some(false), "it was told of the new place");
+        let now = read_json(&file).unwrap();
+        assert_eq!(now["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(now["hooks"]["Stop"][1]["hooks"][0]["args"], json!(["--signal"]));
+        assert!(now["hooks"]["Notification"][0]["matcher"].as_str().unwrap().contains("permission_prompt"));
+        home.0.set_signals(moved, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs, "to the letter, in its own order");
+        std::fs::write(&file, "{}").unwrap();
+        home.0.set_signals(exe, true).unwrap();
+        home.0.forget();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+        std::fs::write(&file, "{ // izoh\n}").unwrap();
+        assert_eq!(home.0.set_signals(exe, true), Err("failed"), "what cannot be read is left alone");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ // izoh\n}");
     }
 
     /// With a settings folder of its own, so that the person's stay as they are:

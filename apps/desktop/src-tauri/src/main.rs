@@ -1038,6 +1038,18 @@ fn assistant_connect(app: State<'_, App>, id: String, on: bool) -> Result<(), &'
     Ok(())
 }
 
+/// Whether Claude Code tells when it is done, for the bar to say so. `None` where there is no Claude Code.
+#[tauri::command(async)]
+fn assistant_signals() -> Option<bool> {
+    Places::here()?.signals(&std::env::current_exe().ok()?)
+}
+
+/// Fails with not_found or failed.
+#[tauri::command(async)]
+fn assistant_signals_set(on: bool) -> Result<(), &'static str> {
+    Places::here().ok_or("not_found")?.set_signals(&std::env::current_exe().map_err(|_| "failed")?, on)
+}
+
 /// One being recorded is stopped first.
 #[tauri::command(async)]
 fn meeting_delete(app: State<'_, App>, id: i64) -> Result<(), String> {
@@ -2347,6 +2359,14 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         return yozma_app::assistants::run_bridge();
     }
+    // Claude Code started it, to say how what it was asked goes on.
+    if std::env::args().nth(1).as_deref() == Some(assistants::signals::ARGUMENT) {
+        return assistants::signals::pass_on();
+    }
+    // The uninstaller, before the file goes: nobody is to be left calling for it.
+    if std::env::args().nth(1).as_deref() == Some("--forget") {
+        return Places::here().iter().for_each(Places::forget);
+    }
     // Yozma itself started it, to write to a terminal: see `talk`.
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some(yozma_app::talk::ARGUMENT) {
@@ -2444,6 +2464,8 @@ fn main() {
             recalls_clear,
             assistants,
             assistant_connect,
+            assistant_signals,
+            assistant_signals_set,
             meeting_delete,
             call_card::call_card,
             call_card::call_card_accept,

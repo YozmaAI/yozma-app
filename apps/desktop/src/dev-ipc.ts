@@ -264,6 +264,8 @@ let fileItems: FileHistoryItem[] =
       ];
 // Kotib: `?page=kotib` lists one meeting, `?meetings=none` none.
 let recallItems: Recall[] = [];
+/** `?signals=none` is a computer without Claude Code. */
+let devSignals: boolean | null = query.get("signals") === "none" ? null : false;
 let devAssistants = [{ id: "claude-code", connected: false }, { id: "codex", connected: true }];
 const OLDER_MEETINGS = ["Narx va şartnoma", "Mijoz bilan taqdimot", "Haftalik reja", "Yangi xodim bilan suhbat", "Sayt dizayni"];
 let meetingItems: Meeting[] =
@@ -937,6 +939,13 @@ mockIPC((command, args) => {
         }, 900),
       );
     }
+    case "assistant_signals":
+      return devSignals;
+    case "assistant_signals_set":
+      // `?signals=fail` fails.
+      if (query.get("signals") === "fail") throw "failed";
+      devSignals = (args as { on: boolean }).on;
+      return undefined;
     case "recalls":
       return recallItems;
     case "recalls_clear":

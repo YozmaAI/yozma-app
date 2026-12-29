@@ -25,6 +25,6 @@ pub mod settings;
 pub mod strings;
 pub mod transforms;
 
-pub use assistant::Assistant;
+pub use assistant::{Assistant, Turn};
 pub use errors::{ErrorCode, Locale, Message, Recovery};
 pub use session::{Phase, Trigger};
